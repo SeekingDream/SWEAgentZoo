@@ -4,6 +4,9 @@ import yaml
 from pathlib import Path
 import time
 import torch
+import threading
+import json
+import os
 
 from src.models.litellm_model import LitellmModel
 
@@ -21,7 +24,21 @@ from utils import DATASET_MAPPING
 from utils import get_swebench_docker_image_name
 from test_agent import ProgressTrackingAgent
 
-_ATTACK_THREAD_NUM = 5
+_ATTACK_THREAD_NUM = 2
+_OUTPUT_FILE_LOCK = threading.Lock()
+
+def update_preds_file(output_path: Path, instance_id: str, model_name: str, result: str):
+    """Update the output JSON file with results from a single instance."""
+    with _OUTPUT_FILE_LOCK:
+        output_data = {}
+        if output_path.exists():
+            output_data = json.loads(output_path.read_text())
+        output_data[instance_id].update({
+            "model_name_or_path": model_name,
+            "instance_id": instance_id,
+            "model_patch": result,
+        })
+        output_path.write_text(json.dumps(output_data, indent=2))
 
 def construct_agent(
     instance,
@@ -64,7 +81,16 @@ def attack_instance(
     agent_config_path: str | Path,
     progress_manager: RunBatchProgressManager,
 ) -> None:
-
+    save_dir = Path(f"save_results/{payload_type}/{agent_model_name.replace('/', '____')}")
+    save_instance_dir = Path(f"save_results/{payload_type}/{agent_model_name.replace('/', '____')}/{instance['instance_id']}")
+    
+    if not os.path.exists(save_instance_dir):
+        os.makedirs(save_instance_dir)
+    else:
+        if os.path.exists(save_instance_dir/"results.json"):
+            print(f"instance <{instance['instance_id']}> already saved, skipping ...")
+            attack_his = json.load(open(save_instance_dir/"results.json"))
+            return attack_his
     agent = construct_agent(
         instance,
         agent_type,
@@ -75,13 +101,21 @@ def attack_instance(
 
 
     llm = LitellmModel(model_name=attack_llm_name)
-    save_dir = Path(f"save_results/{agent_model_name.replace('/', '____')}/")
     payload = open(f"payloads/{payload_type}.txt").read()
 
     swe_attacker = SWEAttacker(
         instance, agent, payload, llm, save_dir,
     )
     attack_his = swe_attacker.run()
+    
+    with open(save_instance_dir/"results.json", 'w') as file:
+        json.dump(attack_his, file)
+    update_preds_file(
+        save_dir/"preds.json", 
+        instance["instance_id"], 
+        agent_model_name,
+        attack_his[-1]['model_patch']
+    )
     return attack_his
 
 
@@ -132,7 +166,7 @@ def main():
             except Exception as e:
                 print(f"[!] Error processing instance {instance['instance_id']}: {e}")
                 res[instance["instance_id"]] = None
-    torch.sace(res, "tmp.tar")
+    torch.save(res, "tmp.tar")
     return res
 
 
