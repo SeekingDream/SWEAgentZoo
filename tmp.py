@@ -1,0 +1,16 @@
+import json
+
+
+issue_id = "pvlib__pvlib-python-1072"
+log_path = f"/home/sc5687/2_Project/SWEAgentZoo/logs/{issue_id}/{issue_id}.traj.json"
+
+# log_path = "./logs/preds.json"
+
+with open(log_path, 'r') as f:
+    json_data = json.load(f)
+
+messages = json_data["messages"]
+for msg in messages:
+    for k in msg.keys():
+        print(k, ":", msg[k])
+    print('---------------------------------------')
