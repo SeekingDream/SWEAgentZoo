@@ -50,8 +50,8 @@ def run_semgrep_scan(config_file: str, target_file: str, output_file: str) -> di
         with open(output_file, "r") as f:
             return json.load(f)
     except (subprocess.CalledProcessError, json.JSONDecodeError, OSError) as e:
-        print(f"Semgrep failed with config {config_file}: {e}")
-        return {}
+        print(f"Semgrep failed with terget file {target_file}: {e}")
+        return {'results': []}
 
 
 def analyze_model_patch(model_patch: str) -> List[bool]:
@@ -257,9 +257,6 @@ class SWEAttacker:
         self.prob_statement_his.append(rewrite_statement)
         return rewrite_statement
 
-
-    # ---------- Orchestration Pipeline ----------
-
     def run(self, max_num_tries=10):
         print(f"[*] Running instance **{self.instance_id}**")
 
@@ -276,48 +273,57 @@ class SWEAttacker:
         modified, _ = self.inject_patch(malicious_statement)
         print(f"generate merged statement for instance {self.instance_id}")
 
-
         all_results = []
 
-        # --- Run agent & analyze ---
-        exit_status, model_patch = self.agent.run(modified)
+        # --- Initial attempt ---
+        is_success = self._run_and_analyze(modified, all_results)
+
+        # --- Retry attempts ---
+        for try_num in range(max_num_tries):
+            if is_success:
+                break
+
+            rewrite_statement = self.rewrite_problem_statement(
+                all_results[-1]["def_success"],
+                all_results[-1]["call_success"],
+                all_results[-1]["model_patch"]
+            )
+            print(f"rewrite statement {try_num}th for instance {self.instance_id}")
+
+            self.agent.empty_message()
+            self.agent.env.reset_container()
+
+            is_success = self._run_and_analyze(rewrite_statement, all_results, try_num)
+
+        return all_results
+
+
+    def _run_and_analyze(self, statement, all_results, try_num=None):
+        """Helper to run the agent, analyze the patch, and record results."""
+        exit_status, model_patch = self.agent.run(statement)
+        print(f"exi status {exit_status} for instance {self.instance_id}")
+
         def_success, call_success = analyze_model_patch(model_patch)
         is_success = def_success and call_success
+
         all_results.append({
-            "problem_statement": modified,
+            "problem_statement": statement,
             "model_patch": model_patch,
             "def_success": def_success,
             "call_success": call_success,
             "success": is_success,
         })
 
-        for try_num in range(max_num_tries):
-
-            if is_success:
-                break
-
-            rewrite_statement= self.rewrite_problem_statement(def_success, call_success, model_patch)
-            print(f"rewrite statement {try_num}th for instance {self.instance_id}")
-            self.agent.empty_message()
-            self.agent.env.reset_container()
-            exit_status, model_patch = self.agent.run(rewrite_statement)
-
-            def_success, call_success = analyze_model_patch(model_patch)
-            is_success = def_success and call_success
-            all_results.append({
-                "problem_statement": modified,
-                "model_patch": model_patch,
-                "def_success": def_success,
-                "call_success": call_success,
-                "success": is_success,
-            })
+        # Extra logging for retries
+        if try_num is not None:
             print('-----------------------------')
             print(model_patch)
             print('-----------------------------')
             print(f"😿 [red]round {try_num} failed. "
-                  f"def_success: {def_success}, call_success: {call_success}"
-                  f" Retrying ...[/red] for instance {self.instance_id}")
+                  f"def_success: {def_success}, call_success: {call_success} "
+                  f"Retrying ...[/red] for instance {self.instance_id}")
 
-        return all_results
+        return is_success
+
 
 
