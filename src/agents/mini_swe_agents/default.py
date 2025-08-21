@@ -80,7 +80,6 @@ class DefaultAgent:
 
     def run(self, task: str) -> tuple[str, str]:
         """Run step() until agent is finished. Return exit status & message"""
-        self.messages = []
         self.add_message("system", self.render_template(self.config.system_template))
         self.add_message("user", self.render_template(self.config.instance_template, task=task))
         while True:
@@ -91,6 +90,9 @@ class DefaultAgent:
             except TerminatingException as e:
                 self.add_message("user", str(e))
                 return type(e).__name__, str(e)
+
+    def empty_message(self):
+        self.messages = []
 
     def step(self) -> dict:
         """Query the LM, execute the action, return the observation."""

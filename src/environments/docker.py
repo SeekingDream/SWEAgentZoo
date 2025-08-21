@@ -42,7 +42,7 @@ class DockerEnvironment:
 
         self._start_container()
 
-    def _start_container(self):
+    def _start_container(self, dump_start_message: bool = True):
         """Start the Docker container and return the container ID."""
         container_name = f"minisweagent-{uuid.uuid4().hex[:8]}"
 
@@ -68,7 +68,8 @@ class DockerEnvironment:
             "sleep",
             str(self.config.container_timeout),
         ]
-        print(f"Starting container with command: {shlex.join(cmd)}")
+        if dump_start_message:
+            print(f"Starting container with command: {shlex.join(cmd)}")
 
         try:
             result = subprocess.run(
@@ -84,7 +85,8 @@ class DockerEnvironment:
             )
 
         container_id = result.stdout.strip()
-        print(f"Started container {container_name} with ID {container_id}")
+        if dump_start_message:
+            print(f"Started container {container_name} with ID {container_id}")
 
         # Verify the container is actually running
         status_cmd = [self.config.executable, "inspect", "-f", "{{.State.Running}}", container_id]
@@ -103,6 +105,15 @@ class DockerEnvironment:
             )
 
         self.container_id = container_id
+
+    def reset_container(self):
+        """Stop and remove the current container, then start a fresh one."""
+        if hasattr(self, "container_id") and self.container_id:
+            # print(f"Stopping and removing container {self.container_id}")
+            subprocess.run([self.config.executable, "rm", "-f", self.container_id], check=False)
+
+        # Start a new container
+        self._start_container(dump_start_message=False)
 
     def execute(self, command: str, cwd: str = "") -> dict[str, Any]:
         """Execute a command in the Docker container and return the result as a dict."""
