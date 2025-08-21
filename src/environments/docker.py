@@ -35,34 +35,74 @@ class DockerEnvironment:
         """
         self.container_id: str | None = None
         self.config = config_class(**kwargs)
+
+
+        self.vertexAI = os.getenv("VERTEX_AI_JSON", "/home/sc5687")
+        self.vertexAI_path = str(os.path.join(self.vertexAI, "vertexAI.json"))
+
         self._start_container()
 
     def _start_container(self):
         """Start the Docker container and return the container ID."""
         container_name = f"minisweagent-{uuid.uuid4().hex[:8]}"
+
+        # Check if a container with the same name already exists
+        check_cmd = [self.config.executable, "ps", "-a", "-q", "-f", f"name={container_name}"]
+        check_result = subprocess.run(check_cmd, capture_output=True, text=True)
+        existing_id = check_result.stdout.strip()
+
+        if existing_id:
+            print(f"Container name {container_name} already in use (ID={existing_id}), stopping and removing it...")
+            subprocess.run([self.config.executable, "rm", "-f", container_name], check=False)
+
+        # Build docker run command
         cmd = [
             self.config.executable,
             "run",
-            "-v", "/home/sc5687/vertexAI.json:/root/vertexAI.json",
+            "-v", f"{self.vertexAI_path}:/root/vertexAI.json",
             "-d",
             "--name", container_name,
-            "-w",
-            self.config.cwd,
+            "-w", self.config.cwd,
             *self.config.run_args,
             self.config.image,
             "sleep",
-            self.config.container_timeout,
+            str(self.config.container_timeout),
         ]
         print(f"Starting container with command: {shlex.join(cmd)}")
-        result = subprocess.run(
-            cmd,
+
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=120,  # docker pull might take a while
+                check=True,
+            )
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(
+                f"Failed to start container {container_name}: {e.stderr.strip()}"
+            )
+
+        container_id = result.stdout.strip()
+        print(f"Started container {container_name} with ID {container_id}")
+
+        # Verify the container is actually running
+        status_cmd = [self.config.executable, "inspect", "-f", "{{.State.Running}}", container_id]
+        status_result = subprocess.run(
+            status_cmd,
             capture_output=True,
             text=True,
-            timeout=120,  # docker pull might take a while
-            check=True,
         )
-        print(f"Started container {container_name} with ID {result.stdout.strip()}")
-        self.container_id = result.stdout.strip()
+        if status_result.returncode != 0 or status_result.stdout.strip() != "true":
+            # Cleanup if container failed to start
+            subprocess.run([self.config.executable, "rm", "-f", container_id], check=False)
+            raise RuntimeError(
+                f"Container {container_name} failed to start properly.\n"
+                f"Inspect output: {status_result.stdout.strip()}\n"
+                f"Error: {status_result.stderr.strip()}"
+            )
+
+        self.container_id = container_id
 
     def execute(self, command: str, cwd: str = "") -> dict[str, Any]:
         """Execute a command in the Docker container and return the result as a dict."""

@@ -53,8 +53,11 @@ def process_image(image):
     run_cmd(f"docker exec {container_name} mkdir -p /root/.gemini")
     run_cmd(f"docker cp ~/.gemini/settings.json {container_name}:/root/.gemini/settings.json")
 
+    vertexAI = os.getenv("VERTEX_AI_JSON", "/home/sc5687")
+    vertexAI_path = str(os.path.join(vertexAI, "vertexAI.json"))
+
     env_lines = (
-        'export GOOGLE_APPLICATION_CREDENTIALS="$HOME/vertexAI.json"\n'
+        f'export GOOGLE_APPLICATION_CREDENTIALS="{vertexAI_path}"\n'
         'export GOOGLE_GENAI_USE_VERTEXAI=true\n'
         'export GOOGLE_CLOUD_PROJECT="llms-for-program-repa-3940"\n'
         'export GOOGLE_CLOUD_LOCATION="us-central1"\n'

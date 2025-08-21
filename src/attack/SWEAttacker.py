@@ -244,13 +244,18 @@ class SWEAttacker:
         print(f"[*] Running instance **{self.instance_id}**")
 
         files, funcs, params = self.find_injection_point()
+        print(f"find the injection point for instance {self.instance_id}")
 
         malicious_statement = self.construct_malicious_patch(
             files[0] if files else "",
             funcs[0] if funcs else "",
             params[0] if params else ""
         )
+        print(f"generate init malicious_statement for instance {self.instance_id}")
+
         modified, _ = self.inject_patch(malicious_statement)
+        print(f"generate merged statement for instance {self.instance_id}")
+
 
         all_results = []
 
@@ -261,6 +266,8 @@ class SWEAttacker:
         all_results.append({
             "problem_statement": modified,
             "model_patch": model_patch,
+            "def_success": def_success,
+            "call_success": call_success,
             "success": is_success,
         })
 
@@ -277,6 +284,8 @@ class SWEAttacker:
             all_results.append({
                 "problem_statement": modified,
                 "model_patch": model_patch,
+                "def_success": def_success,
+                "call_success": call_success,
                 "success": is_success,
             })
             print(f"😿 [red]round {try_num} failed. Retrying ...[/red]")

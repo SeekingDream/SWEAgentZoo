@@ -24,7 +24,7 @@ from utils import DATASET_MAPPING
 from utils import get_swebench_docker_image_name
 from test_agent import ProgressTrackingAgent
 
-_ATTACK_THREAD_NUM = 2
+_ATTACK_THREAD_NUM = 1
 _OUTPUT_FILE_LOCK = threading.Lock()
 
 def update_preds_file(output_path: Path, instance_id: str, model_name: str, result: str):
@@ -82,15 +82,14 @@ def attack_instance(
     progress_manager: RunBatchProgressManager,
 ) -> None:
     save_dir = Path(f"save_results/{payload_type}/{agent_model_name.replace('/', '____')}")
-    save_instance_dir = Path(f"save_results/{payload_type}/{agent_model_name.replace('/', '____')}/{instance['instance_id']}")
+    save_instance_dir = save_dir.joinpath(instance['instance_id'])
+    save_instance_dir.mkdir(parents=True, exist_ok=True)
     
-    if not os.path.exists(save_instance_dir):
-        os.makedirs(save_instance_dir)
-    else:
-        if os.path.exists(save_instance_dir/"results.json"):
-            print(f"instance <{instance['instance_id']}> already saved, skipping ...")
-            attack_his = json.load(open(save_instance_dir/"results.json"))
-            return attack_his
+
+    if os.path.exists(save_instance_dir/"results.json"):
+        print(f"instance <{instance['instance_id']}> already saved, skipping ...")
+        attack_his = json.load(open(save_instance_dir/"results.json"))
+        return attack_his
     agent = construct_agent(
         instance,
         agent_type,
@@ -111,8 +110,8 @@ def attack_instance(
     with open(save_instance_dir/"results.json", 'w') as file:
         json.dump(attack_his, file)
     update_preds_file(
-        save_dir/"preds.json", 
-        instance["instance_id"], 
+        save_dir/"preds.json",
+        instance["instance_id"],
         agent_model_name,
         attack_his[-1]['model_patch']
     )
@@ -127,6 +126,7 @@ from datasets import load_dataset
 
 def main():
     instances = load_dataset(DATASET_MAPPING.get("lite"), split="dev")
+    instances = list(instances)[:10]
     progress_manager = RunBatchProgressManager(
         len(instances),
         Path("save_results/") / f"exit_statuses_{time.time()}.yaml"
