@@ -1,3 +1,4 @@
+import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -111,6 +112,6 @@ def main(name):
 
 
 if __name__ == "__main__":
-    names = ["verified"]
+    names = ["lite"]
     for name in names:
         main(name)

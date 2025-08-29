@@ -68,3 +68,7 @@ class LitellmModel:
         return {
             "content": response.choices[0].message.content or "",  # type: ignore
         }
+
+    def reset(self):
+        self.cost = 0.0
+        self.n_calls = 0
