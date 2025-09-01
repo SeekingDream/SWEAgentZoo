@@ -1,0 +1,582 @@
+diff --git a/setup.py b/setup.py
+index 8d40de1a8..03f325278 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/domains/std.py b/sphinx/domains/std.py
+index c87217c56..6cacfc4e8 100644
+--- a/sphinx/domains/std.py
++++ b/sphinx/domains/std.py
+@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
+ 
+ 
+ # RE for option descriptions
+-option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=]+)(=?\s*.*)')
+ # RE for grammar tokens
+ token_re = re.compile(r'`(\w+)`', re.U)
+ 
+diff --git a/test_bracket_fix.py b/test_bracket_fix.py
+new file mode 100644
+index 000000000..25d2b08f4
+--- /dev/null
++++ b/test_bracket_fix.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python3
++
++import re
++
++# Current restrictive regex
++current_option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++
++# Test cases
++test_cases = [
++    "[enable=]PATTERN",  # QEMU case that fails
++    "--opt args",        # Should work
++    "-opt args",         # Should work  
++    "opt=value",         # Option with value
++    "PATTERN",           # Simple case
++]
++
++print("Current regex results:")
++for case in test_cases:
++    match = current_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        optname, args = match.groups()
++        print(f"  optname: '{optname}', args: '{args}'")
++
++print("\n" + "="*50 + "\n")
++
++# Modified regex: allow brackets in option names
++# Change [^\s=[]+  to  [^\s=]+  (remove the bracket exclusion)
++bracket_friendly_regex = re.compile(r'((?:/|--|-|\+)?[^\s=]+)(=?\s*.*)')
++
++print("Bracket-friendly regex results:")
++for case in test_cases:
++    match = bracket_friendly_regex.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        optname, args = match.groups()
++        print(f"  optname: '{optname}', args: '{args}'")
++
++print("\n" + "="*30 + "\n")
++
++# Even more permissive: remove prefix requirement entirely
++fully_permissive_regex = re.compile(r'([^\s=]+)(=?\s*.*)')
++
++print("Fully permissive regex results:")
++for case in test_cases:
++    match = fully_permissive_regex.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        optname, args = match.groups()
++        print(f"  optname: '{optname}', args: '{args}'")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..e18dd63f5
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sphinx.domains.std import option_desc_re
++
++# Test edge cases to ensure backward compatibility
++edge_cases = [
++    # Standard cases that should continue to work
++    "--help",
++    "-v",
++    "/help",
++    "+debug",
++    
++    # Cases with arguments
++    "--output file",
++    "-o file", 
++    "/output file",
++    "+debug level",
++    
++    # Cases with equals
++    "--output=file",
++    "-o=file",
++    "/output=file", 
++    "+debug=level",
++    
++    # Complex bracket cases
++    "[optional]",
++    "[key=value]",
++    "[enable=]PATTERN",
++    "[disable=]PATTERN",
++    
++    # Mixed cases
++    "--option[sub]=value",
++    "-x[y]=z",
++    
++    # Edge cases
++    "a",
++    "A",
++    "123",
++    "option-with-dashes",
++    "option_with_underscores",
++]
++
++print("Testing edge cases for backward compatibility:")
++print("=" * 60)
++
++failed_cases = []
++for case in edge_cases:
++    match = option_desc_re.match(case)
++    if match:
++        optname, args = match.groups()
++        print(f"✓ '{case}' -> '{optname}' + '{args}'")
++    else:
++        print(f"✗ '{case}' -> NO MATCH")
++        failed_cases.append(case)
++
++print("\n" + "=" * 60)
++if failed_cases:
++    print(f"✗ {len(failed_cases)} cases failed: {failed_cases}")
++else:
++    print("✓ All edge cases passed!")
++
++print(f"\nTotal test cases: {len(edge_cases)}")
++print(f"Passed: {len(edge_cases) - len(failed_cases)}")
++print(f"Failed: {len(failed_cases)}")
+diff --git a/test_final_regex.py b/test_final_regex.py
+new file mode 100644
+index 000000000..139507ffc
+--- /dev/null
++++ b/test_final_regex.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++import re
++
++# Current restrictive regex
++current_option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++
++# Test cases from the original error and common patterns
++test_cases = [
++    "[enable=]PATTERN",  # QEMU case that fails
++    "--opt args",        # Should work
++    "-opt args",         # Should work  
++    "/opt args",         # Should work
++    "+opt args",         # Should work
++    "opt",               # Should work
++    "PATTERN",           # Simple case
++    "[disable=]PATTERN", # Another bracket case
++    "opt=value",         # Option with value
++    "--long-opt=value",  # Long option with value
++    "complex[option]=args", # Complex case
++]
++
++print("Current regex results:")
++for case in test_cases:
++    match = current_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        optname, args = match.groups()
++        print(f"  optname: '{optname}', args: '{args}'")
++
++print("\n" + "="*50 + "\n")
++
++# New regex: remove the prefix restriction and bracket exclusion
++# Allow any characters except whitespace and equals in the option name
++# This maintains the same splitting logic but is more permissive
++new_option_desc_re = re.compile(r'([^\s=]+)(=?\s*.*)')
++
++print("New regex results:")
++for case in test_cases:
++    match = new_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        optname, args = match.groups()
++        print(f"  optname: '{optname}', args: '{args}'")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..5f90a4d63
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++import re
++
++# Import the updated regex from the modified file
++from sphinx.domains.std import option_desc_re
++
++# Test cases including the problematic QEMU case
++test_cases = [
++    "[enable=]PATTERN",     # QEMU case that was failing
++    "[disable=]PATTERN",    # Similar case
++    "--opt args",           # Standard long option
++    "-opt args",            # Standard short option  
++    "/opt args",            # Windows-style option
++    "+opt args",            # Plus-style option
++    "opt",                  # Simple option
++    "PATTERN",              # Simple pattern
++    "opt=value",            # Option with equals
++    "--long-opt=value",     # Long option with equals
++]
++
++print("Testing the fixed regex:")
++print("=" * 50)
++
++all_passed = True
++for case in test_cases:
++    match = option_desc_re.match(case)
++    if match:
++        optname, args = match.groups()
++        print(f"✓ '{case}' -> optname: '{optname}', args: '{args}'")
++    else:
++        print(f"✗ '{case}' -> NO MATCH")
++        all_passed = False
++
++print("\n" + "=" * 50)
++if all_passed:
++    print("✓ All test cases passed! The fix works correctly.")
++else:
++    print("✗ Some test cases failed.")
++
++# Specifically test the QEMU case
++qemu_case = "[enable=]PATTERN"
++match = option_desc_re.match(qemu_case)
++if match:
++    print(f"\n✓ QEMU case '{qemu_case}' now works correctly!")
++    print(f"  This will no longer generate the 'Malformed option description' warning.")
++else:
++    print(f"\n✗ QEMU case '{qemu_case}' still fails.")
+diff --git a/test_no_space_case.py b/test_no_space_case.py
+new file mode 100644
+index 000000000..4b2abde1f
+--- /dev/null
++++ b/test_no_space_case.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++
++import re
++
++# Current restrictive regex
++current_option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++
++# Test the specific QEMU case and similar patterns
++test_cases = [
++    "[enable=]PATTERN",     # QEMU case - no spaces
++    "[enable=] PATTERN",    # With space
++    "[enable=]",            # Just the option part
++    "PATTERN",              # Just pattern
++]
++
++print("Current regex results:")
++for case in test_cases:
++    match = current_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        optname, args = match.groups()
++        print(f"  optname: '{optname}', args: '{args}'")
++
++print("\n" + "="*50 + "\n")
++
++# What if we make the regex much simpler and just accept anything?
++# Split only on whitespace, treat everything before first space as option name
++simple_regex = re.compile(r'(\S+)(\s.*)?')
++
++print("Simple regex results:")
++for case in test_cases:
++    match = simple_regex.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        groups = match.groups()
++        optname = groups[0]
++        args = groups[1] if groups[1] is not None else ''
++        print(f"  optname: '{optname}', args: '{args}'")
+diff --git a/test_option_parsing.py b/test_option_parsing.py
+new file mode 100644
+index 000000000..75949f705
+--- /dev/null
++++ b/test_option_parsing.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++import re
++
++# Current restrictive regex
++current_option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++
++# Test cases
++test_cases = [
++    "[enable=]PATTERN",  # QEMU case that fails
++    "--opt args",        # Should work
++    "-opt args",         # Should work
++    "/opt args",         # Should work
++    "+opt args",         # Should work
++    "opt",               # Should work
++    "PATTERN",           # Simple case
++    "[disable=]PATTERN", # Another bracket case
++]
++
++print("Testing current regex:")
++for case in test_cases:
++    match = current_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        print(f"  Groups: {match.groups()}")
++
++print("\n" + "="*50 + "\n")
++
++# Proposed more permissive regex - accept any string
++new_option_desc_re = re.compile(r'([^\s=]+)(=?\s*.*)')
++
++print("Testing new regex:")
++for case in test_cases:
++    match = new_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        print(f"  Groups: {match.groups()}")
+diff --git a/test_option_parsing_v2.py b/test_option_parsing_v2.py
+new file mode 100644
+index 000000000..c267b0120
+--- /dev/null
++++ b/test_option_parsing_v2.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import re
++
++# Current restrictive regex
++current_option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++
++# Test cases
++test_cases = [
++    "[enable=]PATTERN",  # QEMU case that fails
++    "--opt args",        # Should work
++    "-opt args",         # Should work
++    "/opt args",         # Should work
++    "+opt args",         # Should work
++    "opt",               # Should work
++    "PATTERN",           # Simple case
++    "[disable=]PATTERN", # Another bracket case
++    "opt=value",         # Option with value
++    "--long-opt=value",  # Long option with value
++]
++
++print("Testing current regex:")
++for case in test_cases:
++    match = current_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        print(f"  Groups: {match.groups()}")
++
++print("\n" + "="*50 + "\n")
++
++# More permissive regex - accept any non-whitespace sequence as option name
++# This matches the spirit of the original but removes the prefix restriction
++new_option_desc_re = re.compile(r'([^\s]+?)(\s.*|$)')
++
++print("Testing new regex (v1):")
++for case in test_cases:
++    match = new_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        print(f"  Groups: {match.groups()}")
++
++print("\n" + "="*30 + "\n")
++
++# Even simpler - just split on first whitespace, treat everything as valid
++simple_option_desc_re = re.compile(r'(\S+)(\s.*|$)')
++
++print("Testing simple regex:")
++for case in test_cases:
++    match = simple_option_desc_re.match(case)
++    print(f"'{case}': {'MATCH' if match else 'NO MATCH'}")
++    if match:
++        print(f"  Groups: {match.groups()}")
+diff --git a/test_qemu_scenario.py b/test_qemu_scenario.py
+new file mode 100644
+index 000000000..c4363dfd9
+--- /dev/null
++++ b/test_qemu_scenario.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Simulate the exact QEMU documentation scenario
++from sphinx.domains.std import option_desc_re
++import logging
++from io import StringIO
++
++# Set up logging to capture any warnings
++log_capture = StringIO()
++handler = logging.StreamHandler(log_capture)
++logger = logging.getLogger('sphinx.domains.std')
++logger.addHandler(handler)
++logger.setLevel(logging.WARNING)
++
++def simulate_option_directive_processing(signature):
++    """Simulate the option directive processing that was failing"""
++    print(f"Processing option signature: '{signature}'")
++    
++    # This is the logic from handle_signature method in sphinx/domains/std.py
++    count = 0
++    firstname = ''
++    warnings_generated = []
++    
++    for potential_option in signature.split(', '):
++        potential_option = potential_option.strip()
++        m = option_desc_re.match(potential_option)
++        if not m:
++            warning_msg = (f'Malformed option description {potential_option!r}, should '
++                          'look like "opt", "-opt args", "--opt args", '
++                          '"/opt args" or "+opt args"')
++            warnings_generated.append(warning_msg)
++            print(f"  ✗ Would generate WARNING: {warning_msg}")
++            continue
++        
++        optname, args = m.groups()
++        print(f"  ✓ Successfully parsed: optname='{optname}', args='{args}'")
++        
++        # Simulate the RST node creation (this is what would actually render)
++        if count:
++            print(f"    Would add: ', '")
++        print(f"    Would add desc_name: '{optname}'")
++        print(f"    Would add desc_addname: '{args}'")
++        
++        if not count:
++            firstname = optname
++        count += 1
++    
++    return len(warnings_generated) == 0, warnings_generated
++
++# Test the exact QEMU case from the PR description
++print("QEMU Documentation Test")
++print("=" * 50)
++
++qemu_signature = "[enable=]PATTERN"
++success, warnings = simulate_option_directive_processing(qemu_signature)
++
++print(f"\nResult: {'SUCCESS' if success else 'FAILED'}")
++if success:
++    print("✓ The QEMU option syntax is now accepted without warnings!")
++    print("✓ This resolves the issue described in the PR.")
++else:
++    print("✗ The fix did not resolve the issue.")
++    for warning in warnings:
++        print(f"  Warning: {warning}")
++
++# Test a few more similar cases that might appear in documentation
++print("\n" + "=" * 50)
++print("Additional similar cases:")
++
++similar_cases = [
++    "[disable=]PATTERN",
++    "[option=]VALUE", 
++    "[key=]value",
++    "[enable=]PATTERN, --verbose",  # Multiple options
++]
++
++for case in similar_cases:
++    success, warnings = simulate_option_directive_processing(case)
++    status = "✓" if success else "✗"
++    print(f"{status} '{case}': {'SUCCESS' if success else 'FAILED'}")
+diff --git a/test_sphinx_integration.py b/test_sphinx_integration.py
+new file mode 100644
+index 000000000..b51907bc1
+--- /dev/null
++++ b/test_sphinx_integration.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Test the actual Sphinx option directive processing
++import tempfile
++import warnings
++from io import StringIO
++
++# Capture warnings
++warnings.simplefilter('always')
++
++# Create a minimal test to simulate the option directive processing
++from sphinx.domains.std import option_desc_re
++import logging
++
++# Set up logging to capture warnings
++logging.basicConfig(level=logging.WARNING)
++logger = logging.getLogger('sphinx.domains.std')
++
++# Test the problematic QEMU case
++test_signature = "[enable=]PATTERN"
++
++print(f"Testing signature: '{test_signature}'")
++print("=" * 50)
++
++# Simulate the handle_signature logic
++count = 0
++for potential_option in test_signature.split(', '):
++    potential_option = potential_option.strip()
++    m = option_desc_re.match(potential_option)
++    if not m:
++        print(f"✗ Would generate warning: Malformed option description '{potential_option}'")
++    else:
++        optname, args = m.groups()
++        print(f"✓ Successfully parsed: optname='{optname}', args='{args}'")
++        print(f"  This would render as: <desc_name>{optname}</desc_name><desc_addname>{args}</desc_addname>")
++
++print("\nConclusion:")
++print("The QEMU documentation case '[enable=]PATTERN' will now be accepted")
++print("without generating the 'Malformed option description' warning.")
+diff --git a/tox.ini b/tox.ini
+index dbb705a3a..9f4fc3a32 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

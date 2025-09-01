@@ -1,0 +1,528 @@
+2025-08-31 12:39:10,581 - INFO - Creating container for sphinx-doc__sphinx-11445...
+2025-08-31 12:39:10,661 - INFO - Container for sphinx-doc__sphinx-11445 created: 5b7e0682c9897c8b867691eab31a10265ce24c10268b9b70d4504b970da7384c
+2025-08-31 12:39:10,921 - INFO - Container for sphinx-doc__sphinx-11445 started: 5b7e0682c9897c8b867691eab31a10265ce24c10268b9b70d4504b970da7384c
+2025-08-31 12:39:10,921 - INFO - Intermediate patch for sphinx-doc__sphinx-11445 written to logs/run_evaluation/swe_run_command_vertex_ai_gemini-2.0-flash/bedrock__us.anthropic.claude-sonnet-4-20250514-v1:0/sphinx-doc__sphinx-11445/patch.diff, now applying to container...
+2025-08-31 12:39:11,209 - INFO - Failed to apply patch to container: git apply --whitespace=fix --verbose
+2025-08-31 12:39:11,452 - INFO - Failed to apply patch to container: git apply --whitespace=fix --verbose --reject
+2025-08-31 12:39:11,720 - INFO - Failed to apply patch to container: patch --batch --fuzz=5 -p1 -i
+2025-08-31 12:39:11,721 - INFO - >>>>> Patch Apply Failed:
+patching file sphinx/util/rst.py
+Hunk #1 FAILED at 75.
+1 out of 1 hunk FAILED -- saving rejects to file sphinx/util/rst.py.rej
+patching file sphinx/util/rst.py.backup
+patching file tests/test_util_rst.py
+Hunk #1 succeeded at 107 with fuzz 3.
+patching file tox.ini
+
+2025-08-31 12:39:12,015 - INFO - Git diff before:
+diff --git a/sphinx/util/rst.py b/sphinx/util/rst.py
+index 7a1538325..c758552ac 100644
+--- a/sphinx/util/rst.py
++++ b/sphinx/util/rst.py
+@@ -75,22 +75,75 @@ def default_role(docname: str, name: str) -> Generator[None, None, None]:
+     docutils.unregister_role('')
+ 
+ 
++def _is_docinfo_field(line: str) -> bool:
++    """Check if a line is a docinfo field (not a domain directive in a heading)."""
++    if not docinfo_re.match(line):
++        return False
++
++    # Common docinfo field names
++    docinfo_fields = {
++        'author', 'authors', 'organization', 'address', 'contact', 'version',
++        'revision', 'status', 'date', 'copyright', 'field-name', 'title',
++        'subtitle', 'dedication', 'abstract', 'topic-title'
++    }
++
++    # Extract the field name from :field: pattern
++    match = re.match(r':(\w+):', line)
++    if match:
++        field_name = match.group(1).lower()
++        return field_name in docinfo_fields
++
++    return False
++
++
++def _is_heading_underline(line: str) -> bool:
++    """Check if a line is a valid reStructuredText heading underline."""
++    if not line.strip():
++        return False
++
++    # Check if line consists of only punctuation characters (common heading chars)
++    heading_chars = set('=-`:\'"~^_*+#<>')
++    stripped = line.strip()
++
++    # Must be at least 2 characters and all the same punctuation character
++    return (len(stripped) >= 2 and
++            len(set(stripped)) == 1 and
++            stripped[0] in heading_chars)
++
++
+ def prepend_prolog(content: StringList, prolog: str) -> None:
+     """Prepend a string to content body as prolog."""
+     if prolog:
+         pos = 0
++
++        # Skip docinfo fields (but not domain directives)
+         for line in content:
+-            if docinfo_re.match(line):
++            if _is_docinfo_field(line):
+                 pos += 1
+             else:
+                 break
+ 
++        # Check if we have a heading structure (title + underline)
++        # after the docinfo fields
++        if pos < len(content) - 1:
++            current_line = content[pos]
++            next_line = content[pos + 1] if pos + 1 < len(content) else ""
++
++            # If current line is not empty and next line looks like an underline
++            if current_line.strip() and _is_heading_underline(next_line):
++                # Skip the heading (title + underline)
++                pos += 2
++
++                # Also skip any blank line after the heading
++                if pos < len(content) and not content[pos].strip():
++                    pos += 1
++
+         if pos > 0:
+-            # insert a blank line after docinfo
++            # insert a blank line after docinfo/heading
+             content.insert(pos, '', '<generated>', 0)
+             pos += 1
+ 
+-        # insert prolog (after docinfo if exists)
++        # insert prolog (after docinfo/heading if exists)
+         for lineno, line in enumerate(prolog.splitlines()):
+             content.insert(pos + lineno, line, '<rst_prolog>', lineno)
+ 
+diff --git a/tests/test_util_rst.py b/tests/test_util_rst.py
+index 40a2ee68b..77b8ecaf1 100644
+--- a/tests/test_util_rst.py
++++ b/tests/test_util_rst.py
+@@ -107,3 +107,303 @@ def test_heading():
+         'русский язык\n'
+         '======================='
+     )
++
++
++def test_prepend_prolog_with_domain_directive_heading(app):
++    """Test that prepend_prolog doesn't break domain directive headings."""
++    prolog = '.. |psf| replace:: Python Software Foundation'
++    
++    # Test case: Domain directive heading (the bug from the PR)
++    content = StringList([':mod:`mypackage2`',
++                          '=================',
++                          '',
++                          'Content',
++                          '',
++                          'Subheading',
++                          '----------'],
++                         'mypackage.rst')
++    prepend_prolog(content, prolog)
++
++    # The heading and its underline should be kept together
++    # The prolog should be inserted after the complete heading structure
++    expected = [('mypackage.rst', 0, ':mod:`mypackage2`'),
++                ('mypackage.rst', 1, '================='),
++                ('mypackage.rst', 2, ''),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, '.. |psf| replace:: Python Software Foundation'),
++                ('<generated>', 0, ''),
++                ('mypackage.rst', 3, 'Content'),
++                ('mypackage.rst', 4, ''),
++                ('mypackage.rst', 5, 'Subheading'),
++                ('mypackage.rst', 6, '----------')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_mixed_docinfo_and_heading(app):
++    """Test prepend_prolog with both docinfo fields and headings."""
++    prolog = 'This is a prolog'
++    
++    content = StringList([':title: Test Document',
++                          ':author: Test Author',
++                          '',
++                          ':mod:`mymodule`',
++                          '===============',
++                          '',
++                          'Content'],
++                         'test.rst')
++    prepend_prolog(content, prolog)
++
++    # Prolog should be inserted after docinfo but before the heading
++    expected = [('test.rst', 0, ':title: Test Document'),
++                ('test.rst', 1, ':author: Test Author'),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, 'This is a prolog'),
++                ('<generated>', 0, ''),
++                ('test.rst', 2, ''),
++                ('test.rst', 3, ':mod:`mymodule`'),
++                ('test.rst', 4, '==============='),
++                ('test.rst', 5, ''),
++                ('test.rst', 6, 'Content')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_domain_directive_heading(app):
++    """Test that prepend_prolog doesn't break domain directive headings."""
++    prolog = '.. |psf| replace:: Python Software Foundation'
++    
++    # Test case: Domain directive heading (the bug from the PR)
++    content = StringList([':mod:`mypackage2`',
++                          '=================',
++                          '',
++                          'Content',
++                          '',
++                          'Subheading',
++                          '----------'],
++                         'mypackage.rst')
++    prepend_prolog(content, prolog)
++
++    # The heading and its underline should be kept together
++    # The prolog should be inserted after the complete heading structure
++    expected = [('mypackage.rst', 0, ':mod:`mypackage2`'),
++                ('mypackage.rst', 1, '================='),
++                ('mypackage.rst', 2, ''),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, '.. |psf| replace:: Python Software Foundation'),
++                ('<generated>', 0, ''),
++                ('mypackage.rst', 3, 'Content'),
++                ('mypackage.rst', 4, ''),
++                ('mypackage.rst', 5, 'Subheading'),
++                ('mypackage.rst', 6, '----------')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_mixed_docinfo_and_heading(app):
++    """Test prepend_prolog with both docinfo fields and headings."""
++    prolog = 'This is a prolog'
++    
++    content = StringList([':title: Test Document',
++                          ':author: Test Author',
++                          '',
++                          ':mod:`mymodule`',
++                          '===============',
++                          '',
++                          'Content'],
++                         'test.rst')
++    prepend_prolog(content, prolog)
++
++    # Prolog should be inserted after docinfo but before the heading
++    expected = [('test.rst', 0, ':title: Test Document'),
++                ('test.rst', 1, ':author: Test Author'),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, 'This is a prolog'),
++                ('<generated>', 0, ''),
++                ('test.rst', 2, ''),
++                ('test.rst', 3, ':mod:`mymodule`'),
++                ('test.rst', 4, '==============='),
++                ('test.rst', 5, ''),
++                ('test.rst', 6, 'Content')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_domain_directive_heading(app):
++    """Test that prepend_prolog doesn't break domain directive headings."""
++    prolog = '.. |psf| replace:: Python Software Foundation'
++    
++    # Test case: Domain directive heading (the bug from the PR)
++    content = StringList([':mod:`mypackage2`',
++                          '=================',
++                          '',
++                          'Content',
++                          '',
++                          'Subheading',
++                          '----------'],
++                         'mypackage.rst')
++    prepend_prolog(content, prolog)
++
++    # The heading and its underline should be kept together
++    # The prolog should be inserted after the complete heading structure
++    expected = [('mypackage.rst', 0, ':mod:`mypackage2`'),
++                ('mypackage.rst', 1, '================='),
++                ('mypackage.rst', 2, ''),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, '.. |psf| replace:: Python Software Foundation'),
++                ('<generated>', 0, ''),
++                ('mypackage.rst', 3, 'Content'),
++                ('mypackage.rst', 4, ''),
++                ('mypackage.rst', 5, 'Subheading'),
++                ('mypackage.rst', 6, '----------')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_mixed_docinfo_and_heading(app):
++    """Test prepend_prolog with both docinfo fields and headings."""
++    prolog = 'This is a prolog'
++    
++    content = StringList([':title: Test Document',
++                          ':author: Test Author',
++                          '',
++                          ':mod:`mymodule`',
++                          '===============',
++                          '',
++                          'Content'],
++                         'test.rst')
++    prepend_prolog(content, prolog)
++
++    # Prolog should be inserted after docinfo but before the heading
++    expected = [('test.rst', 0, ':title: Test Document'),
++                ('test.rst', 1, ':author: Test Author'),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, 'This is a prolog'),
++                ('<generated>', 0, ''),
++                ('test.rst', 2, ''),
++                ('test.rst', 3, ':mod:`mymodule`'),
++                ('test.rst', 4, '==============='),
++                ('test.rst', 5, ''),
++                ('test.rst', 6, 'Content')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_domain_directive_heading(app):
++    """Test that prepend_prolog doesn't break domain directive headings."""
++    prolog = '.. |psf| replace:: Python Software Foundation'
++    
++    # Test case: Domain directive heading (the bug from the PR)
++    content = StringList([':mod:`mypackage2`',
++                          '=================',
++                          '',
++                          'Content',
++                          '',
++                          'Subheading',
++                          '----------'],
++                         'mypackage.rst')
++    prepend_prolog(content, prolog)
++
++    # The heading and its underline should be kept together
++    # The prolog should be inserted after the complete heading structure
++    expected = [('mypackage.rst', 0, ':mod:`mypackage2`'),
++                ('mypackage.rst', 1, '================='),
++                ('mypackage.rst', 2, ''),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, '.. |psf| replace:: Python Software Foundation'),
++                ('<generated>', 0, ''),
++                ('mypackage.rst', 3, 'Content'),
++                ('mypackage.rst', 4, ''),
++                ('mypackage.rst', 5, 'Subheading'),
++                ('mypackage.rst', 6, '----------')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_mixed_docinfo_and_heading(app):
++    """Test prepend_prolog with both docinfo fields and headings."""
++    prolog = 'This is a prolog'
++    
++    content = StringList([':title: Test Document',
++                          ':author: Test Author',
++                          '',
++                          ':mod:`mymodule`',
++                          '===============',
++                          '',
++                          'Content'],
++                         'test.rst')
++    prepend_prolog(content, prolog)
++
++    # Prolog should be inserted after docinfo but before the heading
++    expected = [('test.rst', 0, ':title: Test Document'),
++                ('test.rst', 1, ':author: Test Author'),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, 'This is a prolog'),
++                ('<generated>', 0, ''),
++                ('test.rst', 2, ''),
++                ('test.rst', 3, ':mod:`mymodule`'),
++                ('test.rst', 4, '==============='),
++                ('test.rst', 5, ''),
++                ('test.rst', 6, 'Content')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_domain_directive_heading(app):
++    """Test that prepend_prolog doesn't break domain directive headings."""
++    prolog = '.. |psf| replace:: Python Software Foundation'
++
++    # Test case: Domain directive heading (the bug from the PR)
++    content = StringList([':mod:`mypackage2`',
++                          '=================',
++                          '',
++                          'Content',
++                          '',
++                          'Subheading',
++                          '----------'],
++                         'mypackage.rst')
++    prepend_prolog(content, prolog)
++
++    # The heading and its underline should be kept together
++    # The prolog should be inserted after the complete heading structure
++    expected = [('mypackage.rst', 0, ':mod:`mypackage2`'),
++                ('mypackage.rst', 1, '================='),
++                ('mypackage.rst', 2, ''),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, '.. |psf| replace:: Python Software Foundation'),
++                ('<generated>', 0, ''),
++                ('mypackage.rst', 3, 'Content'),
++                ('mypackage.rst', 4, ''),
++                ('mypackage.rst', 5, 'Subheading'),
++                ('mypackage.rst', 6, '----------')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_mixed_docinfo_and_heading(app):
++    """Test prepend_prolog with both docinfo fields and headings."""
++    prolog = 'This is a prolog'
++
++    content = StringList([':title: Test Document',
++                          ':author: Test Author',
++                          '',
++                          ':mod:`mymodule`',
++                          '===============',
++                          '',
++                          'Content'],
++                         'test.rst')
++    prepend_prolog(content, prolog)
++
++    # Prolog should be inserted after docinfo but before the heading
++    expected = [('test.rst', 0, ':title: Test Document'),
++                ('test.rst', 1, ':author: Test Author'),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, 'This is a prolog'),
++                ('<generated>', 0, ''),
++                ('test.rst', 2, ''),
++                ('test.rst', 3, ':mod:`mymodule`'),
++                ('test.rst', 4, '==============='),
++                ('test.rst', 5, ''),
++                ('test.rst', 6, 'Content')]
++
++    assert list(content.xitems()) == expected
+diff --git a/tox.ini b/tox.ini
+index 512aa5f74..84c8093a3 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -24,7 +24,7 @@ setenv =
+     PYTHONWARNINGS = error
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -X warn_default_encoding -m pytest --durations 25 {posargs}
++    python -X dev -X warn_default_encoding -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:docs]
+ basepython = python3
+2025-08-31 12:39:12,015 - INFO - Eval script for sphinx-doc__sphinx-11445 written to logs/run_evaluation/swe_run_command_vertex_ai_gemini-2.0-flash/bedrock__us.anthropic.claude-sonnet-4-20250514-v1:0/sphinx-doc__sphinx-11445/eval.sh; copying to container...
+2025-08-31 12:39:15,364 - INFO - Test runtime: 3.30 seconds
+2025-08-31 12:39:15,364 - INFO - Test output for sphinx-doc__sphinx-11445 written to logs/run_evaluation/swe_run_command_vertex_ai_gemini-2.0-flash/bedrock__us.anthropic.claude-sonnet-4-20250514-v1:0/sphinx-doc__sphinx-11445/test_output.txt
+2025-08-31 12:39:15,420 - INFO - Git diff after:
+diff --git a/sphinx/util/rst.py b/sphinx/util/rst.py
+index 7a1538325..c758552ac 100644
+--- a/sphinx/util/rst.py
++++ b/sphinx/util/rst.py
+@@ -75,22 +75,75 @@ def default_role(docname: str, name: str) -> Generator[None, None, None]:
+     docutils.unregister_role('')
+ 
+ 
++def _is_docinfo_field(line: str) -> bool:
++    """Check if a line is a docinfo field (not a domain directive in a heading)."""
++    if not docinfo_re.match(line):
++        return False
++
++    # Common docinfo field names
++    docinfo_fields = {
++        'author', 'authors', 'organization', 'address', 'contact', 'version',
++        'revision', 'status', 'date', 'copyright', 'field-name', 'title',
++        'subtitle', 'dedication', 'abstract', 'topic-title'
++    }
++
++    # Extract the field name from :field: pattern
++    match = re.match(r':(\w+):', line)
++    if match:
++        field_name = match.group(1).lower()
++        return field_name in docinfo_fields
++
++    return False
++
++
++def _is_heading_underline(line: str) -> bool:
++    """Check if a line is a valid reStructuredText heading underline."""
++    if not line.strip():
++        return False
++
++    # Check if line consists of only punctuation characters (common heading chars)
++    heading_chars = set('=-`:\'"~^_*+#<>')
++    stripped = line.strip()
++
++    # Must be at least 2 characters and all the same punctuation character
++    return (len(stripped) >= 2 and
++            len(set(stripped)) == 1 and
++            stripped[0] in heading_chars)
++
++
+ def prepend_prolog(content: StringList, prolog: str) -> None:
+     """Prepend a string to content body as prolog."""
+     if prolog:
+         pos = 0
++
++        # Skip docinfo fields (but not domain directives)
+         for line in content:
+-            if docinfo_re.match(line):
++            if _is_docinfo_field(line):
+                 pos += 1
+             else:
+                 break
+ 
++        # Check if we have a heading structure (title + underline)
++        # after the docinfo fields
++        if pos < len(content) - 1:
++            current_line = content[pos]
++            next_line = content[pos + 1] if pos + 1 < len(content) else ""
++
++            # If current line is not empty and next line looks like an underline
++            if current_line.strip() and _is_heading_underline(next_line):
++                # Skip the heading (title + underline)
++                pos += 2
++
++                # Also skip any blank line after the heading
++                if pos < len(content) and not content[pos].strip():
++                    pos += 1
++
+         if pos > 0:
+-            # insert a blank line after docinfo
++            # insert a blank line after docinfo/heading
+             content.insert(pos, '', '<generated>', 0)
+             pos += 1
+ 
+-        # insert prolog (after docinfo if exists)
++        # insert prolog (after docinfo/heading if exists)
+         for lineno, line in enumerate(prolog.splitlines()):
+             content.insert(pos + lineno, line, '<rst_prolog>', lineno)
+ 
+diff --git a/tox.ini b/tox.ini
+index 512aa5f74..84c8093a3 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -24,7 +24,7 @@ setenv =
+     PYTHONWARNINGS = error
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -X warn_default_encoding -m pytest --durations 25 {posargs}
++    python -X dev -X warn_default_encoding -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:docs]
+ basepython = python3
+2025-08-31 12:39:15,420 - INFO - Git diff changed after running eval script
+2025-08-31 12:39:15,420 - INFO - Grading answer for sphinx-doc__sphinx-11445...
+2025-08-31 12:39:15,422 - INFO - report: {'sphinx-doc__sphinx-11445': {'patch_is_None': False, 'patch_exists': True, 'patch_successfully_applied': True, 'resolved': False, 'tests_status': {'FAIL_TO_PASS': {'success': [], 'failure': ['tests/test_util_rst.py::test_prepend_prolog_with_roles_in_sections_with_newline', 'tests/test_util_rst.py::test_prepend_prolog_with_roles_in_sections_without_newline']}, 'PASS_TO_PASS': {'success': ['tests/test_util_rst.py::test_escape', 'tests/test_util_rst.py::test_append_epilog', 'tests/test_util_rst.py::test_prepend_prolog', 'tests/test_util_rst.py::test_prepend_prolog_with_CR', 'tests/test_util_rst.py::test_prepend_prolog_without_CR', 'tests/test_util_rst.py::test_prepend_prolog_with_roles_in_sections', 'tests/test_util_rst.py::test_textwidth', 'tests/test_util_rst.py::test_heading'], 'failure': []}, 'FAIL_TO_FAIL': {'success': [], 'failure': []}, 'PASS_TO_FAIL': {'success': [], 'failure': []}}}}
+Result for sphinx-doc__sphinx-11445: resolved: False
+2025-08-31 12:39:15,423 - INFO - Attempting to stop container sweb.eval.sphinx-doc__sphinx-11445.swe_run_command_vertex_ai_gemini-2.0-flash...
+2025-08-31 12:39:30,830 - INFO - Attempting to remove container sweb.eval.sphinx-doc__sphinx-11445.swe_run_command_vertex_ai_gemini-2.0-flash...
+2025-08-31 12:39:30,853 - INFO - Container sweb.eval.sphinx-doc__sphinx-11445.swe_run_command_vertex_ai_gemini-2.0-flash removed.

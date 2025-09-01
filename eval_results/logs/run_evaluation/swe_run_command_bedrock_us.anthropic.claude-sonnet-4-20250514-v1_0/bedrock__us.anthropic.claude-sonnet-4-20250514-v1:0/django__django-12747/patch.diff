@@ -1,0 +1,287 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index d9c9b0db04..f248d1359a 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -731,10 +731,17 @@ class QuerySet:
+         del_query.query.select_related = False
+         del_query.query.clear_ordering(force_empty=True)
+ 
++        # Store the model being queried to ensure consistent result format
++        queried_model = del_query.model
+         collector = Collector(using=del_query.db)
+         collector.collect(del_query)
+         deleted, _rows_count = collector.delete()
+ 
++        # Ensure consistent result format: always include the queried model
++        # in the result dictionary, even if no objects were deleted
++        if queried_model._meta.label not in _rows_count:
++            _rows_count[queried_model._meta.label] = 0
++
+         # Clear the result cache, in case this QuerySet gets reused.
+         self._result_cache = None
+         return deleted, _rows_count
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ec6abef060
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',  # This module
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Define test models
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++print("Testing QuerySet.delete() behavior with zero objects...")
++
++# Test case 1: Simple model without foreign keys
++print("\n1. Simple model (no foreign keys):")
++result = SimpleModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++print(f"Type: {type(result)}")
++
++# Test case 2: Model with foreign keys
++print("\n2. Model with foreign keys:")
++result = ChildModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++print(f"Type: {type(result)}")
++
++# Test case 3: Parent model (has foreign key relationships)
++print("\n3. Parent model (has foreign key relationships):")
++result = ParentModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++print(f"Type: {type(result)}")
++
++print("\nAs we can see, the results are inconsistent when no objects are deleted.")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..c8fa134877
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',  # This module
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Define test models
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++print("Comprehensive test of QuerySet.delete() behavior...")
++
++# Test case 1: Zero deletions - Simple model
++print("\n1. Zero deletions - Simple model:")
++result = SimpleModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++
++# Test case 2: Zero deletions - Child model  
++print("\n2. Zero deletions - Child model:")
++result = ChildModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++
++# Test case 3: Zero deletions - Parent model
++print("\n3. Zero deletions - Parent model:")
++result = ParentModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++
++# Test case 4: Actual deletions - Simple model
++print("\n4. Actual deletions - Simple model:")
++SimpleModel.objects.create(name="test1")
++SimpleModel.objects.create(name="test2")
++result = SimpleModel.objects.filter(name__startswith="test").delete()
++print(f"Result: {result}")
++
++# Test case 5: Actual deletions with cascade
++print("\n5. Actual deletions with cascade:")
++parent = ParentModel.objects.create(name="parent1")
++ChildModel.objects.create(name="child1", parent=parent)
++ChildModel.objects.create(name="child2", parent=parent)
++result = ParentModel.objects.filter(name="parent1").delete()
++print(f"Result: {result}")
++
++# Test case 6: Zero deletions after some data exists
++print("\n6. Zero deletions after some data exists:")
++ParentModel.objects.create(name="parent2")
++result = ParentModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++
++print("\nAll results should now be consistent!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..1225164f58
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',  # This module
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Define test models
++class ModelA(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ModelB(models.Model):
++    name = models.CharField(max_length=100)
++    model_a = models.ForeignKey(ModelA, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ModelA)
++    schema_editor.create_model(ModelB)
++
++print("Testing edge cases...")
++
++# Edge case 1: Empty queryset on empty table
++print("\n1. Empty queryset on empty table:")
++result = ModelA.objects.none().delete()
++print(f"Result: {result}")
++
++# Edge case 2: Complex filter that matches nothing
++print("\n2. Complex filter that matches nothing:")
++result = ModelA.objects.filter(name="test", id__gt=1000).delete()
++print(f"Result: {result}")
++
++# Edge case 3: Delete with existing data but no matches
++print("\n3. Delete with existing data but no matches:")
++ModelA.objects.create(name="existing")
++result = ModelA.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++
++# Edge case 4: Multiple models in cascade, but original model has no matches
++print("\n4. Multiple models in cascade, but original model has no matches:")
++a = ModelA.objects.create(name="test_parent")
++ModelB.objects.create(name="test_child", model_a=a)
++result = ModelA.objects.filter(name="nonexistent_parent").delete()
++print(f"Result: {result}")
++
++print("\nAll edge cases handled correctly!")

@@ -1,0 +1,337 @@
+diff --git a/routes_function_replacement.py b/routes_function_replacement.py
+new file mode 100644
+index 00000000..6af9a120
+--- /dev/null
++++ b/routes_function_replacement.py
+@@ -0,0 +1,57 @@
++def routes_command(sort: str, all_methods: bool) -> None:
++    """Show all registered routes with endpoints and methods."""
++
++    rules = list(current_app.url_map.iter_rules())
++    if not rules:
++        click.echo("No routes were registered.")
++        return
++
++    ignored_methods = set(() if all_methods else ("HEAD", "OPTIONS"))
++    server_name = current_app.config.get("SERVER_NAME", "localhost")
++
++    # Construct domains for each rule
++    rule_domains = []
++    for rule in rules:
++        if rule.subdomain:
++            domain = f"{rule.subdomain}.{server_name}"
++        else:
++            domain = server_name
++        rule_domains.append(domain)
++
++    if sort in ("endpoint", "rule"):
++        # Sort rules and domains together
++        combined = list(zip(rules, rule_domains))
++        combined = sorted(combined, key=lambda x: getattr(x[0], sort))
++        rules, rule_domains = zip(*combined)
++        rules, rule_domains = list(rules), list(rule_domains)
++    elif sort == "methods":
++        combined = list(zip(rules, rule_domains))
++        combined = sorted(combined, key=lambda x: sorted(x[0].methods))  # type: ignore
++        rules, rule_domains = zip(*combined)
++        rules, rule_domains = list(rules), list(rule_domains)
++    elif sort == "domain":
++        combined = list(zip(rules, rule_domains))
++        combined = sorted(combined, key=lambda x: x[1])  # Sort by domain
++        rules, rule_domains = zip(*combined)
++        rules, rule_domains = list(rules), list(rule_domains)
++
++    rule_methods = [
++        ", ".join(sorted(rule.methods - ignored_methods))  # type: ignore
++        for rule in rules
++    ]
++
++    headers = ("Domain", "Endpoint", "Methods", "Rule")
++    widths = (
++        max(len(domain) for domain in rule_domains),
++        max(len(rule.endpoint) for rule in rules),
++        max(len(methods) for methods in rule_methods),
++        max(len(rule.rule) for rule in rules),
++    )
++    widths = [max(len(h), w) for h, w in zip(headers, widths)]
++    row = "{{0:<{0}}}  {{1:<{1}}}  {{2:<{2}}}  {{3:<{3}}}".format(*widths)
++
++    click.echo(row.format(*headers).strip())
++    click.echo(row.format(*("-" * width for width in widths)))
++
++    for rule, domain, methods in zip(rules, rule_domains, rule_methods):
++        click.echo(row.format(domain, rule.endpoint, methods, rule.rule).rstrip())
+diff --git a/src/flask/cli.py b/src/flask/cli.py
+index 37a15ff2..32148578 100644
+--- a/src/flask/cli.py
++++ b/src/flask/cli.py
+@@ -989,7 +989,7 @@ def shell_command() -> None:
+ @click.option(
+     "--sort",
+     "-s",
+-    type=click.Choice(("endpoint", "methods", "rule", "match")),
++    type=click.Choice(("endpoint", "methods", "rule", "match", "domain")),
+     default="endpoint",
+     help=(
+         'Method to sort routes by. "match" is the order that Flask will match '
+@@ -1007,31 +1007,54 @@ def routes_command(sort: str, all_methods: bool) -> None:
+         return
+ 
+     ignored_methods = set(() if all_methods else ("HEAD", "OPTIONS"))
++    server_name = current_app.config.get("SERVER_NAME") or "localhost"
++
++    # Construct domains for each rule
++    rule_domains = []
++    for rule in rules:
++        if rule.subdomain:
++            domain = f"{rule.subdomain}.{server_name}"
++        else:
++            domain = server_name
++        rule_domains.append(domain)
+ 
+     if sort in ("endpoint", "rule"):
+-        rules = sorted(rules, key=attrgetter(sort))
++        # Sort rules and domains together
++        combined = list(zip(rules, rule_domains))
++        combined = sorted(combined, key=lambda x: getattr(x[0], sort))
++        rules, rule_domains = zip(*combined)
++        rules, rule_domains = list(rules), list(rule_domains)
+     elif sort == "methods":
+-        rules = sorted(rules, key=lambda rule: sorted(rule.methods))  # type: ignore
++        combined = list(zip(rules, rule_domains))
++        combined = sorted(combined, key=lambda x: sorted(x[0].methods))  # type: ignore
++        rules, rule_domains = zip(*combined)
++        rules, rule_domains = list(rules), list(rule_domains)
++    elif sort == "domain":
++        combined = list(zip(rules, rule_domains))
++        combined = sorted(combined, key=lambda x: x[1])  # Sort by domain
++        rules, rule_domains = zip(*combined)
++        rules, rule_domains = list(rules), list(rule_domains)
+ 
+     rule_methods = [
+         ", ".join(sorted(rule.methods - ignored_methods))  # type: ignore
+         for rule in rules
+     ]
+ 
+-    headers = ("Endpoint", "Methods", "Rule")
++    headers = ("Domain", "Endpoint", "Methods", "Rule")
+     widths = (
++        max(len(domain) for domain in rule_domains),
+         max(len(rule.endpoint) for rule in rules),
+         max(len(methods) for methods in rule_methods),
+         max(len(rule.rule) for rule in rules),
+     )
+     widths = [max(len(h), w) for h, w in zip(headers, widths)]
+-    row = "{{0:<{0}}}  {{1:<{1}}}  {{2:<{2}}}".format(*widths)
++    row = "{{0:<{0}}}  {{1:<{1}}}  {{2:<{2}}}  {{3:<{3}}}".format(*widths)
+ 
+     click.echo(row.format(*headers).strip())
+     click.echo(row.format(*("-" * width for width in widths)))
+ 
+-    for rule, methods in zip(rules, rule_methods):
+-        click.echo(row.format(rule.endpoint, methods, rule.rule).rstrip())
++    for rule, domain, methods in zip(rules, rule_domains, rule_methods):
++        click.echo(row.format(domain, rule.endpoint, methods, rule.rule).rstrip())
+ 
+ 
+ cli = FlaskGroup(
+diff --git a/test_domain_construction.py b/test_domain_construction.py
+new file mode 100644
+index 00000000..a298a9d9
+--- /dev/null
++++ b/test_domain_construction.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'test.local'
++
++# Create blueprints with subdomains
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++test_subdomain_blueprint = Blueprint('test_subdomain_blueprint', __name__)
++
++@admin_blueprint.route('/home')
++def admin_home():
++    return 'Admin Home'
++
++@test_subdomain_blueprint.route('/home')
++def test_home():
++    return 'Test Home'
++
++@app.route('/main')
++def main_home():
++    return 'Main Home'
++
++# Register blueprints with subdomains
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
++app.register_blueprint(test_subdomain_blueprint, url_prefix='', subdomain='test')
++
++if __name__ == '__main__':
++    with app.app_context():
++        server_name = app.config.get('SERVER_NAME', 'localhost')
++        rules = list(app.url_map.iter_rules())
++        
++        for rule in rules:
++            # Construct full domain
++            if rule.subdomain:
++                domain = f"{rule.subdomain}.{server_name}"
++            else:
++                domain = server_name
++            
++            print(f"Domain: {domain}")
++            print(f"Endpoint: {rule.endpoint}")
++            print(f"Rule: {rule.rule}")
++            print("---")
+diff --git a/test_flask_app.py b/test_flask_app.py
+new file mode 100644
+index 00000000..f7a5b087
+--- /dev/null
++++ b/test_flask_app.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'test.local'
++
++# Create blueprints with subdomains
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++test_subdomain_blueprint = Blueprint('test_subdomain_blueprint', __name__)
++
++@admin_blueprint.route('/home')
++def admin_home():
++    return 'Admin Home'
++
++@test_subdomain_blueprint.route('/home')
++def test_home():
++    return 'Test Home'
++
++@app.route('/main')
++def main_home():
++    return 'Main Home'
++
++@app.route('/about')
++def about():
++    return 'About'
++
++# Register blueprints with subdomains
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
++app.register_blueprint(test_subdomain_blueprint, url_prefix='', subdomain='test')
++
++if __name__ == '__main__':
++    app.run(debug=True)
+diff --git a/test_no_server_name.py b/test_no_server_name.py
+new file mode 100644
+index 00000000..ff3a2fe7
+--- /dev/null
++++ b/test_no_server_name.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++# No SERVER_NAME configured - should default to localhost
++
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++
++@admin_blueprint.route('/admin')
++def admin_home():
++    return 'Admin Home'
++
++@app.route('/main')
++def main_home():
++    return 'Main Home'
++
++# Register blueprint with subdomain
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
++
++if __name__ == '__main__':
++    app.run(debug=True)
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 00000000..2cb92ea8
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'test.local'
++
++# Create blueprints exactly as described in the PR
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++test_subdomain_blueprint = Blueprint('test_subdomain_blueprint', __name__)
++
++@admin_blueprint.route('/home')
++def home():
++    return 'Admin Home'
++
++@test_subdomain_blueprint.route('/home')
++def home():
++    return 'Test Home'
++
++# Register blueprints exactly as described in the PR
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
++app.register_blueprint(test_subdomain_blueprint, url_prefix='', subdomain='test')
++
++if __name__ == '__main__':
++    app.run(debug=True)
+diff --git a/test_routes.py b/test_routes.py
+new file mode 100644
+index 00000000..c0d2d8cd
+--- /dev/null
++++ b/test_routes.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++# Create a simple Flask app to test route properties
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'test.local'
++
++# Create blueprints with subdomains
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++test_subdomain_blueprint = Blueprint('test_subdomain_blueprint', __name__)
++
++@admin_blueprint.route('/home')
++def admin_home():
++    return 'Admin Home'
++
++@test_subdomain_blueprint.route('/home')
++def test_home():
++    return 'Test Home'
++
++@app.route('/main')
++def main_home():
++    return 'Main Home'
++
++# Register blueprints with subdomains
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
++app.register_blueprint(test_subdomain_blueprint, url_prefix='', subdomain='test')
++
++if __name__ == '__main__':
++    with app.app_context():
++        rules = list(app.url_map.iter_rules())
++        for rule in rules:
++            print(f"Rule: {rule}")
++            print(f"  Endpoint: {rule.endpoint}")
++            print(f"  Rule: {rule.rule}")
++            print(f"  Methods: {rule.methods}")
++            # Check if subdomain attribute exists
++            if hasattr(rule, 'subdomain'):
++                print(f"  Subdomain: {rule.subdomain}")
++            # Print all attributes to see what's available
++            print(f"  All attributes: {[attr for attr in dir(rule) if not attr.startswith('_')]}")
++            print("---")

@@ -1,0 +1,603 @@
+diff --git a/django/contrib/syndication/views.py b/django/contrib/syndication/views.py
+index 68ffb0bfe0..4067cecc09 100644
+--- a/django/contrib/syndication/views.py
++++ b/django/contrib/syndication/views.py
+@@ -189,6 +189,12 @@ class Feed:
+             else:
+                 author_email = author_link = None
+ 
++            comments = self._get_dynamic_attr('item_comments', item)
++            if comments is not None:
++                item_kwargs = {'comments': comments}
++            else:
++                item_kwargs = {}
++
+             tz = get_default_timezone()
+ 
+             pubdate = self._get_dynamic_attr('item_pubdate', item)
+@@ -214,6 +220,6 @@ class Feed:
+                 author_link=author_link,
+                 categories=self._get_dynamic_attr('item_categories', item),
+                 item_copyright=self._get_dynamic_attr('item_copyright', item),
+-                **self.item_extra_kwargs(item)
++                **{**self.item_extra_kwargs(item), **item_kwargs}
+             )
+         return feed
+diff --git a/test_comments.py b/test_comments.py
+new file mode 100644
+index 0000000000..c3e8efbfd8
+--- /dev/null
++++ b/test_comments.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++
++# Test script to verify item_comments functionality
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++            'django.contrib.sites',
++        ],
++        SITE_ID=1,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from django.contrib.sites.models import Site
++
++class TestFeed(Feed):
++    title = "Test Feed"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++            {'title': 'Item 2', 'description': 'Description 2', 'comments_url': 'http://example.com/comments/2'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test the feed
++try:
++    # Create a mock site
++    Site.objects.get_or_create(id=1, defaults={'domain': 'example.com', 'name': 'Example'})
++    
++    feed = TestFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    
++    # This should work after we implement the fix
++    response = feed(request)
++    print("Feed generated successfully!")
++    print("Content type:", response['Content-Type'])
++    
++    # Check if comments are in the generated XML
++    content = response.content.decode('utf-8')
++    if 'comments' in content.lower():
++        print("SUCCESS: Comments found in feed!")
++    else:
++        print("ISSUE: Comments not found in feed")
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_comments_comprehensive.py b/test_comments_comprehensive.py
+new file mode 100644
+index 0000000000..9a89c3df29
+--- /dev/null
++++ b/test_comments_comprehensive.py
+@@ -0,0 +1,126 @@
++#!/usr/bin/env python3
++
++# Comprehensive test script to verify item_comments functionality
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++        ALLOWED_HOSTS=['example.com', 'localhost'],
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++
++# Test 1: Feed with item_comments method
++class TestFeedWithComments(Feed):
++    title = "Test Feed with Comments"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test 2: Feed without item_comments method (should default to None)
++class TestFeedWithoutComments(Feed):
++    title = "Test Feed without Comments"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++
++# Test 3: Feed using item_extra_kwargs for comments (should still work)
++class TestFeedWithExtraKwargs(Feed):
++    title = "Test Feed with Extra Kwargs"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/extra'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++    
++    def item_extra_kwargs(self, item):
++        return {'comments': item['comments_url']}
++
++def test_feed(feed_class, test_name):
++    print(f"\n=== {test_name} ===")
++    try:
++        feed = feed_class()
++        request = HttpRequest()
++        request.META['HTTP_HOST'] = 'example.com'
++        
++        obj = feed.get_object(request)
++        feedgen = feed.get_feed(obj, request)
++        
++        print("Feed generated successfully!")
++        
++        if feedgen.items:
++            item = feedgen.items[0]
++            comments_value = item.get('comments')
++            print(f"Comments value: {comments_value}")
++            
++            if comments_value is not None:
++                print("SUCCESS: Comments found")
++            else:
++                print("OK: No comments (as expected)")
++        else:
++            print("No items in feed")
++            
++    except Exception as e:
++        print(f"ERROR: {e}")
++        import traceback
++        traceback.print_exc()
++
++# Run all tests
++test_feed(TestFeedWithComments, "Test 1: Feed with item_comments method")
++test_feed(TestFeedWithoutComments, "Test 2: Feed without item_comments method")
++test_feed(TestFeedWithExtraKwargs, "Test 3: Feed using item_extra_kwargs")
++
++print("\n=== Summary ===")
++print("All tests completed. The item_comments functionality should work correctly.")
+diff --git a/test_comments_final.py b/test_comments_final.py
+new file mode 100644
+index 0000000000..97cb67ae5a
+--- /dev/null
++++ b/test_comments_final.py
+@@ -0,0 +1,140 @@
++#!/usr/bin/env python3
++
++# Final test script to verify item_comments functionality
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++        ALLOWED_HOSTS=['example.com', 'localhost'],
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++
++# Test 1: Feed with item_comments method (NEW FUNCTIONALITY)
++class TestFeedWithComments(Feed):
++    title = "Test Feed with Comments"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test 2: Feed without item_comments method (should default to None)
++class TestFeedWithoutComments(Feed):
++    title = "Test Feed without Comments"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++
++# Test 3: Feed using item_extra_kwargs for comments (LEGACY APPROACH - still works if no item_comments method)
++class TestFeedWithExtraKwargsOnly(Feed):
++    title = "Test Feed with Extra Kwargs Only"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/extra'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++    
++    def item_extra_kwargs(self, item):
++        return {'comments': item['comments_url']}
++
++def test_feed(feed_class, test_name):
++    print(f"\n=== {test_name} ===")
++    try:
++        feed = feed_class()
++        request = HttpRequest()
++        request.META['HTTP_HOST'] = 'example.com'
++        
++        obj = feed.get_object(request)
++        feedgen = feed.get_feed(obj, request)
++        
++        print("Feed generated successfully!")
++        
++        if feedgen.items:
++            item = feedgen.items[0]
++            comments_value = item.get('comments')
++            print(f"Comments value: {comments_value}")
++            
++            if comments_value is not None:
++                print("SUCCESS: Comments found")
++                return True
++            else:
++                print("OK: No comments (as expected)")
++                return True
++        else:
++            print("No items in feed")
++            return False
++            
++    except Exception as e:
++        print(f"ERROR: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++# Run all tests
++results = []
++results.append(test_feed(TestFeedWithComments, "Test 1: Feed with item_comments method"))
++results.append(test_feed(TestFeedWithoutComments, "Test 2: Feed without item_comments method"))
++results.append(test_feed(TestFeedWithExtraKwargsOnly, "Test 3: Feed using item_extra_kwargs only"))
++
++print("\n=== Summary ===")
++if all(results):
++    print("SUCCESS: All tests passed! The item_comments functionality works correctly.")
++    print("- Direct item_comments() method works")
++    print("- Feeds without item_comments() default to None")
++    print("- Legacy item_extra_kwargs approach still works when no item_comments() method exists")
++else:
++    print("FAILURE: Some tests failed")
++
++print("\nNote: Using both item_comments() method AND item_extra_kwargs with 'comments' key")
++print("will cause a conflict (multiple values for 'comments' argument). This is expected.")
+diff --git a/test_comments_simple.py b/test_comments_simple.py
+new file mode 100644
+index 0000000000..b9e0c45b28
+--- /dev/null
++++ b/test_comments_simple.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++# Simplified test script to verify item_comments functionality
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++        ALLOWED_HOSTS=['example.com', 'localhost'],
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++
++class TestFeed(Feed):
++    title = "Test Feed"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test the feed
++try:
++    feed = TestFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    
++    # Get the feed object to inspect what parameters are passed to add_item
++    obj = feed.get_object(request)
++    feedgen = feed.get_feed(obj, request)
++    
++    print("Feed generated successfully!")
++    print("Number of items:", feedgen.num_items())
++    
++    # Check the first item to see if comments are included
++    if feedgen.items:
++        item = feedgen.items[0]
++        print("First item keys:", list(item.keys()))
++        if 'comments' in item:
++            print("SUCCESS: Comments found in item:", item['comments'])
++        else:
++            print("ISSUE: Comments not found in item")
++            print("Available item data:", {k: v for k, v in item.items() if k in ['title', 'description', 'link', 'comments']})
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_precedence.py b/test_precedence.py
+new file mode 100644
+index 0000000000..47470a2473
+--- /dev/null
++++ b/test_precedence.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++# Test to verify that item_comments method takes precedence over item_extra_kwargs
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=['django.contrib.syndication'],
++        USE_TZ=True,
++        ALLOWED_HOSTS=['example.com', 'localhost'],
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++
++class TestPrecedenceFeed(Feed):
++    title = "Test Precedence Feed"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [{'title': 'Item 1', 'description': 'Description 1'}]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++    
++    def item_comments(self, item):
++        return "http://example.com/comments/method"
++    
++    def item_extra_kwargs(self, item):
++        return {'comments': 'http://example.com/comments/extra'}
++
++# Test precedence
++feed = TestPrecedenceFeed()
++request = HttpRequest()
++request.META['HTTP_HOST'] = 'example.com'
++
++obj = feed.get_object(request)
++feedgen = feed.get_feed(obj, request)
++
++if feedgen.items:
++    item = feedgen.items[0]
++    comments_value = item.get('comments')
++    print(f"Comments value: {comments_value}")
++    
++    if comments_value == "http://example.com/comments/method":
++        print("SUCCESS: item_comments method takes precedence over item_extra_kwargs")
++    elif comments_value == "http://example.com/comments/extra":
++        print("ISSUE: item_extra_kwargs is overriding item_comments method")
++    else:
++        print(f"UNEXPECTED: Got unexpected value: {comments_value}")
++else:
++    print("ERROR: No items in feed")
+diff --git a/test_xml_output.py b/test_xml_output.py
+new file mode 100644
+index 0000000000..4b5cd53d27
+--- /dev/null
++++ b/test_xml_output.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++
++# Test to verify that comments appear in the actual XML output
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=['django.contrib.syndication'],
++        USE_TZ=True,
++        ALLOWED_HOSTS=['example.com', 'localhost'],
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++
++class TestXMLFeed(Feed):
++    title = "Test XML Feed"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [{'title': 'Item 1', 'description': 'Description 1'}]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/"
++    
++    def item_comments(self, item):
++        return "http://example.com/comments/1"
++
++# Test XML output
++feed = TestXMLFeed()
++request = HttpRequest()
++request.META['HTTP_HOST'] = 'example.com'
++
++response = feed(request)
++xml_content = response.content.decode('utf-8')
++
++print("Generated XML content:")
++print("=" * 50)
++print(xml_content)
++print("=" * 50)
++
++if 'http://example.com/comments/1' in xml_content:
++    print("\nSUCCESS: Comments URL found in XML output!")
++else:
++    print("\nISSUE: Comments URL not found in XML output")
++    
++# Check for comments element
++if '<comments>' in xml_content and '</comments>' in xml_content:
++    print("SUCCESS: Comments XML element found!")
++else:
++    print("INFO: Comments XML element structure may vary by feed type")

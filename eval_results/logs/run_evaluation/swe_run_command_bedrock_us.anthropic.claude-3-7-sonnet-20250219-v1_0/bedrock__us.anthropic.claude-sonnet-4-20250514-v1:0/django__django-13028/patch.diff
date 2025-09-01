@@ -1,0 +1,473 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index ce18098fd2..7e1cb71ba9 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1124,7 +1124,7 @@ class Query(BaseExpression):
+ 
+     def check_filterable(self, expression):
+         """Raise an error if expression cannot be used in a WHERE clause."""
+-        if not getattr(expression, 'filterable', True):
++        if isinstance(expression, BaseExpression) and not getattr(expression, 'filterable', True):
+             raise NotSupportedError(
+                 expression.__class__.__name__ + ' is disallowed in the filter '
+                 'clause.'
+diff --git a/test_comprehensive_filterable.py b/test_comprehensive_filterable.py
+new file mode 100644
+index 0000000000..9d16690f0c
+--- /dev/null
++++ b/test_comprehensive_filterable.py
+@@ -0,0 +1,139 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Define test models
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False, verbose_name="filterable")
++    
++    class Meta:
++        app_label = "__main__"
++
++class ProductMetaData(models.Model):
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "__main__"
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++def test_model_with_filterable_field():
++    """Test that models with filterable field work correctly."""
++    print("Testing model with filterable field...")
++    
++    # Create test instances with different filterable values
++    brand_metadata_false = ProductMetaDataType.objects.create(
++        label="brand_false", 
++        filterable=False
++    )
++    
++    brand_metadata_true = ProductMetaDataType.objects.create(
++        label="brand_true", 
++        filterable=True
++    )
++    
++    # Create some ProductMetaData instances
++    ProductMetaData.objects.create(
++        value="Dark Vador", 
++        metadata_type=brand_metadata_false
++    )
++    
++    ProductMetaData.objects.create(
++        value="Luke Skywalker", 
++        metadata_type=brand_metadata_true
++    )
++    
++    try:
++        # These should all work now
++        result1 = ProductMetaData.objects.filter(
++            value="Dark Vador", 
++            metadata_type=brand_metadata_false
++        )
++        count1 = result1.count()
++        print(f"PASS: Query with filterable=False model succeeded, found {count1} records")
++        
++        result2 = ProductMetaData.objects.filter(
++            value="Luke Skywalker", 
++            metadata_type=brand_metadata_true
++        )
++        count2 = result2.count()
++        print(f"PASS: Query with filterable=True model succeeded, found {count2} records")
++        
++        # Test filtering by the filterable field itself
++        result3 = ProductMetaDataType.objects.filter(filterable=False)
++        count3 = result3.count()
++        print(f"PASS: Query filtering by filterable field succeeded, found {count3} records")
++        
++        return True
++        
++    except Exception as e:
++        print(f"FAIL: Unexpected error: {type(e).__name__}: {e}")
++        return False
++
++def test_window_expression_still_filtered():
++    """Test that Window expressions are still properly filtered."""
++    print("\nTesting Window expressions are still filtered...")
++    
++    from django.db.models import Window, F
++    from django.db.models.functions import RowNumber
++    
++    try:
++        # This should still raise NotSupportedError because Window expressions have filterable=False
++        result = ProductMetaData.objects.filter(
++            value=Window(
++                expression=RowNumber(),
++                order_by=F('id')
++            )
++        )
++        list(result)  # Force evaluation
++        print("FAIL: Window expression should have been filtered but wasn't")
++        return False
++    except Exception as e:
++        if "NotSupportedError" in str(type(e)) or "disallowed in the filter clause" in str(e):
++            print(f"PASS: Window expression correctly filtered: {type(e).__name__}")
++            return True
++        else:
++            print(f"FAIL: Unexpected error: {type(e).__name__}: {e}")
++            return False
++
++if __name__ == "__main__":
++    success1 = test_model_with_filterable_field()
++    success2 = test_window_expression_still_filtered()
++    
++    if success1 and success2:
++        print("\nPASS: All tests passed! The fix works correctly.")
++    else:
++        print("\nFAIL: Some tests failed.")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..17ee5797b1
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Test edge cases
++def test_edge_cases():
++    """Test edge cases for the filterable fix."""
++    print("Testing edge cases...")
++    
++    # Test with objects that have filterable attribute but are not BaseExpression
++    class MockObject:
++        filterable = False
++        
++        def __str__(self):
++            return "MockObject"
++    
++    from django.db.models.sql.query import Query
++    
++    query = Query(model=None)
++    
++    try:
++        # This should not raise an error because MockObject is not a BaseExpression
++        query.check_filterable(MockObject())
++        print("PASS: Non-BaseExpression object with filterable=False is allowed")
++        
++        # Test with None
++        query.check_filterable(None)
++        print("PASS: None value is allowed")
++        
++        # Test with string
++        query.check_filterable("test_string")
++        print("PASS: String value is allowed")
++        
++        # Test with number
++        query.check_filterable(42)
++        print("PASS: Number value is allowed")
++        
++        return True
++        
++    except Exception as e:
++        print(f"FAIL: Edge case failed: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_edge_cases()
++    if success:
++        print("\nPASS: All edge case tests passed!")
++    else:
++        print("\nFAIL: Some edge case tests failed.")
+diff --git a/test_filterable_issue.py b/test_filterable_issue.py
+new file mode 100644
+index 0000000000..69c9916075
+--- /dev/null
++++ b/test_filterable_issue.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Define test models
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False, verbose_name="filterable")
++    
++    class Meta:
++        app_label = "__main__"
++
++class ProductMetaData(models.Model):
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "__main__"
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++# Test the issue
++def test_filterable_issue():
++    print("Testing filterable field issue...")
++    
++    # Create a test instance
++    brand_metadata = ProductMetaDataType.objects.create(
++        label="brand", 
++        filterable=False  # This should trigger the issue
++    )
++    
++    try:
++        # This should fail with NotSupportedError
++        result = ProductMetaData.objects.filter(
++            value="Dark Vador", 
++            metadata_type=brand_metadata
++        )
++        list(result)  # Force evaluation
++        print("ERROR: Expected NotSupportedError but query succeeded")
++        return False
++    except Exception as e:
++        print(f"Got expected error: {type(e).__name__}: {e}")
++        return True
++
++if __name__ == "__main__":
++    test_filterable_issue()
+diff --git a/test_final_filterable.py b/test_final_filterable.py
+new file mode 100644
+index 0000000000..d3e24f2cd5
+--- /dev/null
++++ b/test_final_filterable.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Define test models
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False, verbose_name="filterable")
++    
++    class Meta:
++        app_label = "__main__"
++
++class ProductMetaData(models.Model):
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "__main__"
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++def test_original_issue():
++    """Test the exact scenario from the original issue report."""
++    print("Testing original issue scenario...")
++    
++    # Create the exact scenario from the PR description
++    brand_metadata = ProductMetaDataType.objects.create(
++        label="brand", 
++        filterable=False  # This was causing the issue
++    )
++    
++    ProductMetaData.objects.create(
++        value="Dark Vador", 
++        metadata_type=brand_metadata
++    )
++    
++    try:
++        # This was failing before the fix
++        result = ProductMetaData.objects.filter(
++            value="Dark Vador", 
++            metadata_type=brand_metadata
++        )
++        count = result.count()
++        print(f"PASS: Original issue query succeeded, found {count} records")
++        return True
++        
++    except Exception as e:
++        print(f"FAIL: Original issue still exists: {type(e).__name__}: {e}")
++        return False
++
++def test_filterable_field_variations():
++    """Test various scenarios with filterable field."""
++    print("\nTesting filterable field variations...")
++    
++    try:
++        # Test filtering by the filterable field itself
++        false_types = ProductMetaDataType.objects.filter(filterable=False)
++        print(f"PASS: Can filter by filterable=False, found {false_types.count()} records")
++        
++        true_types = ProductMetaDataType.objects.filter(filterable=True)
++        print(f"PASS: Can filter by filterable=True, found {true_types.count()} records")
++        
++        # Test with different field names that contain 'filterable'
++        all_types = ProductMetaDataType.objects.all()
++        for obj in all_types:
++            # Access the filterable attribute directly
++            filterable_value = obj.filterable
++            print(f"PASS: Can access filterable attribute: {obj.label}.filterable = {filterable_value}")
++        
++        return True
++        
++    except Exception as e:
++        print(f"FAIL: Filterable field variations failed: {type(e).__name__}: {e}")
++        return False
++
++def test_expression_with_filterable_false():
++    """Test that expressions with filterable=False are still properly handled."""
++    print("\nTesting expressions with filterable=False...")
++    
++    # Create a custom expression with filterable=False to test
++    from django.db.models.expressions import BaseExpression
++    
++    class NonFilterableExpression(BaseExpression):
++        filterable = False
++        
++        def as_sql(self, compiler, connection):
++            return "1", []
++    
++    try:
++        # This should still raise NotSupportedError
++        result = ProductMetaData.objects.filter(
++            value=NonFilterableExpression()
++        )
++        list(result)  # Force evaluation
++        print("FAIL: Non-filterable expression should have been rejected")
++        return False
++        
++    except Exception as e:
++        if "NotSupportedError" in str(type(e)) or "disallowed in the filter clause" in str(e):
++            print(f"PASS: Non-filterable expression correctly rejected: {type(e).__name__}")
++            return True
++        else:
++            print(f"FAIL: Unexpected error: {type(e).__name__}: {e}")
++            return False
++
++if __name__ == "__main__":
++    success1 = test_original_issue()
++    success2 = test_filterable_field_variations()
++    success3 = test_expression_with_filterable_false()
++    
++    if success1 and success2 and success3:
++        print("\nPASS: All tests passed! The fix works correctly.")
++        print("- Model instances with 'filterable' fields work correctly")
++        print("- Django expressions with filterable=False are still properly filtered")
++    else:
++        print("\nFAIL: Some tests failed.")

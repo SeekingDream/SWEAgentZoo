@@ -1,0 +1,169 @@
+diff --git a/django/core/management/templates.py b/django/core/management/templates.py
+index 8dc6068286..f248ab1b71 100644
+--- a/django/core/management/templates.py
++++ b/django/core/management/templates.py
+@@ -74,7 +74,7 @@ class TemplateCommand(BaseCommand):
+                 raise CommandError(e)
+         else:
+             if app_or_project == 'app':
+-                self.validate_name(os.path.basename(target), 'directory')
++                self.validate_name(os.path.basename(target.rstrip(os.sep)), 'directory')
+             top_dir = os.path.abspath(os.path.expanduser(target))
+             if not os.path.exists(top_dir):
+                 raise CommandError("Destination directory '%s' does not "
+diff --git a/test_django_fix.py b/test_django_fix.py
+new file mode 100644
+index 0000000000..cdc5ff9ebe
+--- /dev/null
++++ b/test_django_fix.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++
++# Add the current directory to Python path to import Django modules
++sys.path.insert(0, '.')
++
++from django.core.management.templates import TemplateCommand
++from django.core.management.base import CommandError
++
++def test_startapp_with_trailing_slash():
++    """Test that startapp works with trailing slashes in directory names"""
++    
++    # Create a temporary directory for testing
++    with tempfile.TemporaryDirectory() as temp_dir:
++        print(f"Testing in temporary directory: {temp_dir}")
++        
++        # Create a test directory with trailing slash
++        test_app_dir = os.path.join(temp_dir, "testapp")
++        os.makedirs(test_app_dir, exist_ok=True)
++        
++        # Test cases
++        test_cases = [
++            (test_app_dir, "without trailing slash"),
++            (test_app_dir + "/", "with trailing slash"),
++            (test_app_dir + os.sep, "with os.sep trailing slash"),
++        ]
++        
++        for target_dir, description in test_cases:
++            print(f"\nTesting {description}: '{target_dir}'")
++            
++            try:
++                # Create a TemplateCommand instance
++                cmd = TemplateCommand()
++                
++                # Simulate the validation that happens in handle()
++                # This is the part that was failing before our fix
++                basename = os.path.basename(target_dir.rstrip(os.sep))
++                print(f"  Basename after fix: '{basename}'")
++                
++                # This should not raise an error now
++                if not basename:
++                    print(f"  ERROR: Empty basename would cause validation failure")
++                else:
++                    print(f"  SUCCESS: Basename '{basename}' is valid")
++                    
++            except Exception as e:
++                print(f"  ERROR: {e}")
++
++if __name__ == "__main__":
++    test_startapp_with_trailing_slash()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..32a35faeed
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++import os
++
++def test_edge_cases():
++    """Test edge cases for the trailing slash fix"""
++    
++    print("Testing edge cases for os.path.basename(target.rstrip(os.sep)):")
++    
++    test_cases = [
++        # Normal cases
++        ("myapp", "normal case"),
++        ("myapp/", "single trailing slash"),
++        ("/path/to/myapp", "absolute path"),
++        ("/path/to/myapp/", "absolute path with trailing slash"),
++        
++        # Edge cases
++        ("myapp//", "double trailing slash"),
++        ("myapp///", "triple trailing slash"),
++        ("./myapp/", "relative path with trailing slash"),
++        ("../myapp/", "parent relative path with trailing slash"),
++        
++        # Potential problematic cases
++        ("/", "root directory"),
++        ("//", "double root"),
++        (".", "current directory"),
++        ("./", "current directory with slash"),
++        
++        # Mixed separators (on systems that support it)
++        ("myapp" + os.sep, "with os.sep"),
++        ("myapp" + os.sep + os.sep, "with double os.sep"),
++    ]
++    
++    for path, description in test_cases:
++        try:
++            # Current behavior (problematic)
++            current_basename = os.path.basename(path)
++            
++            # Fixed behavior
++            fixed_basename = os.path.basename(path.rstrip(os.sep))
++            
++            print(f"{description:30} | '{path:15}' -> current: '{current_basename:10}' | fixed: '{fixed_basename:10}'")
++            
++        except Exception as e:
++            print(f"{description:30} | '{path:15}' -> ERROR: {e}")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_trailing_slash.py b/test_trailing_slash.py
+new file mode 100644
+index 0000000000..8495b2d301
+--- /dev/null
++++ b/test_trailing_slash.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++import os
++
++# Simulate the current problematic behavior
++def test_current_behavior():
++    print("Testing current behavior:")
++    
++    # Test cases
++    test_paths = [
++        "myapp",           # Normal case
++        "myapp/",          # Trailing slash case (problematic)
++        "/path/to/myapp",  # Absolute path
++        "/path/to/myapp/", # Absolute path with trailing slash (problematic)
++    ]
++    
++    for path in test_paths:
++        basename = os.path.basename(path)
++        print(f"Path: '{path}' -> basename: '{basename}' -> valid: {bool(basename)}")
++
++# Test the proposed fix
++def test_proposed_fix():
++    print("\nTesting proposed fix:")
++    
++    test_paths = [
++        "myapp",           # Normal case
++        "myapp/",          # Trailing slash case
++        "/path/to/myapp",  # Absolute path
++        "/path/to/myapp/", # Absolute path with trailing slash
++    ]
++    
++    for path in test_paths:
++        # Apply the proposed fix: strip trailing separators before basename
++        basename = os.path.basename(path.rstrip(os.sep))
++        print(f"Path: '{path}' -> basename: '{basename}' -> valid: {bool(basename)}")
++
++if __name__ == "__main__":
++    test_current_behavior()
++    test_proposed_fix()

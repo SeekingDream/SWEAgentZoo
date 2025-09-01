@@ -1,0 +1,452 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index dadd4acfa1..fb6f633674 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -2037,10 +2037,18 @@ class InlineModelAdmin(BaseModelAdmin):
+         self.opts = self.model._meta
+         self.has_registered_model = admin_site.is_registered(self.model)
+         super().__init__()
++        # Check if the inline class has a custom verbose_name before we potentially override it
++        has_custom_verbose_name = hasattr(self.__class__, "verbose_name") and self.__class__.verbose_name is not None
++        
+         if self.verbose_name is None:
+             self.verbose_name = self.model._meta.verbose_name
+         if self.verbose_name_plural is None:
+-            self.verbose_name_plural = self.model._meta.verbose_name_plural
++            if has_custom_verbose_name:
++                # If inline has custom verbose_name, base plural on that
++                self.verbose_name_plural = format_lazy("{}s", self.verbose_name)
++            else:
++                # Otherwise use model's verbose_name_plural
++                self.verbose_name_plural = self.model._meta.verbose_name_plural
+ 
+     @property
+     def media(self):
+diff --git a/final_verification_test.py b/final_verification_test.py
+new file mode 100644
+index 0000000000..dcacbeb8ae
+--- /dev/null
++++ b/final_verification_test.py
+@@ -0,0 +1,161 @@
++#!/usr/bin/env python3
++"""
++Final verification test for the InlineModelAdmin verbose_name_plural fix.
++
++This test verifies that the fix correctly implements the behavior described in the PR:
++"verbose_name_plural for an Inline class should by default be based on the verbose_name 
++for an Inline if that is specified."
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++
++# Test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++        verbose_name = 'Publication'
++        verbose_name_plural = 'Publications'
++
++def test_case(description, inline_class, expected_verbose_name, expected_verbose_name_plural):
++    """Helper function to test a specific inline configuration."""
++    print(f"=== {description} ===")
++    inline = inline_class(Author, admin.site)
++    actual_verbose_name = inline.verbose_name
++    actual_verbose_name_plural = inline.verbose_name_plural
++    
++    print(f"Expected verbose_name: '{expected_verbose_name}'")
++    print(f"Actual verbose_name: '{actual_verbose_name}'")
++    print(f"Expected verbose_name_plural: '{expected_verbose_name_plural}'")
++    print(f"Actual verbose_name_plural: '{actual_verbose_name_plural}'")
++    
++    success = (actual_verbose_name == expected_verbose_name and 
++               actual_verbose_name_plural == expected_verbose_name_plural)
++    print(f"Result: {'✅ PASS' if success else '❌ FAIL'}")
++    print()
++    return success
++
++# Test cases
++all_passed = True
++
++# Case 1: The main fix - custom verbose_name should generate plural
++class CustomVerboseNameInline(admin.TabularInline):
++    model = Book
++    verbose_name = 'Custom Book'
++
++all_passed &= test_case(
++    "Custom verbose_name, no verbose_name_plural (main fix)",
++    CustomVerboseNameInline,
++    'Custom Book',
++    'Custom Books'  # Should be derived from verbose_name
++)
++
++# Case 2: Both specified - should use both as-is
++class BothSpecifiedInline(admin.TabularInline):
++    model = Book
++    verbose_name = 'Custom Book'
++    verbose_name_plural = 'Custom Book Collection'
++
++all_passed &= test_case(
++    "Both verbose_name and verbose_name_plural specified",
++    BothSpecifiedInline,
++    'Custom Book',
++    'Custom Book Collection'  # Should use explicit value
++)
++
++# Case 3: Neither specified - should use model defaults (backward compatibility)
++class DefaultInline(admin.TabularInline):
++    model = Book
++
++all_passed &= test_case(
++    "Neither specified (backward compatibility)",
++    DefaultInline,
++    'Publication',  # From model
++    'Publications'  # From model
++)
++
++# Case 4: Only verbose_name_plural specified
++class OnlyPluralInline(admin.TabularInline):
++    model = Book
++    verbose_name_plural = 'Only Plural Specified'
++
++all_passed &= test_case(
++    "Only verbose_name_plural specified",
++    OnlyPluralInline,
++    'Publication',  # From model
++    'Only Plural Specified'  # Explicit value
++)
++
++# Case 5: Inheritance test
++class BaseInline(admin.TabularInline):
++    model = Book
++    verbose_name = 'Base Name'
++
++class InheritedInline(BaseInline):
++    pass
++
++all_passed &= test_case(
++    "Inheritance - child inherits parent's verbose_name",
++    InheritedInline,
++    'Base Name',  # Inherited
++    'Base Names'  # Should be derived from inherited verbose_name
++)
++
++# Case 6: Edge case - verbose_name with unusual pluralization
++class UnusualPluralInline(admin.TabularInline):
++    model = Book
++    verbose_name = 'Child'
++
++all_passed &= test_case(
++    "Edge case - unusual pluralization",
++    UnusualPluralInline,
++    'Child',
++    'Childs'  # Simple 's' addition (Django's default behavior)
++)
++
++print("=" * 60)
++if all_passed:
++    print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++    print("\nSummary of the fix:")
++    print("- When an inline has a custom verbose_name but no verbose_name_plural,")
++    print("  the verbose_name_plural is now derived from verbose_name (with 's' added)")
++    print("- This matches the behavior of Django model Meta classes")
++    print("- Backward compatibility is maintained for all other cases")
++else:
++    print("❌ SOME TESTS FAILED! Please review the implementation.")
++
++print("=" * 60)
+diff --git a/test_inline_inheritance.py b/test_inline_inheritance.py
+new file mode 100644
+index 0000000000..0e34980968
+--- /dev/null
++++ b/test_inline_inheritance.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++
++# Test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++        verbose_name = 'Publication'
++        verbose_name_plural = 'Publications'
++
++# Base inline with custom verbose_name
++class BaseBookInline(admin.TabularInline):
++    model = Book
++    verbose_name = 'Base Book Name'
++
++# Subclass that inherits the verbose_name
++class InheritedBookInline(BaseBookInline):
++    pass
++
++# Subclass that overrides the verbose_name
++class OverriddenBookInline(BaseBookInline):
++    verbose_name = 'Overridden Book Name'
++
++print("=== Test Case: Base inline with custom verbose_name ===")
++base_inline = BaseBookInline(Author, admin.site)
++print(f"Base inline verbose_name: '{base_inline.verbose_name}'")
++print(f"Base inline verbose_name_plural: '{base_inline.verbose_name_plural}'")
++print()
++
++print("=== Test Case: Inherited inline (should inherit custom verbose_name) ===")
++inherited_inline = InheritedBookInline(Author, admin.site)
++print(f"Inherited inline verbose_name: '{inherited_inline.verbose_name}'")
++print(f"Inherited inline verbose_name_plural: '{inherited_inline.verbose_name_plural}'")
++print()
++
++print("=== Test Case: Overridden inline (should use new verbose_name) ===")
++overridden_inline = OverriddenBookInline(Author, admin.site)
++print(f"Overridden inline verbose_name: '{overridden_inline.verbose_name}'")
++print(f"Overridden inline verbose_name_plural: '{overridden_inline.verbose_name_plural}'")
++print()
+diff --git a/test_inline_verbose_name.py b/test_inline_verbose_name.py
+new file mode 100644
+index 0000000000..fc9ce665dd
+--- /dev/null
++++ b/test_inline_verbose_name.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++
++# Test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++        verbose_name = 'Publication'
++        verbose_name_plural = 'Publications'
++
++# Test inline with custom verbose_name but no verbose_name_plural
++class BookInline(admin.TabularInline):
++    model = Book
++    verbose_name = 'Custom Book Name'
++    # verbose_name_plural is not specified - should default to 'Custom Book Names'
++
++# Create inline instance to test current behavior
++inline = BookInline(Author, admin.site)
++
++print("=== Current Behavior ===")
++print(f"Model verbose_name: {Book._meta.verbose_name}")
++print(f"Model verbose_name_plural: {Book._meta.verbose_name_plural}")
++print(f"Inline verbose_name: {inline.verbose_name}")
++print(f"Inline verbose_name_plural: {inline.verbose_name_plural}")
++print()
++print("Expected: Inline verbose_name_plural should be 'Custom Book Names' (based on inline verbose_name)")
++print(f"Actual: Inline verbose_name_plural is '{inline.verbose_name_plural}' (based on model verbose_name_plural)")
+diff --git a/test_inline_verbose_name_comprehensive.py b/test_inline_verbose_name_comprehensive.py
+new file mode 100644
+index 0000000000..1be306b28b
+--- /dev/null
++++ b/test_inline_verbose_name_comprehensive.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++
++# Test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++        verbose_name = 'Publication'
++        verbose_name_plural = 'Publications'
++
++class Magazine(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++        verbose_name = 'Magazine'
++        verbose_name_plural = 'Magazines'
++
++# Test Case 1: Inline with custom verbose_name but no verbose_name_plural
++class BookInlineCase1(admin.TabularInline):
++    model = Book
++    verbose_name = 'Custom Book Name'
++    # verbose_name_plural not specified - should default to 'Custom Book Names'
++
++# Test Case 2: Inline with both custom verbose_name and verbose_name_plural
++class BookInlineCase2(admin.TabularInline):
++    model = Book
++    verbose_name = 'Custom Book Name'
++    verbose_name_plural = 'Custom Book Collection'
++
++# Test Case 3: Inline with no custom verbose_name or verbose_name_plural
++class BookInlineCase3(admin.TabularInline):
++    model = Book
++    # Both should come from model
++
++# Test Case 4: Inline with only custom verbose_name_plural
++class BookInlineCase4(admin.TabularInline):
++    model = Book
++    verbose_name_plural = 'Only Custom Plural'
++
++print("=== Test Case 1: Custom verbose_name, no verbose_name_plural ===")
++inline1 = BookInlineCase1(Author, admin.site)
++print(f"Inline verbose_name: '{inline1.verbose_name}'")
++print(f"Inline verbose_name_plural: '{inline1.verbose_name_plural}'")
++print(f"Expected: 'Custom Book Names' (derived from verbose_name)")
++print()
++
++print("=== Test Case 2: Both custom verbose_name and verbose_name_plural ===")
++inline2 = BookInlineCase2(Author, admin.site)
++print(f"Inline verbose_name: '{inline2.verbose_name}'")
++print(f"Inline verbose_name_plural: '{inline2.verbose_name_plural}'")
++print(f"Expected: 'Custom Book Collection' (explicitly set)")
++print()
++
++print("=== Test Case 3: No custom names (should use model defaults) ===")
++inline3 = BookInlineCase3(Author, admin.site)
++print(f"Inline verbose_name: '{inline3.verbose_name}'")
++print(f"Inline verbose_name_plural: '{inline3.verbose_name_plural}'")
++print(f"Expected: 'Publication' and 'Publications' (from model)")
++print()
++
++print("=== Test Case 4: Only custom verbose_name_plural ===")
++inline4 = BookInlineCase4(Author, admin.site)
++print(f"Inline verbose_name: '{inline4.verbose_name}'")
++print(f"Inline verbose_name_plural: '{inline4.verbose_name_plural}'")
++print(f"Expected: 'Publication' (from model) and 'Only Custom Plural' (explicitly set)")
++print()

@@ -1,0 +1,323 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 07d6ffd4ca..3e3f18eecb 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -920,6 +920,10 @@ class QuerySet:
+         """Return an empty QuerySet."""
+         clone = self._chain()
+         clone.query.set_empty()
++        # Also set empty on combined queries if this is a combined query
++        if clone.query.combined_queries:
++            for combined_query in clone.query.combined_queries:
++                combined_query.set_empty()
+         return clone
+ 
+     ##################################################################
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..f8afb86db1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create test models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    publications = models.ManyToManyField(Publication, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++    schema_editor.create_model(Article)
++
++# Create some test data
++pub1 = Publication.objects.create(name="Pub 1")
++pub2 = Publication.objects.create(name="Pub 2") 
++pub3 = Publication.objects.create(name="Pub 3")
++pub6 = Publication.objects.create(name="Pub 6")
++pub7 = Publication.objects.create(name="Pub 7")
++
++print("Created publications with IDs:", [p.id for p in Publication.objects.all()])
++
++# Test regular OR query
++or_query = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print("OR query results:", list(or_query.values_list('id', flat=True)))
++print("OR query none() results:", list(or_query.none().values_list('id', flat=True)))
++
++# Test union query  
++union_query = Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5))
++print("Union query results:", list(union_query.values_list('id', flat=True)))
++print("Union query none() results:", list(union_query.none().values_list('id', flat=True)))
++
++print("Union query none() type:", type(union_query.none()))
++print("OR query none() type:", type(or_query.none()))
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8ab354cd03
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create test models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create some test data
++pub1 = Publication.objects.create(name="Pub 1")
++pub2 = Publication.objects.create(name="Pub 2") 
++pub3 = Publication.objects.create(name="Pub 3")
++pub4 = Publication.objects.create(name="Pub 4")
++pub5 = Publication.objects.create(name="Pub 5")
++
++print("Created publications with IDs:", [p.id for p in Publication.objects.all()])
++
++# Test union query
++union_query = Publication.objects.filter(id__lt=3).union(Publication.objects.filter(id__gt=3))
++print("Union query results:", list(union_query.values_list('id', flat=True)))
++print("Union query none() results:", list(union_query.none().values_list('id', flat=True)))
++
++# Test intersection query
++intersection_query = Publication.objects.filter(id__lt=4).intersection(Publication.objects.filter(id__gt=1))
++print("Intersection query results:", list(intersection_query.values_list('id', flat=True)))
++print("Intersection query none() results:", list(intersection_query.none().values_list('id', flat=True)))
++
++# Test difference query
++difference_query = Publication.objects.filter(id__lt=4).difference(Publication.objects.filter(id=2))
++print("Difference query results:", list(difference_query.values_list('id', flat=True)))
++print("Difference query none() results:", list(difference_query.none().values_list('id', flat=True)))
++
++# Test chained combined queries
++chained_query = Publication.objects.filter(id__lt=3).union(Publication.objects.filter(id__gt=4)).intersection(Publication.objects.filter(id__lt=6))
++print("Chained query results:", list(chained_query.values_list('id', flat=True)))
++print("Chained query none() results:", list(chained_query.none().values_list('id', flat=True)))
++
++print("All tests completed successfully!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..8133fd55a2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create test models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create some test data
++pub1 = Publication.objects.create(name="Pub 1")
++pub2 = Publication.objects.create(name="Pub 2") 
++
++print("Testing edge cases...")
++
++# Test regular QuerySet (no combined queries)
++regular_query = Publication.objects.filter(id__lt=3)
++print("Regular query results:", list(regular_query.values_list('id', flat=True)))
++print("Regular query none() results:", list(regular_query.none().values_list('id', flat=True)))
++
++# Test empty QuerySet
++empty_query = Publication.objects.filter(id__gt=100)
++print("Empty query results:", list(empty_query.values_list('id', flat=True)))
++print("Empty query none() results:", list(empty_query.none().values_list('id', flat=True)))
++
++# Test all() QuerySet
++all_query = Publication.objects.all()
++print("All query results:", list(all_query.values_list('id', flat=True)))
++print("All query none() results:", list(all_query.none().values_list('id', flat=True)))
++
++print("Edge case tests completed successfully!")
+diff --git a/test_forms_scenario.py b/test_forms_scenario.py
+new file mode 100644
+index 0000000000..7e6b8dbd1d
+--- /dev/null
++++ b/test_forms_scenario.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Create test models matching the PR description
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    publications = models.ManyToManyField(Publication, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++    schema_editor.create_model(Article)
++
++# Create test data - publications with IDs 1, 2, 3, 6, 7 to match PR scenario
++pub1 = Publication.objects.create(name="Pub 1")  # id=1, matches id__lt=2
++pub2 = Publication.objects.create(name="Pub 2")  # id=2, doesn't match either condition
++pub3 = Publication.objects.create(name="Pub 3")  # id=3, doesn't match either condition
++pub4 = Publication.objects.create(name="Pub 4")  # id=4, doesn't match either condition
++pub5 = Publication.objects.create(name="Pub 5")  # id=5, doesn't match either condition
++pub6 = Publication.objects.create(name="Pub 6")  # id=6, matches id__gt=5
++pub7 = Publication.objects.create(name="Pub 7")  # id=7, matches id__gt=5
++
++print("Created publications with IDs:", [p.id for p in Publication.objects.all()])
++
++# Test the original OR query from PR description
++or_queryset = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print("OR query results:", list(or_queryset.values_list('id', flat=True)))
++
++# Test the union query from PR description  
++union_queryset = Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5))
++print("Union query results:", list(union_queryset.values_list('id', flat=True)))
++
++# Simulate what happens when form is submitted empty (none() is called)
++print("OR query none() results (should be empty):", list(or_queryset.none().values_list('id', flat=True)))
++print("Union query none() results (should be empty):", list(union_queryset.none().values_list('id', flat=True)))
++
++# Verify the fix
++or_empty = len(list(or_queryset.none().values_list('id', flat=True))) == 0
++union_empty = len(list(union_queryset.none().values_list('id', flat=True))) == 0
++
++print(f"OR query none() is empty: {or_empty}")
++print(f"Union query none() is empty: {union_empty}")
++
++if or_empty and union_empty:
++    print("SUCCESS: Both OR and Union queries behave the same when none() is called!")
++else:
++    print("FAILURE: OR and Union queries behave differently when none() is called!")

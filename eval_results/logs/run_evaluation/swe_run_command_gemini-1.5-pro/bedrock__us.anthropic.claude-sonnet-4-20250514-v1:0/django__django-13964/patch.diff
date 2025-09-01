@@ -1,0 +1,430 @@
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index 2428218696..5327d290ff 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -933,7 +933,7 @@ class Model(metaclass=ModelBase):
+                         "%s() prohibited to prevent data loss due to unsaved "
+                         "related object '%s'." % (operation_name, field.name)
+                     )
+-                elif getattr(self, field.attname) is None:
++                elif getattr(self, field.attname) in (None, field.target_field.get_default()):
+                     # Use pk from related object if it has been saved after
+                     # an assignment.
+                     setattr(self, field.attname, obj.pk)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b7e6c4e323
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,100 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, transaction
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define models
++class Product(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Order(models.Model):
++    product = models.ForeignKey(Product, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Product)
++    schema_editor.create_model(Order)
++
++print("Testing the issue...")
++
++# Test case 1: The problematic case
++print("\n=== Test Case 1: Setting primary key after assignment (problematic) ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product()
++        print(f"Before setting sku - order.product_id: '{order.product_id}'")
++        order.product.sku = "foo"
++        print(f"After setting sku - order.product_id: '{order.product_id}'")
++        order.product.save()
++        print(f"After product.save() - order.product_id: '{order.product_id}'")
++        order.save()
++        print(f"After order.save() - order.product_id: '{order.product_id}'")
++        
++        # Check what's in the database
++        empty_product_orders = Order.objects.filter(product_id="").count()
++        correct_product_orders = Order.objects.filter(product=order.product).count()
++        
++        print(f"Orders with empty product_id: {empty_product_orders}")
++        print(f"Orders with correct product: {correct_product_orders}")
++        
++        if empty_product_orders > 0:
++            print("❌ BUG CONFIRMED: Order has empty product_id instead of 'foo'")
++        else:
++            print("✅ No bug found")
++            
++except Exception as e:
++    print(f"Exception occurred: {e}")
++
++# Test case 2: The working case
++print("\n=== Test Case 2: Setting primary key before assignment (working) ===")
++try:
++    with transaction.atomic():
++        order2 = Order()
++        order2.product = Product(sku="bar")
++        print(f"After assignment with sku - order2.product_id: '{order2.product_id}'")
++        order2.product.save()
++        print(f"After product.save() - order2.product_id: '{order2.product_id}'")
++        order2.save()
++        print(f"After order.save() - order2.product_id: '{order2.product_id}'")
++        
++        # Check what's in the database
++        correct_product_orders = Order.objects.filter(product=order2.product).count()
++        print(f"Orders with correct product: {correct_product_orders}")
++        
++        if correct_product_orders > 0:
++            print("✅ This case works correctly")
++        else:
++            print("❌ Unexpected: This case should work")
++            
++except Exception as e:
++    print(f"Exception occurred: {e}")
++
++print("\nDone.")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..d76d776913
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,149 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, transaction
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define models with different primary key types
++class ProductChar(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    name = models.CharField(max_length=100, default="Test Product")
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProductInt(models.Model):
++    # Auto-incrementing integer primary key (default)
++    name = models.CharField(max_length=100, default="Test Product")
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProductCharWithDefault(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50, default="DEFAULT_SKU")
++    name = models.CharField(max_length=100, default="Test Product")
++    
++    class Meta:
++        app_label = '__main__'
++
++class OrderChar(models.Model):
++    product = models.ForeignKey(ProductChar, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class OrderInt(models.Model):
++    product = models.ForeignKey(ProductInt, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class OrderCharWithDefault(models.Model):
++    product = models.ForeignKey(ProductCharWithDefault, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductChar)
++    schema_editor.create_model(ProductInt)
++    schema_editor.create_model(ProductCharWithDefault)
++    schema_editor.create_model(OrderChar)
++    schema_editor.create_model(OrderInt)
++    schema_editor.create_model(OrderCharWithDefault)
++
++print("Testing comprehensive scenarios...")
++
++# Test 1: CharField primary key (original issue)
++print("\n=== Test 1: CharField primary key ===")
++try:
++    with transaction.atomic():
++        order = OrderChar()
++        order.product = ProductChar()
++        print(f"Before setting sku - order.product_id: '{order.product_id}'")
++        order.product.sku = "test_sku_1"
++        order.product.save()
++        order.save()
++        print(f"After save - order.product_id: '{order.product_id}'")
++        
++        # Verify in database
++        correct_orders = OrderChar.objects.filter(product=order.product).count()
++        print(f"✅ Orders with correct product: {correct_orders}")
++        
++except Exception as e:
++    print(f"❌ Exception: {e}")
++
++# Test 2: Integer primary key (should work as before)
++print("\n=== Test 2: Integer primary key ===")
++try:
++    with transaction.atomic():
++        order = OrderInt()
++        order.product = ProductInt()
++        print(f"Before save - order.product_id: {order.product_id}")
++        order.product.save()  # This will generate an auto-increment ID
++        order.save()
++        print(f"After save - order.product_id: {order.product_id}")
++        
++        # Verify in database
++        correct_orders = OrderInt.objects.filter(product=order.product).count()
++        print(f"✅ Orders with correct product: {correct_orders}")
++        
++except Exception as e:
++    print(f"❌ Exception: {e}")
++
++# Test 3: CharField with default value
++print("\n=== Test 3: CharField primary key with default value ===")
++try:
++    with transaction.atomic():
++        order = OrderCharWithDefault()
++        order.product = ProductCharWithDefault()
++        print(f"Before setting sku - order.product_id: '{order.product_id}'")
++        order.product.sku = "custom_sku"
++        order.product.save()
++        order.save()
++        print(f"After save - order.product_id: '{order.product_id}'")
++        
++        # Verify in database
++        correct_orders = OrderCharWithDefault.objects.filter(product=order.product).count()
++        print(f"✅ Orders with correct product: {correct_orders}")
++        
++except Exception as e:
++    print(f"❌ Exception: {e}")
++
++# Test 4: Edge case - setting to None after assignment
++print("\n=== Test 4: Setting primary key to None after assignment ===")
++try:
++    with transaction.atomic():
++        order = OrderChar()
++        product = ProductChar(sku="temp_sku")
++        order.product = product
++        print(f"After assignment - order.product_id: '{order.product_id}'")
++        order.product.sku = None  # This should cause issues
++        print(f"After setting to None - order.product_id: '{order.product_id}'")
++        # This should fail when trying to save
++        
++except Exception as e:
++    print(f"✅ Expected exception for None primary key: {e}")
++
++print("\nComprehensive testing complete.")
+diff --git a/test_multiple_changes.py b/test_multiple_changes.py
+new file mode 100644
+index 0000000000..151bd62582
+--- /dev/null
++++ b/test_multiple_changes.py
+@@ -0,0 +1,78 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, transaction
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define models
++class Product(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Order(models.Model):
++    product = models.ForeignKey(Product, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Product)
++    schema_editor.create_model(Order)
++
++print("Testing multiple primary key changes...")
++
++# Test: Multiple changes to primary key
++print("\n=== Test: Multiple primary key changes ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product()
++        print(f"Initial - order.product_id: '{order.product_id}'")
++        
++        order.product.sku = "first_sku"
++        print(f"After first change - order.product_id: '{order.product_id}'")
++        
++        order.product.sku = "second_sku"
++        print(f"After second change - order.product_id: '{order.product_id}'")
++        
++        order.product.save()
++        print(f"After product.save() - order.product_id: '{order.product_id}'")
++        
++        order.save()
++        print(f"After order.save() - order.product_id: '{order.product_id}'")
++        
++        # Verify in database
++        correct_orders = Order.objects.filter(product=order.product).count()
++        print(f"✅ Orders with correct product: {correct_orders}")
++        
++        # Verify the final sku is correct
++        saved_product = Product.objects.get(sku="second_sku")
++        print(f"✅ Product saved with correct sku: {saved_product.sku}")
++        
++except Exception as e:
++    print(f"❌ Exception: {e}")
++
++print("\nMultiple changes test complete.")
+diff --git a/test_original_working_case.py b/test_original_working_case.py
+new file mode 100644
+index 0000000000..7646499351
+--- /dev/null
++++ b/test_original_working_case.py
+@@ -0,0 +1,66 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, transaction
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define models
++class Product(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Order(models.Model):
++    product = models.ForeignKey(Product, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Product)
++    schema_editor.create_model(Order)
++
++print("Testing that the original working case still works...")
++
++# Original working case: primary key set before assignment
++print("\n=== Original working case: Primary key set before assignment ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product(sku="working_sku")
++        print(f"After assignment - order.product_id: '{order.product_id}'")
++        order.product.save()
++        print(f"After product.save() - order.product_id: '{order.product_id}'")
++        order.save()
++        print(f"After order.save() - order.product_id: '{order.product_id}'")
++        
++        # Verify in database
++        correct_orders = Order.objects.filter(product=order.product).count()
++        print(f"✅ Orders with correct product: {correct_orders}")
++        
++except Exception as e:
++    print(f"❌ Exception: {e}")
++
++print("\nOriginal working case test complete.")

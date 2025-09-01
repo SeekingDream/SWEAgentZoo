@@ -1,0 +1,263 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..9ba46dff30
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,108 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Test case 1: Basic inheritance with extended choices
++class BaseModel(models.Model):
++    status_choices = [("A", "Active"), ("I", "Inactive")]
++    status = models.CharField(max_length=1, choices=status_choices)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class ExtendedModel(BaseModel):
++    status_choices = [("A", "Active"), ("I", "Inactive"), ("P", "Pending"), ("D", "Deleted")]
++    status = models.CharField(max_length=1, choices=status_choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 2: Multiple inheritance levels
++class MiddleModel(BaseModel):
++    status_choices = [("A", "Active"), ("I", "Inactive"), ("P", "Pending"), ("D", "Deleted"), ("S", "Suspended")]
++    status = models.CharField(max_length=1, choices=status_choices)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class FinalModel(MiddleModel):
++    class Meta:
++        app_label = 'test'
++
++# Test case 3: Different field names
++class ParentModel(models.Model):
++    priority_choices = [("L", "Low"), ("M", "Medium")]
++    priority = models.CharField(max_length=1, choices=priority_choices)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class ChildModel(ParentModel):
++    priority_choices = [("L", "Low"), ("M", "Medium"), ("H", "High"), ("C", "Critical")]
++    priority = models.CharField(max_length=1, choices=priority_choices)
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Test Case 1: Basic inheritance ===")
++for value, expected in [("A", "Active"), ("I", "Inactive"), ("P", "Pending"), ("D", "Deleted")]:
++    result = ExtendedModel(status=value).get_status_display()
++    status = "PASS" if result == expected else "FAIL"
++    print(f"Value '{value}': {result} (expected: {expected}) - {status}")
++
++print("\n=== Test Case 2: Multiple inheritance levels ===")
++for value, expected in [("A", "Active"), ("I", "Inactive"), ("P", "Pending"), ("D", "Deleted"), ("S", "Suspended")]:
++    result = FinalModel(status=value).get_status_display()
++    status = "PASS" if result == expected else "FAIL"
++    print(f"Value '{value}': {result} (expected: {expected}) - {status}")
++
++print("\n=== Test Case 3: Different field names ===")
++for value, expected in [("L", "Low"), ("M", "Medium"), ("H", "High"), ("C", "Critical")]:
++    result = ChildModel(priority=value).get_priority_display()
++    status = "PASS" if result == expected else "FAIL"
++    print(f"Value '{value}': {result} (expected: {expected}) - {status}")
++
++print("\n=== Test Case 4: Non-existent values ===")
++result = ExtendedModel(status="X").get_status_display()
++status = "PASS" if result == "X" else "FAIL"
++print(f"Non-existent value 'X': {result} (expected: X) - {status}")
++
++print("\n=== Test Case 5: Verify parent class still works ===")
++# Create a non-abstract version of BaseModel for testing
++class ConcreteBaseModel(models.Model):
++    status_choices = [("A", "Active"), ("I", "Inactive")]
++    status = models.CharField(max_length=1, choices=status_choices)
++    
++    class Meta:
++        app_label = 'test'
++
++for value, expected in [("A", "Active"), ("I", "Inactive")]:
++    result = ConcreteBaseModel(status=value).get_status_display()
++    status = "PASS" if result == expected else "FAIL"
++    print(f"Base model value '{value}': {result} (expected: {expected}) - {status}")
++
++print("\nAll tests completed!")
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 1a55d3d417..0450d692e3 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -764,12 +764,12 @@ class Field(RegisterLookupMixin):
+             if not getattr(cls, self.attname, None):
+                 setattr(cls, self.attname, self.descriptor_class(self))
+         if self.choices is not None:
+-            if not hasattr(cls, 'get_%s_display' % self.name):
+-                setattr(
+-                    cls,
+-                    'get_%s_display' % self.name,
+-                    partialmethod(cls._get_FIELD_display, field=self),
+-                )
++            # Always set the display method to use the current field object
++            setattr(
++                cls,
++                'get_%s_display' % self.name,
++                partialmethod(cls._get_FIELD_display, field=self),
++            )
+ 
+     def get_filter_kwargs_for_object(self, obj):
+         """
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..1aa518d79f
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,59 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Test edge case: Field without choices
++class ModelWithoutChoices(models.Model):
++    name = models.CharField(max_length=100)  # No choices
++    
++    class Meta:
++        app_label = 'test'
++
++# Test edge case: Field that starts without choices but child adds them
++class ParentWithoutChoices(models.Model):
++    status = models.CharField(max_length=1)  # No choices
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class ChildWithChoices(ParentWithoutChoices):
++    status_choices = [("A", "Active"), ("I", "Inactive")]
++    status = models.CharField(max_length=1, choices=status_choices)
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Edge Case 1: Field without choices ===")
++model = ModelWithoutChoices(name="test")
++# This should not have a get_name_display method
++has_display_method = hasattr(model, 'get_name_display')
++print(f"Has get_name_display method: {has_display_method} (expected: False) - {'PASS' if not has_display_method else 'FAIL'}")
++
++print("\n=== Edge Case 2: Parent without choices, child with choices ===")
++child = ChildWithChoices(status="A")
++result = child.get_status_display()
++print(f"Child with choices - Value 'A': {result} (expected: Active) - {'PASS' if result == 'Active' else 'FAIL'}")
++
++print("\nEdge case tests completed!")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..caff833f72
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,55 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Reproduce the issue
++class A(models.Model):
++    foo_choice = [("A", "output1"), ("B", "output2")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class B(A):
++    foo_choice = [("A", "output1"), ("B", "output2"), ("C", "output3")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue
++print("Testing get_field_foo_display() method:")
++
++# Create an instance
++b_instance = B(field_foo="C")
++
++print(f"Value 'A': {B(field_foo='A').get_field_foo_display()}")
++print(f"Value 'B': {B(field_foo='B').get_field_foo_display()}")
++print(f"Value 'C': {B(field_foo='C').get_field_foo_display()}")
++
++# Let's also check what choices the field actually has
++field = B._meta.get_field('field_foo')
++print(f"Field choices: {field.choices}")
++print(f"Field flatchoices: {field.flatchoices}")

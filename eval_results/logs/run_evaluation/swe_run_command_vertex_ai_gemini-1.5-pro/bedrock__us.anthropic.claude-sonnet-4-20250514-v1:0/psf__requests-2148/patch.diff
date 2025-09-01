@@ -1,0 +1,265 @@
+diff --git a/requests/models.py b/requests/models.py
+index 0dc55568..ca1de8ba 100644
+--- a/requests/models.py
++++ b/requests/models.py
+@@ -8,6 +8,7 @@ This module contains the primary objects that power Requests.
+ """
+ 
+ import collections
++import socket
+ import datetime
+ 
+ from io import BytesIO, UnsupportedOperation
+@@ -21,6 +22,7 @@ from .packages.urllib3.filepost import encode_multipart_formdata
+ from .packages.urllib3.util import parse_url
+ from .packages.urllib3.exceptions import DecodeError
+ from .exceptions import (
++    ConnectionError,
+     HTTPError, RequestException, MissingSchema, InvalidURL,
+     ChunkedEncodingError, ContentDecodingError)
+ from .utils import (
+@@ -638,12 +640,17 @@ class Response(object):
+                         yield chunk
+                 except IncompleteRead as e:
+                     raise ChunkedEncodingError(e)
++                except socket.error as e:
++                    raise ConnectionError(e)
+                 except DecodeError as e:
+                     raise ContentDecodingError(e)
+             except AttributeError:
+                 # Standard file-like object.
+                 while True:
+-                    chunk = self.raw.read(chunk_size)
++                    try:
++                        chunk = self.raw.read(chunk_size)
++                    except socket.error as e:
++                        raise ConnectionError(e)
+                     if not chunk:
+                         break
+                     yield chunk
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 00000000..f51d8f5a
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++"""
++Test script that simulates the exact scenario from the PR description.
++"""
++import socket
++from unittest.mock import Mock, patch
++import sys
++import os
++
++# Add the current directory to Python path to use our modified requests
++sys.path.insert(0, os.getcwd())
++
++import requests
++from requests.models import Response
++from requests.exceptions import ConnectionError
++
++def test_pr_scenario():
++    """
++    Simulate the exact scenario from the PR where accessing response.text
++    triggers the socket error during content reading.
++    """
++    
++    # Create a response that will trigger the error path described in the PR
++    response = Response()
++    response.status_code = 200
++    response._content = False
++    response._content_consumed = False
++    response.encoding = 'utf-8'
++    
++    # Mock the raw response to raise socket.error like in the PR
++    mock_raw = Mock()
++    def mock_stream(*args, **kwargs):
++        # Simulate the "Connection reset by peer" error from the PR
++        raise socket.error(104, "Connection reset by peer")
++    
++    mock_raw.stream = mock_stream
++    response.raw = mock_raw
++    
++    print("Simulating the PR scenario: accessing response.text when socket error occurs...")
++    
++    try:
++        # This is what the user was doing in the PR - accessing response.text
++        # which internally calls response.content, which calls iter_content
++        text_content = response.text
++        print("ERROR: Expected ConnectionError but got text successfully")
++        return False
++    except ConnectionError as e:
++        print(f"SUCCESS: Socket error properly wrapped in ConnectionError: {e}")
++        print("The user will now catch requests.exceptions.ConnectionError instead of raw socket.error")
++        return True
++    except socket.error as e:
++        print(f"FAILURE: Still getting raw socket.error (not fixed): {e}")
++        return False
++    except Exception as e:
++        print(f"ERROR: Got unexpected exception type {type(e)}: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing the exact PR scenario...")
++    success = test_pr_scenario()
++    
++    if success:
++        print("\n✓ PR issue is FIXED! Users will now get requests.exceptions.ConnectionError")
++        print("  instead of raw socket.error when connection issues occur.")
++    else:
++        print("\n✗ PR issue is NOT fixed.")
+diff --git a/test_socket_error.py b/test_socket_error.py
+new file mode 100644
+index 00000000..2b62c3ee
+--- /dev/null
++++ b/test_socket_error.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce socket error not being wrapped in requests exception.
++This simulates the issue described in the PR.
++"""
++import socket
++from unittest.mock import Mock, patch
++import requests
++from requests.models import Response
++from requests.exceptions import ConnectionError
++
++def test_socket_error_wrapping():
++    """Test that socket errors are properly wrapped in ConnectionError"""
++    
++    # Create a mock response that will raise socket.error when reading content
++    response = Response()
++    response.status_code = 200
++    response._content = False
++    response._content_consumed = False
++    
++    # Create a mock raw response that raises socket.error
++    mock_raw = Mock()
++    def mock_stream(*args, **kwargs):
++        raise socket.error(104, "Connection reset by peer")
++    
++    mock_raw.stream = mock_stream
++    response.raw = mock_raw
++    
++    # Test that accessing content raises socket.error (before fix)
++    try:
++        content = response.content
++        print("ERROR: Expected socket.error but got content successfully")
++        return False
++    except socket.error as e:
++        print(f"BEFORE FIX: Got raw socket.error: {e}")
++        return True
++    except ConnectionError as e:
++        print(f"AFTER FIX: Got wrapped ConnectionError: {e}")
++        return True
++    except Exception as e:
++        print(f"ERROR: Got unexpected exception: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing socket error wrapping...")
++    test_socket_error_wrapping()
+diff --git a/test_socket_error_fixed.py b/test_socket_error_fixed.py
+new file mode 100644
+index 00000000..c7c9044e
+--- /dev/null
++++ b/test_socket_error_fixed.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python
++"""
++Test script to verify socket error wrapping fix.
++"""
++import socket
++from unittest.mock import Mock
++import sys
++import os
++
++# Add the current directory to Python path to use our modified requests
++sys.path.insert(0, os.getcwd())
++
++import requests
++from requests.models import Response
++from requests.exceptions import ConnectionError
++
++def test_socket_error_in_iter_content():
++    """Test that socket errors in iter_content are properly wrapped"""
++    
++    # Create a response object
++    response = Response()
++    response.status_code = 200
++    response._content = False
++    response._content_consumed = False
++    
++    # Create a mock raw response that raises socket.error when streaming
++    mock_raw = Mock()
++    def mock_stream(*args, **kwargs):
++        raise socket.error(104, "Connection reset by peer")
++    
++    mock_raw.stream = mock_stream
++    response.raw = mock_raw
++    
++    # Test that accessing content now raises ConnectionError instead of socket.error
++    try:
++        # This should trigger the iter_content method which should catch socket.error
++        content = response.content
++        print("ERROR: Expected ConnectionError but got content successfully")
++        return False
++    except ConnectionError as e:
++        print(f"SUCCESS: Got wrapped ConnectionError: {e}")
++        return True
++    except socket.error as e:
++        print(f"FAILURE: Still getting raw socket.error: {e}")
++        return False
++    except Exception as e:
++        print(f"ERROR: Got unexpected exception type {type(e)}: {e}")
++        return False
++
++def test_socket_error_in_raw_read():
++    """Test that socket errors in raw.read are properly wrapped"""
++    
++    # Create a response object
++    response = Response()
++    response.status_code = 200
++    response._content = False
++    response._content_consumed = False
++    
++    # Create a mock raw response that raises AttributeError to trigger the raw.read path
++    # and then raises socket.error when reading
++    mock_raw = Mock()
++    mock_raw.stream = Mock(side_effect=AttributeError("No stream method"))
++    
++    def mock_read(*args, **kwargs):
++        raise socket.error(104, "Connection reset by peer")
++    
++    mock_raw.read = mock_read
++    response.raw = mock_raw
++    
++    # Test that accessing content now raises ConnectionError instead of socket.error
++    try:
++        content = response.content
++        print("ERROR: Expected ConnectionError but got content successfully")
++        return False
++    except ConnectionError as e:
++        print(f"SUCCESS: Got wrapped ConnectionError in raw.read path: {e}")
++        return True
++    except socket.error as e:
++        print(f"FAILURE: Still getting raw socket.error in raw.read path: {e}")
++        return False
++    except Exception as e:
++        print(f"ERROR: Got unexpected exception type {type(e)}: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing socket error wrapping fix...")
++    print("\n1. Testing socket error in stream method:")
++    test1_result = test_socket_error_in_iter_content()
++    
++    print("\n2. Testing socket error in raw.read method:")
++    test2_result = test_socket_error_in_raw_read()
++    
++    if test1_result and test2_result:
++        print("\n✓ All tests passed! Socket errors are now properly wrapped.")
++    else:
++        print("\n✗ Some tests failed. Socket error wrapping needs more work.")

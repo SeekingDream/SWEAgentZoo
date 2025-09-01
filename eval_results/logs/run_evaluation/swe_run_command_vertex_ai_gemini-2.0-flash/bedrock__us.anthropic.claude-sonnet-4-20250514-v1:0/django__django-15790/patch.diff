@@ -1,0 +1,425 @@
+diff --git a/django/core/checks/templates.py b/django/core/checks/templates.py
+index 5214276987..128658de32 100644
+--- a/django/core/checks/templates.py
++++ b/django/core/checks/templates.py
+@@ -50,15 +50,15 @@ def check_string_if_invalid_is_string(app_configs, **kwargs):
+ @register(Tags.templates)
+ def check_for_template_tags_with_the_same_name(app_configs, **kwargs):
+     errors = []
+-    libraries = defaultdict(list)
++    libraries = defaultdict(set)
+ 
+     for conf in settings.TEMPLATES:
+         custom_libraries = conf.get("OPTIONS", {}).get("libraries", {})
+         for module_name, module_path in custom_libraries.items():
+-            libraries[module_name].append(module_path)
++            libraries[module_name].add(module_path)
+ 
+     for module_name, module_path in get_template_tag_modules():
+-        libraries[module_name].append(module_path)
++        libraries[module_name].add(module_path)
+ 
+     for library_name, items in libraries.items():
+         if len(items) > 1:
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..e5199fd8e6
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,114 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory to Python path
++sys.path.insert(0, '.')
++
++def test_scenario(name, installed_apps, templates_config, expected_errors):
++    """Test a specific scenario"""
++    print(f"\n=== {name} ===")
++    
++    # Reset Django settings
++    from django.conf import settings as django_settings
++    if hasattr(django_settings, '_wrapped') and django_settings._wrapped:
++        django_settings._wrapped = None
++    
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=installed_apps,
++        TEMPLATES=templates_config,
++    )
++    
++    django.setup()
++    
++    from django.core.checks.templates import check_for_template_tags_with_the_same_name
++    
++    errors = check_for_template_tags_with_the_same_name(None)
++    print(f"Expected errors: {expected_errors}, Found: {len(errors)}")
++    
++    if len(errors) == expected_errors:
++        print("✅ PASS")
++    else:
++        print("❌ FAIL")
++        for error in errors:
++            print(f"  - {error.msg}")
++    
++    return len(errors) == expected_errors
++
++# Test 1: Same module in both places (the original PR issue)
++test1_result = test_scenario(
++    "Test 1: Same module in libraries and discovered (PR issue)",
++    installed_apps=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.template_backends.apps.good',
++    ],
++    templates_config=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'good_tags': 'tests.template_backends.apps.good.templatetags.good_tags',
++                },
++            },
++        },
++    ],
++    expected_errors=0  # Should be no error after fix
++)
++
++# Test 2: Different modules with same library name (should still error)
++test2_result = test_scenario(
++    "Test 2: Different modules with same library name",
++    installed_apps=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    templates_config=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'conflict': 'tests.template_backends.apps.good.templatetags.good_tags',
++                    'conflict': 'tests.template_backends.apps.good.templatetags.override',
++                },
++            },
++        },
++    ],
++    expected_errors=1  # Should still detect conflict
++)
++
++# Test 3: No conflicts at all
++test3_result = test_scenario(
++    "Test 3: No conflicts",
++    installed_apps=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.template_backends.apps.good',
++    ],
++    templates_config=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'custom_name': 'tests.template_backends.apps.good.templatetags.override',
++                },
++            },
++        },
++    ],
++    expected_errors=0  # Should be no error
++)
++
++print(f"\n{'='*60}")
++print("SUMMARY:")
++print(f"Test 1 (PR issue fix): {'PASS' if test1_result else 'FAIL'}")
++print(f"Test 2 (real conflicts): {'PASS' if test2_result else 'FAIL'}")
++print(f"Test 3 (no conflicts): {'PASS' if test3_result else 'FAIL'}")
++
++if all([test1_result, test2_result, test3_result]):
++    print("\n🎉 ALL TESTS PASSED! The fix is working correctly.")
++else:
++    print("\n❌ Some tests failed. The fix needs more work.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..a81dc17b45
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory to Python path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.template_backends.apps.good',  # This has templatetags
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    # This should cause the issue - same module appears twice
++                    'good_tags': 'tests.template_backends.apps.good.templatetags.good_tags',
++                },
++            },
++        },
++    ],
++)
++
++django.setup()
++
++from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++# Run the check
++errors = check_for_template_tags_with_the_same_name(None)
++print("Errors found:", len(errors))
++for error in errors:
++    print(f"Error: {error.msg}")
++    print(f"ID: {error.id}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8c42744a5b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory to Python path
++sys.path.insert(0, '.')
++
++print("=== Test 1: Same module path in both places (should be no error) ===")
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.template_backends.apps.good',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'good_tags': 'tests.template_backends.apps.good.templatetags.good_tags',
++                },
++            },
++        },
++    ],
++)
++
++django.setup()
++
++from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++errors = check_for_template_tags_with_the_same_name(None)
++print("Errors found:", len(errors))
++for error in errors:
++    print(f"Error: {error.msg}")
++
++print("\n=== Test 2: Different module paths with same library name (should be error) ===")
++# Reset settings for second test
++from django.conf import settings
++settings._wrapped = None
++
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'same_name': 'tests.template_backends.apps.good.templatetags.good_tags',
++                    'same_name': 'tests.template_backends.apps.good.templatetags.override',
++                },
++            },
++        },
++    ],
++)
++
++django.setup()
++
++errors = check_for_template_tags_with_the_same_name(None)
++print("Errors found:", len(errors))
++for error in errors:
++    print(f"Error: {error.msg}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..7cea5f3c99
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory to Python path
++sys.path.insert(0, '.')
++
++# Test the specific scenario from the PR description
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.template_backends.apps.good',  # This has templatetags
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    # Adding the same module that exists in the app's templatetags
++                    'good_tags': 'tests.template_backends.apps.good.templatetags.good_tags',
++                },
++            },
++        },
++    ],
++)
++
++django.setup()
++
++from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++print("Testing the PR scenario: template tag library in both TEMPLATES['OPTIONS']['libraries'] and app templatetags")
++print("Expected: No error (before fix: would show duplicate error)")
++
++errors = check_for_template_tags_with_the_same_name(None)
++print(f"Errors found: {len(errors)}")
++
++if len(errors) == 0:
++    print("✅ SUCCESS: No false positive error detected!")
++    print("The fix correctly handles the case where the same module is in both places.")
++else:
++    print("❌ FAILURE: Still getting errors:")
++    for error in errors:
++        print(f"  - {error.msg}")
++
++# Test that real conflicts are still detected
++print("\n" + "="*60)
++print("Testing that real conflicts are still detected...")
++
++# Reset Django
++from django.conf import settings as django_settings
++django_settings._wrapped = None
++
++# Configure with actual conflict
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'conflict_name': 'tests.template_backends.apps.good.templatetags.good_tags',
++                },
++            },
++        },
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'conflict_name': 'tests.template_backends.apps.good.templatetags.override',
++                },
++            },
++        },
++    ],
++)
++
++django.setup()
++
++errors = check_for_template_tags_with_the_same_name(None)
++print(f"Errors found: {len(errors)}")
++
++if len(errors) > 0:
++    print("✅ SUCCESS: Real conflicts are still detected!")
++    for error in errors:
++        print(f"  - {error.msg}")
++else:
++    print("❌ FAILURE: Real conflicts are not being detected!")
+diff --git a/test_real_conflicts.py b/test_real_conflicts.py
+new file mode 100644
+index 0000000000..57295471b9
+--- /dev/null
++++ b/test_real_conflicts.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory to Python path
++sys.path.insert(0, '.')
++
++# Test that real conflicts are still detected
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'conflict_name': 'tests.template_backends.apps.good.templatetags.good_tags',
++                },
++            },
++        },
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'conflict_name': 'tests.template_backends.apps.good.templatetags.override',
++                },
++            },
++        },
++    ],
++)
++
++django.setup()
++
++from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++print("Testing that real conflicts are still detected...")
++print("Expected: Error for same library name with different module paths")
++
++errors = check_for_template_tags_with_the_same_name(None)
++print(f"Errors found: {len(errors)}")
++
++if len(errors) > 0:
++    print("✅ SUCCESS: Real conflicts are still detected!")
++    for error in errors:
++        print(f"  - {error.msg}")
++else:
++    print("❌ FAILURE: Real conflicts are not being detected!")

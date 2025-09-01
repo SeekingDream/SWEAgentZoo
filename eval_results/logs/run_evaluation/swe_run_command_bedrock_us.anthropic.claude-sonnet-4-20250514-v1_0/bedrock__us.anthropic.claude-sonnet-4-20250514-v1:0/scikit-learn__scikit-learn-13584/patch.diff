@@ -1,0 +1,210 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..f6d89ebb6
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,48 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++from sklearn.ensemble import RandomForestClassifier
++
++sklearn.set_config(print_changed_only=True)
++
++print("Test 1: Original issue - numpy array parameter")
++try:
++    print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
++    print("✓ PASSED")
++except Exception as e:
++    print("✗ FAILED:", e)
++
++print("\nTest 2: Regular scalar parameter")
++try:
++    print(LogisticRegressionCV(cv=5))
++    print("✓ PASSED")
++except Exception as e:
++    print("✗ FAILED:", e)
++
++print("\nTest 3: Multiple parameters including arrays")
++try:
++    print(LogisticRegressionCV(Cs=np.array([0.1, 1]), cv=5))
++    print("✓ PASSED")
++except Exception as e:
++    print("✗ FAILED:", e)
++
++print("\nTest 4: Different estimator with array parameter")
++try:
++    print(RandomForestClassifier(n_estimators=100))
++    print("✓ PASSED")
++except Exception as e:
++    print("✗ FAILED:", e)
++
++print("\nTest 5: Empty array")
++try:
++    print(LogisticRegressionCV(Cs=np.array([])))
++    print("✓ PASSED")
++except Exception as e:
++    print("✗ FAILED:", e)
++
++print("\nTest 6: Single element array")
++try:
++    print(LogisticRegressionCV(Cs=np.array([1.0])))
++    print("✓ PASSED")
++except Exception as e:
++    print("✗ FAILED:", e)
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 000000000..bc28236e5
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,14 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++from sklearn.utils._pprint import _changed_params
++
++# Test the _changed_params function directly
++estimator = LogisticRegressionCV(Cs=np.array([0.1, 1]))
++try:
++    result = _changed_params(estimator)
++    print("Success:", result)
++except Exception as e:
++    print("Error:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..bb7db0d64
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,6 @@
++# Exact code from the PR description
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++sklearn.set_config(print_changed_only=True)
++print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..fa695ad8e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,6 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++sklearn.set_config(print_changed_only=True)
++print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 000000000..ee2901cd1
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,41 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++from sklearn.ensemble import RandomForestClassifier
++
++sklearn.set_config(print_changed_only=True)
++
++print("Test 1: Original issue - numpy array parameter")
++try:
++    print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
++    print("PASSED")
++except Exception as e:
++    print("FAILED:", e)
++
++print("\nTest 2: Regular scalar parameter")
++try:
++    print(LogisticRegressionCV(cv=5))
++    print("PASSED")
++except Exception as e:
++    print("FAILED:", e)
++
++print("\nTest 3: Multiple parameters including arrays")
++try:
++    print(LogisticRegressionCV(Cs=np.array([0.1, 1]), cv=5))
++    print("PASSED")
++except Exception as e:
++    print("FAILED:", e)
++
++print("\nTest 4: Empty array")
++try:
++    print(LogisticRegressionCV(Cs=np.array([])))
++    print("PASSED")
++except Exception as e:
++    print("FAILED:", e)
++
++print("\nTest 5: Single element array")
++try:
++    print(LogisticRegressionCV(Cs=np.array([1.0])))
++    print("PASSED")
++except Exception as e:
++    print("FAILED:", e)
+diff --git a/sklearn/utils/_pprint.py b/sklearn/utils/_pprint.py
+index b8686dba5..592a4e963 100644
+--- a/sklearn/utils/_pprint.py
++++ b/sklearn/utils/_pprint.py
+@@ -65,6 +65,7 @@ BaseEstimator.__repr__ for pretty-printing estimators"""
+ 
+ from inspect import signature
+ import pprint
++import numpy as np
+ from collections import OrderedDict
+ 
+ from ..base import BaseEstimator
+@@ -80,9 +81,25 @@ class KeyValTuple(tuple):
+ 
+ 
+ class KeyValTupleParam(KeyValTuple):
++
+     """Dummy class for correctly rendering key-value tuples from parameters."""
+     pass
+ 
++def _safe_compare(a, b):
++    """Safely compare two values, handling numpy arrays."""
++    try:
++        # Check if either value is a numpy array
++        import numpy as np
++        if hasattr(a, "shape") or hasattr(b, "shape"):
++            # Use numpy array_equal which handles mixed types
++            return not np.array_equal(a, b)
++        # For scalars or other types, use regular comparison
++        return a != b
++    except (ValueError, TypeError):
++        # If comparison fails, assume they are different
++        return True
++
++
+ 
+ def _changed_params(estimator):
+     """Return dict (param_name: value) of parameters that were given to
+@@ -95,7 +112,7 @@ def _changed_params(estimator):
+     init_params = signature(init_func).parameters
+     init_params = {name: param.default for name, param in init_params.items()}
+     for k, v in params.items():
+-        if (v != init_params[k] and
++        if (_safe_compare(v, init_params[k]) and
+                 not (is_scalar_nan(init_params[k]) and is_scalar_nan(v))):
+             filtered_params[k] = v
+     return filtered_params
+diff --git a/test_normal_mode.py b/test_normal_mode.py
+new file mode 100644
+index 000000000..0f15d1e47
+--- /dev/null
++++ b/test_normal_mode.py
+@@ -0,0 +1,12 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++sklearn.set_config(print_changed_only=False)
++
++print("Test with print_changed_only=False:")
++try:
++    print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
++    print("PASSED")
++except Exception as e:
++    print("FAILED:", e)

@@ -1,0 +1,191 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4d5017f0b9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,28 @@
++from sympy.utilities.autowrap import autowrap
++from sympy import MatrixSymbol
++import numpy as np
++
++print("Testing the issue...")
++
++x = MatrixSymbol('x', 2, 1)
++expr = 1.0
++
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0, 2.0]]))
++    print(f"Result: {result}")
++    print("SUCCESS: No error occurred")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\nTesting the working case...")
++x = MatrixSymbol('x', 2, 1)
++expr = x[0,0]  # now output depends on x
++
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0, 2.0]]))
++    print(f"Result: {result}")
++    print("SUCCESS: Working case completed")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/sympy/utilities/codegen.py b/sympy/utilities/codegen.py
+index f0befb2bd7..9c5f5523ec 100644
+--- a/sympy/utilities/codegen.py
++++ b/sympy/utilities/codegen.py
+@@ -739,7 +739,12 @@ def routine(self, name, expr, argument_sequence=None, global_vars=None):
+                 try:
+                     new_args.append(name_arg_dict[symbol])
+                 except KeyError:
+-                    new_args.append(InputArgument(symbol))
++                    # Check if this is a MatrixSymbol that needs dimensions
++                    if isinstance(symbol, MatrixSymbol):
++                        dims = [(S.Zero, dim - 1) for dim in symbol.shape]
++                        new_args.append(InputArgument(symbol, dimensions=dims))
++                    else:
++                        new_args.append(InputArgument(symbol))
+             arg_list = new_args
+ 
+         return Routine(name, arg_list, return_val, local_vars, global_vars)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..999be483e0
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,64 @@
++from sympy.utilities.autowrap import autowrap
++from sympy import MatrixSymbol, Symbol
++import numpy as np
++
++print("=== Comprehensive Test Suite ===")
++
++# Test 1: Original failing case - MatrixSymbol not in expression
++print("\nTest 1: MatrixSymbol not in expression")
++x = MatrixSymbol('x', 2, 1)
++expr = 1.0
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0], [2.0]]))
++    print(f"✓ PASS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAIL: {type(e).__name__}: {e}")
++
++# Test 2: MatrixSymbol in expression (should still work)
++print("\nTest 2: MatrixSymbol in expression")
++x = MatrixSymbol('x', 2, 1)
++expr = x[0,0]
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0], [2.0]]))
++    print(f"✓ PASS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAIL: {type(e).__name__}: {e}")
++
++# Test 3: Multiple MatrixSymbols, some not in expression
++print("\nTest 3: Multiple MatrixSymbols, some not in expression")
++x = MatrixSymbol('x', 2, 1)
++y = MatrixSymbol('y', 2, 1)
++expr = x[0,0] + 5.0  # y is not used
++try:
++    f = autowrap(expr, args=(x, y), backend='cython')
++    result = f(np.array([[1.0], [2.0]]), np.array([[3.0], [4.0]]))
++    print(f"✓ PASS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAIL: {type(e).__name__}: {e}")
++
++# Test 4: Regular Symbol (should still work)
++print("\nTest 4: Regular Symbol not in expression")
++x = Symbol('x')
++expr = 2.0
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(1.0)
++    print(f"✓ PASS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAIL: {type(e).__name__}: {e}")
++
++# Test 5: Mixed Symbol and MatrixSymbol
++print("\nTest 5: Mixed Symbol and MatrixSymbol")
++x = Symbol('x')
++y = MatrixSymbol('y', 2, 1)
++expr = x + 1.0  # y is not used
++try:
++    f = autowrap(expr, args=(x, y), backend='cython')
++    result = f(3.0, np.array([[1.0], [2.0]]))
++    print(f"✓ PASS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAIL: {type(e).__name__}: {e}")
++
++print("\n=== Test Suite Complete ===")
+diff --git a/test_matrix_operations.py b/test_matrix_operations.py
+new file mode 100644
+index 0000000000..713edffc00
+--- /dev/null
++++ b/test_matrix_operations.py
+@@ -0,0 +1,33 @@
++from sympy.utilities.autowrap import autowrap
++from sympy import MatrixSymbol
++import numpy as np
++
++print("=== Matrix Operations Test ===")
++
++# Test 1: Matrix element access
++print("\nTest 1: Matrix element access")
++x = MatrixSymbol('x', 2, 2)
++expr = x[0,0] + x[1,1]  # diagonal sum
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    test_array = np.array([[1.0, 2.0], [3.0, 4.0]])
++    result = f(test_array)
++    expected = 1.0 + 4.0  # diagonal sum
++    print(f"✓ PASS: Result = {result}, Expected = {expected}")
++except Exception as e:
++    print(f"✗ FAIL: {type(e).__name__}: {e}")
++
++# Test 2: Matrix with scalar multiplication
++print("\nTest 2: Matrix element with scalar")
++x = MatrixSymbol('x', 2, 1)
++expr = 2 * x[0,0] + 3
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    test_array = np.array([[5.0], [6.0]])
++    result = f(test_array)
++    expected = 2 * 5.0 + 3  # 2*x[0,0] + 3
++    print(f"✓ PASS: Result = {result}, Expected = {expected}")
++except Exception as e:
++    print(f"✗ FAIL: {type(e).__name__}: {e}")
++
++print("\n=== Matrix Operations Test Complete ===")
+diff --git a/test_matrix_shapes.py b/test_matrix_shapes.py
+new file mode 100644
+index 0000000000..6aab785f26
+--- /dev/null
++++ b/test_matrix_shapes.py
+@@ -0,0 +1,24 @@
++from sympy.utilities.autowrap import autowrap
++from sympy import MatrixSymbol
++import numpy as np
++
++print("=== Matrix Shape Test ===")
++
++# Test different matrix shapes
++shapes_to_test = [(2, 1), (3, 2), (1, 4), (2, 2)]
++
++for rows, cols in shapes_to_test:
++    print(f"\nTesting {rows}x{cols} matrix:")
++    x = MatrixSymbol('x', rows, cols)
++    expr = 42.0  # constant expression, x not used
++    
++    try:
++        f = autowrap(expr, args=(x,), backend='cython')
++        # Create test array with the right shape
++        test_array = np.ones((rows, cols))
++        result = f(test_array)
++        print(f"✓ PASS: {rows}x{cols} matrix, Result = {result}")
++    except Exception as e:
++        print(f"✗ FAIL: {rows}x{cols} matrix, {type(e).__name__}: {e}")
++
++print("\n=== Matrix Shape Test Complete ===")

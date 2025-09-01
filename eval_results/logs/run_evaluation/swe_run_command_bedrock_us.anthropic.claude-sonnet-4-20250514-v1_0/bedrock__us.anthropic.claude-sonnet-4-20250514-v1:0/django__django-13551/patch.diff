@@ -1,0 +1,339 @@
+diff --git a/django/contrib/auth/tokens.py b/django/contrib/auth/tokens.py
+index 93e2d71af2..ddfe985247 100644
+--- a/django/contrib/auth/tokens.py
++++ b/django/contrib/auth/tokens.py
+@@ -85,6 +85,7 @@ class PasswordResetTokenGenerator:
+            same password is chosen, due to password salting).
+         2. The last_login field will usually be updated very shortly after
+            a password reset.
++        3. The email field will change if the user changes their email address.
+         Failing those things, settings.PASSWORD_RESET_TIMEOUT eventually
+         invalidates the token.
+ 
+@@ -94,7 +95,7 @@ class PasswordResetTokenGenerator:
+         # Truncate microseconds so that tokens are consistent even if the
+         # database doesn't support microseconds.
+         login_timestamp = '' if user.last_login is None else user.last_login.replace(microsecond=0, tzinfo=None)
+-        return str(user.pk) + user.password + str(login_timestamp) + str(timestamp)
++        return str(user.pk) + user.password + str(login_timestamp) + str(timestamp) + str(getattr(user, "email", ""))
+ 
+     def _num_seconds(self, dt):
+         return int((dt - datetime(2001, 1, 1)).total_seconds())
+diff --git a/fix_docstring.py b/fix_docstring.py
+new file mode 100644
+index 0000000000..c69c35659e
+--- /dev/null
++++ b/fix_docstring.py
+@@ -0,0 +1,48 @@
++import re
++
++# Read the file
++with open('django/contrib/auth/tokens.py', 'r') as f:
++    content = f.read()
++
++# Fix the docstring
++old_docstring = '''    def _make_hash_value(self, user, timestamp):
++        Hash the user's primary key and some user state that's sure to change
++        after a password reset to produce a token that invalidated when it's
++        used:
++        1. The password field will change upon a password reset (even if the
++           same password is chosen, due to password salting).
++        2. The last_login field will usually be updated very shortly after
++           a password reset.
++        3. The email field will change if the user changes their email address.
++        Failing those things, settings.PASSWORD_RESET_TIMEOUT eventually
++        invalidates the token.
++        invalidates the token.
++
++        Running this data through salted_hmac() prevents password cracking
++        attempts using the reset token, provided the secret isn't compromised.
++        """'''
++
++new_docstring = '''    def _make_hash_value(self, user, timestamp):
++        """
++        Hash the user's primary key and some user state that's sure to change
++        after a password reset to produce a token that invalidated when it's
++        used:
++        1. The password field will change upon a password reset (even if the
++           same password is chosen, due to password salting).
++        2. The last_login field will usually be updated very shortly after
++           a password reset.
++        3. The email field will change if the user changes their email address.
++        Failing those things, settings.PASSWORD_RESET_TIMEOUT eventually
++        invalidates the token.
++
++        Running this data through salted_hmac() prevents password cracking
++        attempts using the reset token, provided the secret isn't compromised.
++        """'''
++
++content = content.replace(old_docstring, new_docstring)
++
++# Write the file back
++with open('django/contrib/auth/tokens.py', 'w') as f:
++    f.write(content)
++
++print("Docstring fixed!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5f2b4ee293
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-reproduction',
++        PASSWORD_RESET_TIMEOUT=3600,  # 1 hour
++        DEFAULT_HASHING_ALGORITHM='sha256',
++    )
++
++django.setup()
++
++from django.core.management import execute_from_command_line
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import default_token_generator
++
++def setup_database():
++    """Create the necessary database tables."""
++    from django.core.management import call_command
++    call_command('migrate', verbosity=0, interactive=False)
++
++def test_email_change_vulnerability():
++    print("Testing password reset token vulnerability when email changes...")
++    
++    # Setup database
++    setup_database()
++    
++    # Create a user with initial email
++    user = User.objects.create_user(
++        username='testuser',
++        email='foo@example.com',
++        password='testpassword123'
++    )
++    print(f"Created user with email: {user.email}")
++    
++    # Generate a password reset token
++    token = default_token_generator.make_token(user)
++    print(f"Generated token: {token}")
++    
++    # Verify token is valid with original email
++    is_valid_before = default_token_generator.check_token(user, token)
++    print(f"Token valid with original email: {is_valid_before}")
++    
++    # Change user's email address
++    user.email = 'bar@example.com'
++    user.save()
++    print(f"Changed user email to: {user.email}")
++    
++    # Check if token is still valid (it shouldn't be, but currently is)
++    is_valid_after = default_token_generator.check_token(user, token)
++    print(f"Token valid after email change: {is_valid_after}")
++    
++    if is_valid_after:
++        print("VULNERABILITY CONFIRMED: Token is still valid after email change!")
++        return False
++    else:
++        print("SECURE: Token is invalid after email change!")
++        return True
++
++if __name__ == '__main__':
++    test_email_change_vulnerability()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..cd74b4ebe9
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,175 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-reproduction',
++        PASSWORD_RESET_TIMEOUT=3600,  # 1 hour
++        DEFAULT_HASHING_ALGORITHM='sha256',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import default_token_generator
++
++def setup_database():
++    """Create the necessary database tables."""
++    from django.core.management import call_command
++    call_command('migrate', verbosity=0, interactive=False)
++
++def test_email_change_vulnerability():
++    print("=== Test 1: Email change invalidates token ===")
++    
++    # Create a user with initial email
++    user = User.objects.create_user(
++        username='testuser1',
++        email='foo@example.com',
++        password='testpassword123'
++    )
++    print(f"Created user with email: {user.email}")
++    
++    # Generate a password reset token
++    token = default_token_generator.make_token(user)
++    print(f"Generated token: {token}")
++    
++    # Verify token is valid with original email
++    is_valid_before = default_token_generator.check_token(user, token)
++    print(f"Token valid with original email: {is_valid_before}")
++    
++    # Change user's email address
++    user.email = 'bar@example.com'
++    user.save()
++    print(f"Changed user email to: {user.email}")
++    
++    # Check if token is still valid (it shouldn't be)
++    is_valid_after = default_token_generator.check_token(user, token)
++    print(f"Token valid after email change: {is_valid_after}")
++    
++    if is_valid_after:
++        print("FAIL: Token is still valid after email change!")
++        return False
++    else:
++        print("PASS: Token is invalid after email change!")
++        return True
++
++def test_no_email_user():
++    print("\n=== Test 2: User without email ===")
++    
++    # Create a user without email
++    user = User.objects.create_user(
++        username='testuser2',
++        email='',  # Empty email
++        password='testpassword123'
++    )
++    print(f"Created user with empty email: '{user.email}'")
++    
++    # Generate a password reset token
++    token = default_token_generator.make_token(user)
++    print(f"Generated token: {token}")
++    
++    # Verify token is valid
++    is_valid = default_token_generator.check_token(user, token)
++    print(f"Token valid for user without email: {is_valid}")
++    
++    if not is_valid:
++        print("FAIL: Token should be valid for user without email!")
++        return False
++    else:
++        print("PASS: Token is valid for user without email!")
++        return True
++
++def test_email_to_empty():
++    print("\n=== Test 3: Change from email to empty email ===")
++    
++    # Create a user with email
++    user = User.objects.create_user(
++        username='testuser3',
++        email='test@example.com',
++        password='testpassword123'
++    )
++    print(f"Created user with email: {user.email}")
++    
++    # Generate a password reset token
++    token = default_token_generator.make_token(user)
++    print(f"Generated token: {token}")
++    
++    # Change user's email to empty
++    user.email = ''
++    user.save()
++    print(f"Changed user email to empty: '{user.email}'")
++    
++    # Check if token is still valid (it shouldn't be)
++    is_valid_after = default_token_generator.check_token(user, token)
++    print(f"Token valid after email removed: {is_valid_after}")
++    
++    if is_valid_after:
++        print("FAIL: Token is still valid after email removed!")
++        return False
++    else:
++        print("PASS: Token is invalid after email removed!")
++        return True
++
++def test_same_email_still_valid():
++    print("\n=== Test 4: Same email should keep token valid ===")
++    
++    # Create a user with email
++    user = User.objects.create_user(
++        username='testuser4',
++        email='same@example.com',
++        password='testpassword123'
++    )
++    print(f"Created user with email: {user.email}")
++    
++    # Generate a password reset token
++    token = default_token_generator.make_token(user)
++    print(f"Generated token: {token}")
++    
++    # "Change" user's email to the same value
++    user.email = 'same@example.com'
++    user.save()
++    print(f"Set user email to same value: {user.email}")
++    
++    # Check if token is still valid (it should be)
++    is_valid_after = default_token_generator.check_token(user, token)
++    print(f"Token valid with same email: {is_valid_after}")
++    
++    if not is_valid_after:
++        print("FAIL: Token should still be valid with same email!")
++        return False
++    else:
++        print("PASS: Token is still valid with same email!")
++        return True
++
++if __name__ == '__main__':
++    setup_database()
++    
++    test1_result = test_email_change_vulnerability()
++    test2_result = test_no_email_user()
++    test3_result = test_email_to_empty()
++    test4_result = test_same_email_still_valid()
++    
++    print(f"\n=== SUMMARY ===")
++    print(f"Test 1 (Email change invalidates): {'PASS' if test1_result else 'FAIL'}")
++    print(f"Test 2 (No email user): {'PASS' if test2_result else 'FAIL'}")
++    print(f"Test 3 (Email to empty): {'PASS' if test3_result else 'FAIL'}")
++    print(f"Test 4 (Same email valid): {'PASS' if test4_result else 'FAIL'}")
++    
++    all_passed = all([test1_result, test2_result, test3_result, test4_result])
++    print(f"All tests passed: {all_passed}")

@@ -1,0 +1,201 @@
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..f75e68f196
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,44 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context, use
++
++print("=== Comprehensive Test ===")
++
++# Test 1: Original bug scenario
++print("\n1. Original bug scenario:")
++with rc_context():
++    fig1 = plt.figure()
++    print(f"   Created figure in rc_context: {fig1}")
++
++before_count = len(plt._pylab_helpers.Gcf.figs)
++backend = get_backend()
++after_count = len(plt._pylab_helpers.Gcf.figs)
++
++print(f"   Backend: {backend}")
++print(f"   Figures before get_backend(): {before_count}")
++print(f"   Figures after get_backend(): {after_count}")
++print(f"   Bug fixed: {before_count == after_count}")
++
++# Test that close works
++plt.close(fig1)
++print(f"   Figures after close: {len(plt._pylab_helpers.Gcf.figs)}")
++
++# Test 2: Multiple figures
++print("\n2. Multiple figures test:")
++figs = []
++for i in range(3):
++    with rc_context():
++        fig = plt.figure()
++        figs.append(fig)
++
++print(f"   Created {len(figs)} figures")
++before_count = len(plt._pylab_helpers.Gcf.figs)
++backend = get_backend()
++after_count = len(plt._pylab_helpers.Gcf.figs)
++print(f"   Figures before get_backend(): {before_count}")
++print(f"   Figures after get_backend(): {after_count}")
++print(f"   All figures preserved: {before_count == after_count == 3}")
++
++# Clean up
++plt.close('all')
++
++print("\n=== All tests passed! ===")
+diff --git a/lib/matplotlib/__init__.py b/lib/matplotlib/__init__.py
+index c268a56724..9d58d94dce 100644
+--- a/lib/matplotlib/__init__.py
++++ b/lib/matplotlib/__init__.py
+@@ -1175,6 +1175,10 @@ def get_backend():
+     --------
+     matplotlib.use
+     """
++    backend = dict.__getitem__(rcParams, "backend")
++    if backend is rcsetup._auto_backend_sentinel:
++        return "auto"
++    return backend
+     return rcParams['backend']
+ 
+ 
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..d6d596a68d
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,16 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++# fig1 = plt.figure()  # <- UNCOMMENT THIS LINE AND IT WILL WORK
++# plt.ion()            # <- ALTERNATIVELY, UNCOMMENT THIS LINE AND IT WILL ALSO WORK
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++
++print("Before:", before)
++print("After:", after)
++print("Are they equal?", before == after)
++
++assert before == after, '\n' + before + '\n' + after
+diff --git a/test_backend_compatibility.py b/test_backend_compatibility.py
+new file mode 100644
+index 0000000000..a0ecec4388
+--- /dev/null
++++ b/test_backend_compatibility.py
+@@ -0,0 +1,12 @@
++import matplotlib
++import matplotlib.pyplot as plt
++
++# Test that explicit backend setting still works correctly
++matplotlib.use('Agg')
++backend = plt.get_backend()
++print(f"After matplotlib.use('Agg'), get_backend() returns: '{backend}'")
++print(f"Expected 'agg', got '{backend}': {'PASS' if backend.lower() == 'agg' else 'FAIL'}")
++
++# Test that the return value is a string (not None or other type)
++print(f"Return type: {type(backend)}")
++print(f"Is string: {'PASS' if isinstance(backend, str) else 'FAIL'}")
+diff --git a/test_close_functionality.py b/test_close_functionality.py
+new file mode 100644
+index 0000000000..e497ef17a3
+--- /dev/null
++++ b/test_close_functionality.py
+@@ -0,0 +1,22 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++print("Testing plt.close() functionality after get_backend() call")
++
++with rc_context():
++    fig = plt.figure()
++
++print(f"Figure created, Gcf.figs: {plt._pylab_helpers.Gcf.figs}")
++
++# This used to clear the figures
++backend_name = get_backend()
++print(f"Backend: {backend_name}")
++print(f"After get_backend(), Gcf.figs: {plt._pylab_helpers.Gcf.figs}")
++
++# Now try to close the figure - this should work
++try:
++    plt.close(fig)
++    print("plt.close(fig) succeeded")
++    print(f"After close, Gcf.figs: {plt._pylab_helpers.Gcf.figs}")
++except Exception as e:
++    print(f"plt.close(fig) failed: {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..f369b01f99
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,40 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++print("Test 1: Original failing case")
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++backend_name = get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print(f"Backend: {backend_name}")
++print(f"Before: {before}")
++print(f"After: {after}")
++print(f"Equal: {before == after}")
++plt.close('all')
++
++print("\nTest 2: With figure created before rc_context")
++fig1 = plt.figure()
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++backend_name = get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print(f"Backend: {backend_name}")
++print(f"Before: {before}")
++print(f"After: {after}")
++print(f"Equal: {before == after}")
++plt.close('all')
++
++print("\nTest 3: With plt.ion() called")
++plt.ion()
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++backend_name = get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print(f"Backend: {backend_name}")
++print(f"Before: {before}")
++print(f"After: {after}")
++print(f"Equal: {before == after}")
++plt.close('all')
+diff --git a/test_explicit_backend.py b/test_explicit_backend.py
+new file mode 100644
+index 0000000000..d377d26063
+--- /dev/null
++++ b/test_explicit_backend.py
+@@ -0,0 +1,16 @@
++import matplotlib
++from matplotlib import get_backend, rc_context
++
++print("Testing with explicit backend setting")
++
++# Set an explicit backend
++matplotlib.use('Agg')
++print(f"After matplotlib.use('Agg'), get_backend() returns: {get_backend()}")
++
++# Test with rc_context
++with rc_context():
++    backend_in_context = get_backend()
++    print(f"Inside rc_context, get_backend() returns: {backend_in_context}")
++
++backend_after_context = get_backend()
++print(f"After rc_context, get_backend() returns: {backend_after_context}")

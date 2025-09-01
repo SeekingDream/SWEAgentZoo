@@ -1,0 +1,912 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..6719902a8
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,46 @@
++from sklearn.cluster import AffinityPropagation
++import pandas as pd
++import numpy as np
++import warnings
++
++print("=== COMPREHENSIVE AFFINITY PROPAGATION TEST ===\n")
++
++# Test 1: Non-convergence case (original issue)
++print("1. Testing non-convergence case (max_iter=2):")
++data = pd.DataFrame([[1,0,0,0,0,0],[0,1,1,1,0,0],[0,0,1,0,0,1]])
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    af1 = AffinityPropagation(affinity='euclidean', verbose=False, max_iter=2).fit(data)
++    
++print(f"  cluster_centers_indices_: {af1.cluster_centers_indices_}")
++print(f"  labels_: {af1.labels_}")
++print(f"  n_iter_: {af1.n_iter_}")
++print(f"  Warnings issued: {len(w)}")
++if w:
++    print(f"  Warning message: {w[0].message}")
++
++# Test 2: Normal convergence case
++print("\n2. Testing normal convergence case:")
++simple_data = np.array([[0, 0], [1, 1], [2, 2]])
++af2 = AffinityPropagation(verbose=False, max_iter=50).fit(simple_data)
++print(f"  cluster_centers_indices_: {af2.cluster_centers_indices_}")
++print(f"  labels_: {af2.labels_}")
++print(f"  n_iter_: {af2.n_iter_}")
++print(f"  cluster_centers_ shape: {af2.cluster_centers_.shape}")
++
++# Test 3: Predict with non-converged model
++print("\n3. Testing predict with non-converged model:")
++new_data = np.array([[0.5, 0.5, 0, 0, 0, 0]])
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    pred1 = af1.predict(new_data)
++print(f"  Prediction: {pred1}")
++print(f"  Warnings issued: {len(w)}")
++
++# Test 4: Predict with converged model  
++print("\n4. Testing predict with converged model:")
++new_simple_data = np.array([[1.5, 1.5]])
++pred2 = af2.predict(new_simple_data)
++print(f"  Prediction: {pred2}")
++
++print("\n=== ALL TESTS COMPLETED ===")
+diff --git a/fix_affinity_propagation.py b/fix_affinity_propagation.py
+new file mode 100644
+index 000000000..351ee0cc7
+--- /dev/null
++++ b/fix_affinity_propagation.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++# Script to fix the AffinityPropagation convergence issue
++
++import re
++
++# Read the original file
++with open('./sklearn/cluster/_affinity_propagation.py', 'r') as f:
++    content = f.read()
++
++# The fix: we need to track convergence status and handle non-convergence properly
++# 1. Add a convergence flag
++# 2. Modify the convergence check logic
++# 3. Handle the non-convergence case in post-loop processing
++
++# Find the main loop and replace the convergence logic
++old_pattern = r'''        if it >= convergence_iter:
++            se = np.sum\(e, axis=1\)
++            unconverged = \(np.sum\(\(se == convergence_iter\) \+ \(se == 0\)\)
++                           != n_samples\)
++            if \(not unconverged and \(K > 0\)\) or \(it == max_iter\):
++                if verbose:
++                    print\("Converged after %d iterations\." % it\)
++                break
++    else:
++        if verbose:
++            print\("Did not converge"\)'''
++
++new_pattern = '''        if it >= convergence_iter:
++            se = np.sum(e, axis=1)
++            unconverged = (np.sum((se == convergence_iter) + (se == 0))
++                           != n_samples)
++            converged = not unconverged and (K > 0)
++            if converged:
++                if verbose:
++                    print("Converged after %d iterations." % it)
++                break
++            elif it == max_iter - 1:  # Reached max_iter without convergence
++                if verbose:
++                    print("Did not converge")
++                break
++    else:
++        # This else clause is for the for loop, executed if no break occurred
++        # This should not happen with our logic above, but keep for safety
++        if verbose:
++            print("Did not converge")'''
++
++# Apply the replacement
++content = re.sub(old_pattern, new_pattern, content, flags=re.MULTILINE)
++
++# Now we need to modify the post-loop processing to check for convergence
++# Find the post-loop section and add convergence check
++
++old_post_loop = r'''    I = np.flatnonzero\(E\)
++    K = I\.size  # Identify exemplars
++
++    if K > 0:'''
++
++new_post_loop = '''    I = np.flatnonzero(E)
++    K = I.size  # Identify exemplars
++
++    # Check if we actually converged by seeing if we broke due to convergence
++    # If we reached max_iter without convergence, return the documented behavior
++    if it == max_iter - 1:
++        se = np.sum(e, axis=1)
++        unconverged = (np.sum((se == convergence_iter) + (se == 0))
++                       != n_samples)
++        actually_converged = not unconverged and (K > 0)
++        if not actually_converged:
++            warnings.warn("Affinity propagation did not converge, this model "
++                          "will not have any cluster centers.", ConvergenceWarning)
++            labels = np.array([-1] * n_samples)
++            cluster_centers_indices = np.array([])
++            if return_n_iter:
++                return cluster_centers_indices, labels, it + 1
++            else:
++                return cluster_centers_indices, labels
++
++    if K > 0:'''
++
++content = re.sub(old_post_loop, new_post_loop, content, flags=re.MULTILINE)
++
++# Write the modified content back
++with open('./sklearn/cluster/_affinity_propagation.py', 'w') as f:
++    f.write(content)
++
++print("Fixed the affinity propagation convergence issue")
+diff --git a/fix_affinity_propagation_v2.py b/fix_affinity_propagation_v2.py
+new file mode 100644
+index 000000000..826cead2d
+--- /dev/null
++++ b/fix_affinity_propagation_v2.py
+@@ -0,0 +1,121 @@
++#!/usr/bin/env python3
++
++# Script to fix the AffinityPropagation convergence issue - version 2
++
++import re
++
++# Read the original backup file to start fresh
++with open('./sklearn/cluster/_affinity_propagation.py.backup', 'r') as f:
++    content = f.read()
++
++# Fix 1: Modify the convergence logic in the main algorithm
++old_convergence = r'''        if it >= convergence_iter:
++            se = np.sum\(e, axis=1\)
++            unconverged = \(np.sum\(\(se == convergence_iter\) \+ \(se == 0\)\)
++                           != n_samples\)
++            if \(not unconverged and \(K > 0\)\) or \(it == max_iter\):
++                if verbose:
++                    print\("Converged after %d iterations\." % it\)
++                break'''
++
++new_convergence = '''        if it >= convergence_iter:
++            se = np.sum(e, axis=1)
++            unconverged = (np.sum((se == convergence_iter) + (se == 0))
++                           != n_samples)
++            converged = not unconverged and (K > 0)
++            if converged:
++                if verbose:
++                    print("Converged after %d iterations." % it)
++                break
++            elif it == max_iter - 1:  # Reached max_iter without convergence
++                if verbose:
++                    print("Did not converge")
++                break'''
++
++content = re.sub(old_convergence, new_convergence, content, flags=re.MULTILINE)
++
++# Fix 2: Modify the post-loop processing to handle non-convergence
++old_post_loop = r'''    I = np.flatnonzero\(E\)
++    K = I\.size  # Identify exemplars
++
++    if K > 0:
++        c = np\.argmax\(S\[:, I\], axis=1\)
++        c\[I\] = np\.arange\(K\)  # Identify clusters
++        # Refine the final set of exemplars and clusters and return results
++        for k in range\(K\):
++            ii = np\.where\(c == k\)\[0\]
++            j = np\.argmax\(np\.sum\(S\[ii\[:, np\.newaxis\], ii\], axis=0\)\)
++            I\[k\] = ii\[j\]
++
++        c = np\.argmax\(S\[:, I\], axis=1\)
++        c\[I\] = np\.arange\(K\)
++        labels = I\[c\]
++        # Reduce labels to a sorted, gapless, list
++        cluster_centers_indices = np\.unique\(labels\)
++        labels = np\.searchsorted\(cluster_centers_indices, labels\)
++    else:
++        warnings\.warn\("Affinity propagation did not converge, this model "
++                      "will not have any cluster centers\.", ConvergenceWarning\)
++        labels = np\.array\(\[-1\] \* n_samples\)
++        cluster_centers_indices = \[\]'''
++
++new_post_loop = '''    I = np.flatnonzero(E)
++    K = I.size  # Identify exemplars
++
++    # Check if we actually converged
++    if it == max_iter - 1:
++        # We reached max_iter, check if we actually converged
++        se = np.sum(e, axis=1)
++        unconverged = (np.sum((se == convergence_iter) + (se == 0))
++                       != n_samples)
++        actually_converged = not unconverged and (K > 0)
++        if not actually_converged:
++            warnings.warn("Affinity propagation did not converge, this model "
++                          "will not have any cluster centers.", ConvergenceWarning)
++            labels = np.array([-1] * n_samples)
++            cluster_centers_indices = np.array([], dtype=int)
++            if return_n_iter:
++                return cluster_centers_indices, labels, it + 1
++            else:
++                return cluster_centers_indices, labels
++
++    if K > 0:
++        c = np.argmax(S[:, I], axis=1)
++        c[I] = np.arange(K)  # Identify clusters
++        # Refine the final set of exemplars and clusters and return results
++        for k in range(K):
++            ii = np.where(c == k)[0]
++            j = np.argmax(np.sum(S[ii[:, np.newaxis], ii], axis=0))
++            I[k] = ii[j]
++
++        c = np.argmax(S[:, I], axis=1)
++        c[I] = np.arange(K)
++        labels = I[c]
++        # Reduce labels to a sorted, gapless, list
++        cluster_centers_indices = np.unique(labels)
++        labels = np.searchsorted(cluster_centers_indices, labels)
++    else:
++        warnings.warn("Affinity propagation did not converge, this model "
++                      "will not have any cluster centers.", ConvergenceWarning)
++        labels = np.array([-1] * n_samples)
++        cluster_centers_indices = np.array([], dtype=int)'''
++
++content = re.sub(old_post_loop, new_post_loop, content, flags=re.MULTILINE | re.DOTALL)
++
++# Fix 3: Modify the fit method to handle empty cluster_centers_indices_
++old_fit_method = r'''        if self\.affinity != "precomputed":
++            self\.cluster_centers_ = X\[self\.cluster_centers_indices_\]\.copy\(\)'''
++
++new_fit_method = '''        if self.affinity != "precomputed":
++            if len(self.cluster_centers_indices_) > 0:
++                self.cluster_centers_ = X[self.cluster_centers_indices_].copy()
++            else:
++                self.cluster_centers_ = np.array([]).reshape(0, X.shape[1])'''
++
++content = re.sub(old_fit_method, new_fit_method, content, flags=re.MULTILINE)
++
++# Write the modified content back
++with open('./sklearn/cluster/_affinity_propagation.py', 'w') as f:
++    f.write(content)
++
++print("Fixed the affinity propagation convergence issue (v2)")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..3c79390b8
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++from sklearn.cluster import AffinityPropagation
++import pandas as pd
++
++print("Testing AffinityPropagation convergence issue...")
++
++data = pd.DataFrame([[1,0,0,0,0,0],[0,1,1,1,0,0],[0,0,1,0,0,1]])
++af = AffinityPropagation(affinity='euclidean', verbose=True, copy=False, max_iter=2).fit(data)
++
++print("cluster_centers_indices_:", af.cluster_centers_indices_)
++print("labels_:", af.labels_)
++print("n_iter_:", af.n_iter_)
++print("max_iter:", af.max_iter)
++
++print("\nExpected when not converged:")
++print("cluster_centers_indices_: []")
++print("labels_: [-1, -1, -1]")
+diff --git a/sklearn/cluster/_affinity_propagation.py b/sklearn/cluster/_affinity_propagation.py
+index 4806afee9..bffb080e1 100644
+--- a/sklearn/cluster/_affinity_propagation.py
++++ b/sklearn/cluster/_affinity_propagation.py
+@@ -193,10 +193,15 @@ def affinity_propagation(S, preference=None, convergence_iter=15, max_iter=200,
+             se = np.sum(e, axis=1)
+             unconverged = (np.sum((se == convergence_iter) + (se == 0))
+                            != n_samples)
+-            if (not unconverged and (K > 0)) or (it == max_iter):
++            converged = not unconverged and (K > 0)
++            if converged:
+                 if verbose:
+                     print("Converged after %d iterations." % it)
+                 break
++            elif it == max_iter - 1:  # Reached max_iter without convergence
++                if verbose:
++                    print("Did not converge")
++                break
+     else:
+         if verbose:
+             print("Did not converge")
+@@ -204,6 +209,23 @@ def affinity_propagation(S, preference=None, convergence_iter=15, max_iter=200,
+     I = np.flatnonzero(E)
+     K = I.size  # Identify exemplars
+ 
++    # Check if we actually converged
++    if it == max_iter - 1:
++        # We reached max_iter, check if we actually converged
++        se = np.sum(e, axis=1)
++        unconverged = (np.sum((se == convergence_iter) + (se == 0))
++                       != n_samples)
++        actually_converged = not unconverged and (K > 0)
++        if not actually_converged:
++            warnings.warn("Affinity propagation did not converge, this model "
++                          "will not have any cluster centers.", ConvergenceWarning)
++            labels = np.array([-1] * n_samples)
++            cluster_centers_indices = np.array([], dtype=int)
++            if return_n_iter:
++                return cluster_centers_indices, labels, it + 1
++            else:
++                return cluster_centers_indices, labels
++
+     if K > 0:
+         c = np.argmax(S[:, I], axis=1)
+         c[I] = np.arange(K)  # Identify clusters
+@@ -223,7 +245,7 @@ def affinity_propagation(S, preference=None, convergence_iter=15, max_iter=200,
+         warnings.warn("Affinity propagation did not converge, this model "
+                       "will not have any cluster centers.", ConvergenceWarning)
+         labels = np.array([-1] * n_samples)
+-        cluster_centers_indices = []
++        cluster_centers_indices = np.array([], dtype=int)
+ 
+     if return_n_iter:
+         return cluster_centers_indices, labels, it + 1
+@@ -389,7 +411,10 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
+                 copy=self.copy, verbose=self.verbose, return_n_iter=True)
+ 
+         if self.affinity != "precomputed":
+-            self.cluster_centers_ = X[self.cluster_centers_indices_].copy()
++            if len(self.cluster_centers_indices_) > 0:
++                self.cluster_centers_ = X[self.cluster_centers_indices_].copy()
++            else:
++                self.cluster_centers_ = np.array([]).reshape(0, X.shape[1])
+ 
+         return self
+ 
+diff --git a/sklearn/cluster/_affinity_propagation.py.backup b/sklearn/cluster/_affinity_propagation.py.backup
+new file mode 100644
+index 000000000..4806afee9
+--- /dev/null
++++ b/sklearn/cluster/_affinity_propagation.py.backup
+@@ -0,0 +1,443 @@
++"""Affinity Propagation clustering algorithm."""
++
++# Author: Alexandre Gramfort alexandre.gramfort@inria.fr
++#        Gael Varoquaux gael.varoquaux@normalesup.org
++
++# License: BSD 3 clause
++
++import numpy as np
++import warnings
++
++from ..exceptions import ConvergenceWarning
++from ..base import BaseEstimator, ClusterMixin
++from ..utils import as_float_array, check_array
++from ..utils.validation import check_is_fitted
++from ..metrics import euclidean_distances
++from ..metrics import pairwise_distances_argmin
++
++
++def _equal_similarities_and_preferences(S, preference):
++    def all_equal_preferences():
++        return np.all(preference == preference.flat[0])
++
++    def all_equal_similarities():
++        # Create mask to ignore diagonal of S
++        mask = np.ones(S.shape, dtype=bool)
++        np.fill_diagonal(mask, 0)
++
++        return np.all(S[mask].flat == S[mask].flat[0])
++
++    return all_equal_preferences() and all_equal_similarities()
++
++
++def affinity_propagation(S, preference=None, convergence_iter=15, max_iter=200,
++                         damping=0.5, copy=True, verbose=False,
++                         return_n_iter=False):
++    """Perform Affinity Propagation Clustering of data
++
++    Read more in the :ref:`User Guide <affinity_propagation>`.
++
++    Parameters
++    ----------
++
++    S : array-like, shape (n_samples, n_samples)
++        Matrix of similarities between points
++
++    preference : array-like, shape (n_samples,) or float, optional
++        Preferences for each point - points with larger values of
++        preferences are more likely to be chosen as exemplars. The number of
++        exemplars, i.e. of clusters, is influenced by the input preferences
++        value. If the preferences are not passed as arguments, they will be
++        set to the median of the input similarities (resulting in a moderate
++        number of clusters). For a smaller amount of clusters, this can be set
++        to the minimum value of the similarities.
++
++    convergence_iter : int, optional, default: 15
++        Number of iterations with no change in the number
++        of estimated clusters that stops the convergence.
++
++    max_iter : int, optional, default: 200
++        Maximum number of iterations
++
++    damping : float, optional, default: 0.5
++        Damping factor between 0.5 and 1.
++
++    copy : boolean, optional, default: True
++        If copy is False, the affinity matrix is modified inplace by the
++        algorithm, for memory efficiency
++
++    verbose : boolean, optional, default: False
++        The verbosity level
++
++    return_n_iter : bool, default False
++        Whether or not to return the number of iterations.
++
++    Returns
++    -------
++
++    cluster_centers_indices : array, shape (n_clusters,)
++        index of clusters centers
++
++    labels : array, shape (n_samples,)
++        cluster labels for each point
++
++    n_iter : int
++        number of iterations run. Returned only if `return_n_iter` is
++        set to True.
++
++    Notes
++    -----
++    For an example, see :ref:`examples/cluster/plot_affinity_propagation.py
++    <sphx_glr_auto_examples_cluster_plot_affinity_propagation.py>`.
++
++    When the algorithm does not converge, it returns an empty array as
++    ``cluster_center_indices`` and ``-1`` as label for each training sample.
++
++    When all training samples have equal similarities and equal preferences,
++    the assignment of cluster centers and labels depends on the preference.
++    If the preference is smaller than the similarities, a single cluster center
++    and label ``0`` for every sample will be returned. Otherwise, every
++    training sample becomes its own cluster center and is assigned a unique
++    label.
++
++    References
++    ----------
++    Brendan J. Frey and Delbert Dueck, "Clustering by Passing Messages
++    Between Data Points", Science Feb. 2007
++    """
++    S = as_float_array(S, copy=copy)
++    n_samples = S.shape[0]
++
++    if S.shape[0] != S.shape[1]:
++        raise ValueError("S must be a square array (shape=%s)" % repr(S.shape))
++
++    if preference is None:
++        preference = np.median(S)
++    if damping < 0.5 or damping >= 1:
++        raise ValueError('damping must be >= 0.5 and < 1')
++
++    preference = np.array(preference)
++
++    if (n_samples == 1 or
++            _equal_similarities_and_preferences(S, preference)):
++        # It makes no sense to run the algorithm in this case, so return 1 or
++        # n_samples clusters, depending on preferences
++        warnings.warn("All samples have mutually equal similarities. "
++                      "Returning arbitrary cluster center(s).")
++        if preference.flat[0] >= S.flat[n_samples - 1]:
++            return ((np.arange(n_samples), np.arange(n_samples), 0)
++                    if return_n_iter
++                    else (np.arange(n_samples), np.arange(n_samples)))
++        else:
++            return ((np.array([0]), np.array([0] * n_samples), 0)
++                    if return_n_iter
++                    else (np.array([0]), np.array([0] * n_samples)))
++
++    random_state = np.random.RandomState(0)
++
++    # Place preference on the diagonal of S
++    S.flat[::(n_samples + 1)] = preference
++
++    A = np.zeros((n_samples, n_samples))
++    R = np.zeros((n_samples, n_samples))  # Initialize messages
++    # Intermediate results
++    tmp = np.zeros((n_samples, n_samples))
++
++    # Remove degeneracies
++    S += ((np.finfo(np.double).eps * S + np.finfo(np.double).tiny * 100) *
++          random_state.randn(n_samples, n_samples))
++
++    # Execute parallel affinity propagation updates
++    e = np.zeros((n_samples, convergence_iter))
++
++    ind = np.arange(n_samples)
++
++    for it in range(max_iter):
++        # tmp = A + S; compute responsibilities
++        np.add(A, S, tmp)
++        I = np.argmax(tmp, axis=1)
++        Y = tmp[ind, I]  # np.max(A + S, axis=1)
++        tmp[ind, I] = -np.inf
++        Y2 = np.max(tmp, axis=1)
++
++        # tmp = Rnew
++        np.subtract(S, Y[:, None], tmp)
++        tmp[ind, I] = S[ind, I] - Y2
++
++        # Damping
++        tmp *= 1 - damping
++        R *= damping
++        R += tmp
++
++        # tmp = Rp; compute availabilities
++        np.maximum(R, 0, tmp)
++        tmp.flat[::n_samples + 1] = R.flat[::n_samples + 1]
++
++        # tmp = -Anew
++        tmp -= np.sum(tmp, axis=0)
++        dA = np.diag(tmp).copy()
++        tmp.clip(0, np.inf, tmp)
++        tmp.flat[::n_samples + 1] = dA
++
++        # Damping
++        tmp *= 1 - damping
++        A *= damping
++        A -= tmp
++
++        # Check for convergence
++        E = (np.diag(A) + np.diag(R)) > 0
++        e[:, it % convergence_iter] = E
++        K = np.sum(E, axis=0)
++
++        if it >= convergence_iter:
++            se = np.sum(e, axis=1)
++            unconverged = (np.sum((se == convergence_iter) + (se == 0))
++                           != n_samples)
++            if (not unconverged and (K > 0)) or (it == max_iter):
++                if verbose:
++                    print("Converged after %d iterations." % it)
++                break
++    else:
++        if verbose:
++            print("Did not converge")
++
++    I = np.flatnonzero(E)
++    K = I.size  # Identify exemplars
++
++    if K > 0:
++        c = np.argmax(S[:, I], axis=1)
++        c[I] = np.arange(K)  # Identify clusters
++        # Refine the final set of exemplars and clusters and return results
++        for k in range(K):
++            ii = np.where(c == k)[0]
++            j = np.argmax(np.sum(S[ii[:, np.newaxis], ii], axis=0))
++            I[k] = ii[j]
++
++        c = np.argmax(S[:, I], axis=1)
++        c[I] = np.arange(K)
++        labels = I[c]
++        # Reduce labels to a sorted, gapless, list
++        cluster_centers_indices = np.unique(labels)
++        labels = np.searchsorted(cluster_centers_indices, labels)
++    else:
++        warnings.warn("Affinity propagation did not converge, this model "
++                      "will not have any cluster centers.", ConvergenceWarning)
++        labels = np.array([-1] * n_samples)
++        cluster_centers_indices = []
++
++    if return_n_iter:
++        return cluster_centers_indices, labels, it + 1
++    else:
++        return cluster_centers_indices, labels
++
++
++###############################################################################
++
++class AffinityPropagation(ClusterMixin, BaseEstimator):
++    """Perform Affinity Propagation Clustering of data.
++
++    Read more in the :ref:`User Guide <affinity_propagation>`.
++
++    Parameters
++    ----------
++    damping : float, optional, default: 0.5
++        Damping factor (between 0.5 and 1) is the extent to
++        which the current value is maintained relative to
++        incoming values (weighted 1 - damping). This in order
++        to avoid numerical oscillations when updating these
++        values (messages).
++
++    max_iter : int, optional, default: 200
++        Maximum number of iterations.
++
++    convergence_iter : int, optional, default: 15
++        Number of iterations with no change in the number
++        of estimated clusters that stops the convergence.
++
++    copy : boolean, optional, default: True
++        Make a copy of input data.
++
++    preference : array-like, shape (n_samples,) or float, optional
++        Preferences for each point - points with larger values of
++        preferences are more likely to be chosen as exemplars. The number
++        of exemplars, ie of clusters, is influenced by the input
++        preferences value. If the preferences are not passed as arguments,
++        they will be set to the median of the input similarities.
++
++    affinity : string, optional, default=``euclidean``
++        Which affinity to use. At the moment ``precomputed`` and
++        ``euclidean`` are supported. ``euclidean`` uses the
++        negative squared euclidean distance between points.
++
++    verbose : boolean, optional, default: False
++        Whether to be verbose.
++
++
++    Attributes
++    ----------
++    cluster_centers_indices_ : array, shape (n_clusters,)
++        Indices of cluster centers
++
++    cluster_centers_ : array, shape (n_clusters, n_features)
++        Cluster centers (if affinity != ``precomputed``).
++
++    labels_ : array, shape (n_samples,)
++        Labels of each point
++
++    affinity_matrix_ : array, shape (n_samples, n_samples)
++        Stores the affinity matrix used in ``fit``.
++
++    n_iter_ : int
++        Number of iterations taken to converge.
++
++    Examples
++    --------
++    >>> from sklearn.cluster import AffinityPropagation
++    >>> import numpy as np
++    >>> X = np.array([[1, 2], [1, 4], [1, 0],
++    ...               [4, 2], [4, 4], [4, 0]])
++    >>> clustering = AffinityPropagation().fit(X)
++    >>> clustering
++    AffinityPropagation()
++    >>> clustering.labels_
++    array([0, 0, 0, 1, 1, 1])
++    >>> clustering.predict([[0, 0], [4, 4]])
++    array([0, 1])
++    >>> clustering.cluster_centers_
++    array([[1, 2],
++           [4, 2]])
++
++    Notes
++    -----
++    For an example, see :ref:`examples/cluster/plot_affinity_propagation.py
++    <sphx_glr_auto_examples_cluster_plot_affinity_propagation.py>`.
++
++    The algorithmic complexity of affinity propagation is quadratic
++    in the number of points.
++
++    When ``fit`` does not converge, ``cluster_centers_`` becomes an empty
++    array and all training samples will be labelled as ``-1``. In addition,
++    ``predict`` will then label every sample as ``-1``.
++
++    When all training samples have equal similarities and equal preferences,
++    the assignment of cluster centers and labels depends on the preference.
++    If the preference is smaller than the similarities, ``fit`` will result in
++    a single cluster center and label ``0`` for every sample. Otherwise, every
++    training sample becomes its own cluster center and is assigned a unique
++    label.
++
++    References
++    ----------
++
++    Brendan J. Frey and Delbert Dueck, "Clustering by Passing Messages
++    Between Data Points", Science Feb. 2007
++    """
++
++    def __init__(self, damping=.5, max_iter=200, convergence_iter=15,
++                 copy=True, preference=None, affinity='euclidean',
++                 verbose=False):
++
++        self.damping = damping
++        self.max_iter = max_iter
++        self.convergence_iter = convergence_iter
++        self.copy = copy
++        self.verbose = verbose
++        self.preference = preference
++        self.affinity = affinity
++
++    @property
++    def _pairwise(self):
++        return self.affinity == "precomputed"
++
++    def fit(self, X, y=None):
++        """Fit the clustering from features, or affinity matrix.
++
++        Parameters
++        ----------
++        X : array-like or sparse matrix, shape (n_samples, n_features), or \
++            array-like, shape (n_samples, n_samples)
++            Training instances to cluster, or similarities / affinities between
++            instances if ``affinity='precomputed'``. If a sparse feature matrix
++            is provided, it will be converted into a sparse ``csr_matrix``.
++
++        y : Ignored
++            Not used, present here for API consistency by convention.
++
++        Returns
++        -------
++        self
++
++        """
++        if self.affinity == "precomputed":
++            accept_sparse = False
++        else:
++            accept_sparse = 'csr'
++        X = check_array(X, accept_sparse=accept_sparse)
++        if self.affinity == "precomputed":
++            self.affinity_matrix_ = X
++        elif self.affinity == "euclidean":
++            self.affinity_matrix_ = -euclidean_distances(X, squared=True)
++        else:
++            raise ValueError("Affinity must be 'precomputed' or "
++                             "'euclidean'. Got %s instead"
++                             % str(self.affinity))
++
++        self.cluster_centers_indices_, self.labels_, self.n_iter_ = \
++            affinity_propagation(
++                self.affinity_matrix_, self.preference, max_iter=self.max_iter,
++                convergence_iter=self.convergence_iter, damping=self.damping,
++                copy=self.copy, verbose=self.verbose, return_n_iter=True)
++
++        if self.affinity != "precomputed":
++            self.cluster_centers_ = X[self.cluster_centers_indices_].copy()
++
++        return self
++
++    def predict(self, X):
++        """Predict the closest cluster each sample in X belongs to.
++
++        Parameters
++        ----------
++        X : array-like or sparse matrix, shape (n_samples, n_features)
++            New data to predict. If a sparse matrix is provided, it will be
++            converted into a sparse ``csr_matrix``.
++
++        Returns
++        -------
++        labels : ndarray, shape (n_samples,)
++            Cluster labels.
++        """
++        check_is_fitted(self)
++        if not hasattr(self, "cluster_centers_"):
++            raise ValueError("Predict method is not supported when "
++                             "affinity='precomputed'.")
++
++        if self.cluster_centers_.shape[0] > 0:
++            return pairwise_distances_argmin(X, self.cluster_centers_)
++        else:
++            warnings.warn("This model does not have any cluster centers "
++                          "because affinity propagation did not converge. "
++                          "Labeling every sample as '-1'.", ConvergenceWarning)
++            return np.array([-1] * X.shape[0])
++
++    def fit_predict(self, X, y=None):
++        """Fit the clustering from features or affinity matrix, and return
++        cluster labels.
++
++        Parameters
++        ----------
++        X : array-like or sparse matrix, shape (n_samples, n_features), or \
++            array-like, shape (n_samples, n_samples)
++            Training instances to cluster, or similarities / affinities between
++            instances if ``affinity='precomputed'``. If a sparse feature matrix
++            is provided, it will be converted into a sparse ``csr_matrix``.
++
++        y : Ignored
++            Not used, present here for API consistency by convention.
++
++        Returns
++        -------
++        labels : ndarray, shape (n_samples,)
++            Cluster labels.
++        """
++        return super().fit_predict(X, y)
+diff --git a/test_convergence.py b/test_convergence.py
+new file mode 100644
+index 000000000..3e5b69314
+--- /dev/null
++++ b/test_convergence.py
+@@ -0,0 +1,27 @@
++from sklearn.cluster import AffinityPropagation
++import pandas as pd
++import numpy as np
++
++print("Testing AffinityPropagation with sufficient iterations (should converge)...")
++
++# Test with more iterations to allow convergence
++data = pd.DataFrame([[1,0,0,0,0,0],[0,1,1,1,0,0],[0,0,1,0,0,1]])
++af = AffinityPropagation(affinity='euclidean', verbose=True, copy=False, max_iter=200).fit(data)
++
++print("cluster_centers_indices_:", af.cluster_centers_indices_)
++print("labels_:", af.labels_)
++print("n_iter_:", af.n_iter_)
++print("max_iter:", af.max_iter)
++print("cluster_centers_ shape:", af.cluster_centers_.shape)
++
++print("\n" + "="*50)
++print("Testing with simple data that should converge quickly...")
++
++# Test with simple data that should converge
++simple_data = np.array([[0, 0], [1, 1], [2, 2]])
++af2 = AffinityPropagation(verbose=True, max_iter=50).fit(simple_data)
++
++print("cluster_centers_indices_:", af2.cluster_centers_indices_)
++print("labels_:", af2.labels_)
++print("n_iter_:", af2.n_iter_)
++print("cluster_centers_ shape:", af2.cluster_centers_.shape)
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 000000000..09f4ad7d3
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,37 @@
++"""
++Test that addresses the exact issue described in the PR:
++- User wants to detect non-convergence programmatically
++- Should return empty cluster_centers_indices_ and -1 labels when not converged
++- Should not require verbose=True to detect non-convergence
++"""
++
++from sklearn.cluster import AffinityPropagation
++import pandas as pd
++import numpy as np
++
++print("Testing the exact PR issue...")
++
++# Reproduce the exact example from the PR
++data = pd.DataFrame([[1,0,0,0,0,0],[0,1,1,1,0,0],[0,0,1,0,0,1]])
++af = AffinityPropagation(affinity='euclidean', verbose=False, copy=False, max_iter=2).fit(data)
++
++print(f"cluster_centers_indices_: {af.cluster_centers_indices_}")
++print(f"labels_: {af.labels_}")
++
++# Test the programmatic detection methods mentioned in the PR
++print(f"\nProgrammatic convergence detection:")
++print(f"len(cluster_centers_indices_) == 0: {len(af.cluster_centers_indices_) == 0}")
++print(f"all(labels == -1): {np.all(af.labels_ == -1)}")
++print(f"n_iter_ == max_iter: {af.n_iter_ == af.max_iter}")
++
++# Verify this matches the documented behavior
++expected_centers = []
++expected_labels = [-1, -1, -1]
++
++centers_match = len(af.cluster_centers_indices_) == 0
++labels_match = np.array_equal(af.labels_, expected_labels)
++
++print(f"\nMatches documented behavior:")
++print(f"Empty cluster_centers_indices_: {centers_match}")
++print(f"All labels are -1: {labels_match}")
++print(f"Overall fix successful: {centers_match and labels_match}")
+diff --git a/test_predict_nonconverged.py b/test_predict_nonconverged.py
+new file mode 100644
+index 000000000..213cfb492
+--- /dev/null
++++ b/test_predict_nonconverged.py
+@@ -0,0 +1,21 @@
++from sklearn.cluster import AffinityPropagation
++import pandas as pd
++import numpy as np
++
++print("Testing predict method with non-converged model...")
++
++# Create a non-converged model
++data = pd.DataFrame([[1,0,0,0,0,0],[0,1,1,1,0,0],[0,0,1,0,0,1]])
++af = AffinityPropagation(affinity='euclidean', verbose=False, copy=False, max_iter=2).fit(data)
++
++print("Model converged?", len(af.cluster_centers_indices_) > 0)
++print("cluster_centers_indices_:", af.cluster_centers_indices_)
++print("labels_:", af.labels_)
++
++# Test predict on new data
++try:
++    new_data = np.array([[0.5, 0.5, 0, 0, 0, 0]])
++    predictions = af.predict(new_data)
++    print("Predictions for new data:", predictions)
++except Exception as e:
++    print("Error in predict:", e)

@@ -1,0 +1,171 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..fee7020516
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,45 @@
++from sympy import MatrixSymbol, trace, latex, symbols, Matrix, eye
++from sympy.matrices.expressions.trace import Trace
++
++print("=== Comprehensive Test for Trace LaTeX Printing ===")
++
++# Test the exact issue from PR description
++n = symbols('n')
++A = MatrixSymbol("A", n, n)
++B = MatrixSymbol("B", n, n)
++
++print("1. Original issue from PR:")
++result = latex(trace(A**2))
++expected = r'\operatorname{tr}\left(A^{2}\right)'
++print(f"   latex(trace(A**2)) = {result}")
++print(f"   Expected: {expected}")
++status = "✓" if result == expected else "✗"
++print(f"   {status} Fixed")
++
++print("\n2. Various matrix expressions:")
++test_cases = [
++    (trace(A), r'\operatorname{tr}\left(A\right)'),
++    (trace(A + B), r'\operatorname{tr}\left(A\right) + \operatorname{tr}\left(B\right)'),
++    (trace(A * B), r'\operatorname{tr}\left(A B\right)'),
++    (trace((A + B)**3), r'\operatorname{tr}\left(\left(A + B\right)^{3}\right)'),
++    (Trace(A**2), r'\operatorname{tr}\left(A^{2}\right)'),  # Direct Trace object
++]
++
++for expr, expected in test_cases:
++    result = latex(expr)
++    status = "✓" if result == expected else "✗"
++    print(f"   {status} latex({expr}) = {result}")
++
++print("\n3. Concrete matrices (should evaluate to numbers):")
++M = Matrix([[1, 2], [3, 4]])
++result3 = latex(trace(M))
++print(f"   latex(trace([[1,2],[3,4]])) = {result3}")
++status3 = "✓" if result3 == '5' else "✗"
++print(f"   {status3} Evaluates to number")
++
++result4 = latex(trace(eye(3)))
++print(f"   latex(trace(eye(3))) = {result4}")
++status4 = "✓" if result4 == '3' else "✗"
++print(f"   {status4} Evaluates to number")
++
++print("\n=== All tests completed ===")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..bffd4c9609
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,10 @@
++from sympy import MatrixSymbol, trace, latex, symbols
++
++# Exact test case from PR description
++n = symbols('n')
++A = MatrixSymbol("A", n, n)
++result = latex(trace(A**2))
++print(f"Result: {result}")
++expected = r'\operatorname{tr}\left(A^{2}\right)'
++print(f"Expected format: {expected}")
++print(f"Match: {result == expected}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..3848f27ac2
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,8 @@
++from sympy import MatrixSymbol, trace, latex, symbols
++
++# Reproduce the issue from the PR description
++n = symbols('n')
++A = MatrixSymbol("A", n, n)
++result = latex(trace(A**2))
++print(f"Current output: {result}")
++print(f"Expected: should contain A^2 instead of A**2")
+diff --git a/sympy/printing/latex.py b/sympy/printing/latex.py
+index a0eb97792e..b107ac158a 100644
+--- a/sympy/printing/latex.py
++++ b/sympy/printing/latex.py
+@@ -1470,6 +1470,14 @@ def _print_Adjoint(self, expr):
+         else:
+             return r"%s^\dagger" % self._print(mat)
+ 
++
++    def _print_Trace(self, expr):
++        mat = expr.arg
++        from sympy.matrices import MatrixSymbol
++        if not isinstance(mat, MatrixSymbol):
++            return r"\operatorname{tr}\left(%s\right)" % self._print(mat)
++        else:
++            return r"\operatorname{tr}\left(%s\right)" % self._print(mat)
+     def _print_MatAdd(self, expr):
+         terms = [self._print(t) for t in expr.args]
+         l = []
+diff --git a/sympy/printing/tests/test_latex.py b/sympy/printing/tests/test_latex.py
+index 9f644f15ee..baceea4e0b 100644
+--- a/sympy/printing/tests/test_latex.py
++++ b/sympy/printing/tests/test_latex.py
+@@ -1243,6 +1243,29 @@ def test_latex_MatrixSlice():
+             r'X\left[5, :5:2\right]'
+ 
+ 
++
++def test_latex_Trace():
++    from sympy import MatrixSymbol, trace, symbols
++    from sympy.printing.latex import LatexPrinter
++    n = symbols("n")
++    A = MatrixSymbol("A", n, n)
++    B = MatrixSymbol("B", n, n)
++    l = LatexPrinter()
++    
++    # Test basic trace
++    assert l._print_Trace(trace(A)) == r"\operatorname{tr}\left(A\right)"
++    
++    # Test trace of power
++    assert l._print_Trace(trace(A**2)) == r"\operatorname{tr}\left(A^{2}\right)"
++    
++    # Test trace of sum (this will be expanded by doit())
++    # but we test the Trace object itself
++    from sympy.matrices.expressions.trace import Trace
++    assert l._print_Trace(Trace(A + B)) == r"\operatorname{tr}\left(A + B\right)"
++    
++    # Test with latex() function
++    assert latex(trace(A**2)) == r"\operatorname{tr}\left(A^{2}\right)"
++
+ def test_latex_RandomDomain():
+     from sympy.stats import Normal, Die, Exponential, pspace, where
+     X = Normal('x1', 0, 1)
+diff --git a/test_trace_latex.py b/test_trace_latex.py
+new file mode 100644
+index 0000000000..7a5d29d6d4
+--- /dev/null
++++ b/test_trace_latex.py
+@@ -0,0 +1,31 @@
++from sympy import MatrixSymbol, trace, latex, symbols, Matrix, eye
++
++# Test various cases
++n = symbols('n')
++A = MatrixSymbol("A", n, n)
++B = MatrixSymbol("B", n, n)
++
++print("Test 1 - Basic trace:")
++result1 = latex(trace(A**2))
++print(f"trace(A**2): {result1}")
++
++print("\nTest 2 - Trace of sum:")
++result2 = latex(trace(A + B))
++print(f"trace(A + B): {result2}")
++
++print("\nTest 3 - Trace of product:")
++result3 = latex(trace(A * B))
++print(f"trace(A * B): {result3}")
++
++print("\nTest 4 - Trace of matrix with parentheses:")
++result4 = latex(trace((A + B)**2))
++print(f"trace((A + B)**2): {result4}")
++
++print("\nTest 5 - Concrete matrix:")
++M = Matrix([[1, 2], [3, 4]])
++result5 = latex(trace(M))
++print(f"trace(concrete matrix): {result5}")
++
++print("\nTest 6 - Identity matrix:")
++result6 = latex(trace(eye(3)))
++print(f"trace(eye(3)): {result6}")

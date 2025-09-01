@@ -1,0 +1,380 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 33cc636b22..5036335bec 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -748,7 +748,7 @@ class Query(BaseExpression):
+                     cur_model = source.related_model
+                 else:
+                     cur_model = source.remote_field.model
+-                opts = cur_model._meta
++                opts = cur_model._meta.concrete_model._meta
+                 # Even if we're "just passing through" this model, we must add
+                 # both the current model's pk and the related reference field
+                 # (if it's not a reverse relation) to the things we select.
+diff --git a/test_inheritance_comprehensive.py b/test_inheritance_comprehensive.py
+new file mode 100644
+index 0000000000..c8c72a5372
+--- /dev/null
++++ b/test_inheritance_comprehensive.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models with inheritance
++class BaseModel(models.Model):
++    base_field = models.CharField(max_length=50, default="base")
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildModel(BaseModel):
++    child_field = models.CharField(max_length=50, default="child")
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyChildModel(ChildModel):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class RelatedModel(models.Model):
++    title = models.CharField(max_length=50, default="related")
++    proxy_child = models.ForeignKey(
++        ProxyChildModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BaseModel)
++    schema_editor.create_model(ChildModel)
++    schema_editor.create_model(RelatedModel)
++
++# Create test data
++child_obj = ChildModel.objects.create(base_field="test_base", child_field="test_child")
++related_obj = RelatedModel.objects.create(title="test_related", proxy_child_id=child_obj.id)
++
++# Test various inheritance scenarios
++test_cases = [
++    ("Proxy model with inheritance - only base field", 
++     lambda: list(RelatedModel.objects.select_related("proxy_child").only("proxy_child__base_field"))),
++    
++    ("Proxy model with inheritance - only child field", 
++     lambda: list(RelatedModel.objects.select_related("proxy_child").only("proxy_child__child_field"))),
++    
++    ("Proxy model with inheritance - multiple fields", 
++     lambda: list(RelatedModel.objects.select_related("proxy_child").only("proxy_child__base_field", "proxy_child__child_field"))),
++    
++    ("Direct proxy model query", 
++     lambda: list(ProxyChildModel.objects.only("base_field", "child_field"))),
++]
++
++for test_name, query_func in test_cases:
++    try:
++        print(f"Testing: {test_name}")
++        result = query_func()
++        print(f"  SUCCESS: Got {len(result)} objects")
++        if result:
++            obj = result[0]
++            if hasattr(obj, 'proxy_child') and obj.proxy_child:
++                print(f"  Base field: {obj.proxy_child.base_field}")
++                print(f"  Child field: {obj.proxy_child.child_field}")
++            elif hasattr(obj, 'base_field'):
++                print(f"  Base field: {obj.base_field}")
++                print(f"  Child field: {obj.child_field}")
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")
++        import traceback
++        traceback.print_exc()
++    print()
+diff --git a/test_proxy_comprehensive.py b/test_proxy_comprehensive.py
+new file mode 100644
+index 0000000000..f878653720
+--- /dev/null
++++ b/test_proxy_comprehensive.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models
++class CustomModel(models.Model):
++    name = models.CharField(max_length=16)
++    description = models.CharField(max_length=100, default="test")
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyCustomModel(CustomModel):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class AnotherModel(models.Model):
++    title = models.CharField(max_length=50, default="test title")
++    custom = models.ForeignKey(
++        ProxyCustomModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(CustomModel)
++    schema_editor.create_model(AnotherModel)
++
++# Create test data
++custom_obj = CustomModel.objects.create(name="test_name", description="test_desc")
++another_obj = AnotherModel.objects.create(title="test_title", custom_id=custom_obj.id)
++
++# Test various query combinations
++test_cases = [
++    ("select_related + only with proxy model field", 
++     lambda: list(AnotherModel.objects.select_related("custom").only("custom__name"))),
++    
++    ("select_related + only with multiple proxy model fields", 
++     lambda: list(AnotherModel.objects.select_related("custom").only("custom__name", "custom__description"))),
++    
++    ("select_related + only with mixed fields", 
++     lambda: list(AnotherModel.objects.select_related("custom").only("title", "custom__name"))),
++    
++    ("defer with proxy model field", 
++     lambda: list(AnotherModel.objects.select_related("custom").defer("custom__description"))),
++]
++
++for test_name, query_func in test_cases:
++    try:
++        print(f"Testing: {test_name}")
++        result = query_func()
++        print(f"  SUCCESS: Got {len(result)} objects")
++        if result:
++            obj = result[0]
++            print(f"  Object has custom relation: {hasattr(obj, 'custom')}")
++            if hasattr(obj, 'custom') and obj.custom:
++                print(f"  Custom object name: {obj.custom.name}")
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")
++        import traceback
++        traceback.print_exc()
++    print()
+diff --git a/test_proxy_issue.py b/test_proxy_issue.py
+new file mode 100644
+index 0000000000..323f5a8515
+--- /dev/null
++++ b/test_proxy_issue.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models
++class CustomModel(models.Model):
++    name = models.CharField(max_length=16)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyCustomModel(CustomModel):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class AnotherModel(models.Model):
++    custom = models.ForeignKey(
++        ProxyCustomModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(CustomModel)
++    schema_editor.create_model(AnotherModel)
++
++# Test the problematic query
++try:
++    print("Testing the problematic query...")
++    objs = list(AnotherModel.objects.select_related("custom").only("custom__name").all())
++    print("SUCCESS: Query executed without error")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_regular_models.py b/test_regular_models.py
+new file mode 100644
+index 0000000000..3f8f3fbf49
+--- /dev/null
++++ b/test_regular_models.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define regular (non-proxy) models
++class RegularModel(models.Model):
++    name = models.CharField(max_length=16)
++    description = models.CharField(max_length=100, default="test")
++    
++    class Meta:
++        app_label = '__main__'
++
++class AnotherRegularModel(models.Model):
++    title = models.CharField(max_length=50, default="test title")
++    regular = models.ForeignKey(
++        RegularModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(RegularModel)
++    schema_editor.create_model(AnotherRegularModel)
++
++# Create test data
++regular_obj = RegularModel.objects.create(name="test_name", description="test_desc")
++another_obj = AnotherRegularModel.objects.create(title="test_title", regular_id=regular_obj.id)
++
++# Test regular model queries to ensure they still work
++test_cases = [
++    ("Regular model - select_related + only", 
++     lambda: list(AnotherRegularModel.objects.select_related("regular").only("regular__name"))),
++    
++    ("Regular model - select_related + defer", 
++     lambda: list(AnotherRegularModel.objects.select_related("regular").defer("regular__description"))),
++]
++
++for test_name, query_func in test_cases:
++    try:
++        print(f"Testing: {test_name}")
++        result = query_func()
++        print(f"  SUCCESS: Got {len(result)} objects")
++        if result:
++            obj = result[0]
++            print(f"  Object has regular relation: {hasattr(obj, 'regular')}")
++            if hasattr(obj, 'regular') and obj.regular:
++                print(f"  Regular object name: {obj.regular.name}")
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")
++        import traceback
++        traceback.print_exc()
++    print()

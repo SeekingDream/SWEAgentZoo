@@ -1,0 +1,670 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..c72a6a308
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++from typing import Union
++
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class MyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y: Union[pd.Series, None] = None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y: Union[pd.Series, None] = None) -> pd.DataFrame:
++        return X["value"].groupby(X["date"]).sum()
++
++# This works.
++print("Testing with default output:")
++set_config(transform_output="default")
++result_default = make_union(MyTransformer()).fit_transform(data)
++print(f"Default result shape: {result_default.shape}")
++print(f"Default result type: {type(result_default)}")
++
++# This does not work.
++print("\nTesting with pandas output:")
++set_config(transform_output="pandas")
++try:
++    result_pandas = make_union(MyTransformer()).fit_transform(data)
++    print(f"Pandas result shape: {result_pandas.shape}")
++    print(f"Pandas result type: {type(result_pandas)}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/sklearn/utils/_set_output.py b/sklearn/utils/_set_output.py
+index 335773c6a..4a51ff610 100644
+--- a/sklearn/utils/_set_output.py
++++ b/sklearn/utils/_set_output.py
+@@ -127,9 +127,17 @@ def _wrap_data_with_container(method, data_to_wrap, original_input, estimator):
+         return data_to_wrap
+ 
+     # dense_config == "pandas"
++    # Check if transformed data has same number of rows as original input
++    original_index = getattr(original_input, "index", None)
++    if (original_index is not None and 
++        hasattr(data_to_wrap, "__len__") and 
++        len(original_index) != len(data_to_wrap)):
++        # If lengths don't match, don't use original index
++        original_index = None
++    
+     return _wrap_in_pandas_container(
+         data_to_wrap=data_to_wrap,
+-        index=getattr(original_input, "index", None),
++        index=original_index,
+         columns=estimator.get_feature_names_out,
+     )
+ 
+diff --git a/sklearn/utils/_set_output.py.backup b/sklearn/utils/_set_output.py.backup
+new file mode 100644
+index 000000000..335773c6a
+--- /dev/null
++++ b/sklearn/utils/_set_output.py.backup
+@@ -0,0 +1,279 @@
++from functools import wraps
++
++from scipy.sparse import issparse
++
++from . import check_pandas_support
++from .._config import get_config
++from ._available_if import available_if
++
++
++def _wrap_in_pandas_container(
++    data_to_wrap,
++    *,
++    columns,
++    index=None,
++):
++    """Create a Pandas DataFrame.
++
++    If `data_to_wrap` is a DataFrame, then the `columns` and `index` will be changed
++    inplace. If `data_to_wrap` is a ndarray, then a new DataFrame is created with
++    `columns` and `index`.
++
++    Parameters
++    ----------
++    data_to_wrap : {ndarray, dataframe}
++        Data to be wrapped as pandas dataframe.
++
++    columns : callable, ndarray, or None
++        The column names or a callable that returns the column names. The
++        callable is useful if the column names require some computation.
++        If `columns` is a callable that raises an error, `columns` will have
++        the same semantics as `None`. If `None` and `data_to_wrap` is already a
++        dataframe, then the column names are not changed. If `None` and
++        `data_to_wrap` is **not** a dataframe, then columns are
++        `range(n_features)`.
++
++    index : array-like, default=None
++        Index for data.
++
++    Returns
++    -------
++    dataframe : DataFrame
++        Container with column names or unchanged `output`.
++    """
++    if issparse(data_to_wrap):
++        raise ValueError("Pandas output does not support sparse data.")
++
++    if callable(columns):
++        try:
++            columns = columns()
++        except Exception:
++            columns = None
++
++    pd = check_pandas_support("Setting output container to 'pandas'")
++
++    if isinstance(data_to_wrap, pd.DataFrame):
++        if columns is not None:
++            data_to_wrap.columns = columns
++        if index is not None:
++            data_to_wrap.index = index
++        return data_to_wrap
++
++    return pd.DataFrame(data_to_wrap, index=index, columns=columns)
++
++
++def _get_output_config(method, estimator=None):
++    """Get output config based on estimator and global configuration.
++
++    Parameters
++    ----------
++    method : {"transform"}
++        Estimator's method for which the output container is looked up.
++
++    estimator : estimator instance or None
++        Estimator to get the output configuration from. If `None`, check global
++        configuration is used.
++
++    Returns
++    -------
++    config : dict
++        Dictionary with keys:
++
++        - "dense": specifies the dense container for `method`. This can be
++          `"default"` or `"pandas"`.
++    """
++    est_sklearn_output_config = getattr(estimator, "_sklearn_output_config", {})
++    if method in est_sklearn_output_config:
++        dense_config = est_sklearn_output_config[method]
++    else:
++        dense_config = get_config()[f"{method}_output"]
++
++    if dense_config not in {"default", "pandas"}:
++        raise ValueError(
++            f"output config must be 'default' or 'pandas' got {dense_config}"
++        )
++
++    return {"dense": dense_config}
++
++
++def _wrap_data_with_container(method, data_to_wrap, original_input, estimator):
++    """Wrap output with container based on an estimator's or global config.
++
++    Parameters
++    ----------
++    method : {"transform"}
++        Estimator's method to get container output for.
++
++    data_to_wrap : {ndarray, dataframe}
++        Data to wrap with container.
++
++    original_input : {ndarray, dataframe}
++        Original input of function.
++
++    estimator : estimator instance
++        Estimator with to get the output configuration from.
++
++    Returns
++    -------
++    output : {ndarray, dataframe}
++        If the output config is "default" or the estimator is not configured
++        for wrapping return `data_to_wrap` unchanged.
++        If the output config is "pandas", return `data_to_wrap` as a pandas
++        DataFrame.
++    """
++    output_config = _get_output_config(method, estimator)
++
++    if output_config["dense"] == "default" or not _auto_wrap_is_configured(estimator):
++        return data_to_wrap
++
++    # dense_config == "pandas"
++    return _wrap_in_pandas_container(
++        data_to_wrap=data_to_wrap,
++        index=getattr(original_input, "index", None),
++        columns=estimator.get_feature_names_out,
++    )
++
++
++def _wrap_method_output(f, method):
++    """Wrapper used by `_SetOutputMixin` to automatically wrap methods."""
++
++    @wraps(f)
++    def wrapped(self, X, *args, **kwargs):
++        data_to_wrap = f(self, X, *args, **kwargs)
++        if isinstance(data_to_wrap, tuple):
++            # only wrap the first output for cross decomposition
++            return (
++                _wrap_data_with_container(method, data_to_wrap[0], X, self),
++                *data_to_wrap[1:],
++            )
++
++        return _wrap_data_with_container(method, data_to_wrap, X, self)
++
++    return wrapped
++
++
++def _auto_wrap_is_configured(estimator):
++    """Return True if estimator is configured for auto-wrapping the transform method.
++
++    `_SetOutputMixin` sets `_sklearn_auto_wrap_output_keys` to `set()` if auto wrapping
++    is manually disabled.
++    """
++    auto_wrap_output_keys = getattr(estimator, "_sklearn_auto_wrap_output_keys", set())
++    return (
++        hasattr(estimator, "get_feature_names_out")
++        and "transform" in auto_wrap_output_keys
++    )
++
++
++class _SetOutputMixin:
++    """Mixin that dynamically wraps methods to return container based on config.
++
++    Currently `_SetOutputMixin` wraps `transform` and `fit_transform` and configures
++    it based on `set_output` of the global configuration.
++
++    `set_output` is only defined if `get_feature_names_out` is defined and
++    `auto_wrap_output_keys` is the default value.
++    """
++
++    def __init_subclass__(cls, auto_wrap_output_keys=("transform",), **kwargs):
++        super().__init_subclass__(**kwargs)
++
++        # Dynamically wraps `transform` and `fit_transform` and configure it's
++        # output based on `set_output`.
++        if not (
++            isinstance(auto_wrap_output_keys, tuple) or auto_wrap_output_keys is None
++        ):
++            raise ValueError("auto_wrap_output_keys must be None or a tuple of keys.")
++
++        if auto_wrap_output_keys is None:
++            cls._sklearn_auto_wrap_output_keys = set()
++            return
++
++        # Mapping from method to key in configurations
++        method_to_key = {
++            "transform": "transform",
++            "fit_transform": "transform",
++        }
++        cls._sklearn_auto_wrap_output_keys = set()
++
++        for method, key in method_to_key.items():
++            if not hasattr(cls, method) or key not in auto_wrap_output_keys:
++                continue
++            cls._sklearn_auto_wrap_output_keys.add(key)
++
++            # Only wrap methods defined by cls itself
++            if method not in cls.__dict__:
++                continue
++            wrapped_method = _wrap_method_output(getattr(cls, method), key)
++            setattr(cls, method, wrapped_method)
++
++    @available_if(_auto_wrap_is_configured)
++    def set_output(self, *, transform=None):
++        """Set output container.
++
++        See :ref:`sphx_glr_auto_examples_miscellaneous_plot_set_output.py`
++        for an example on how to use the API.
++
++        Parameters
++        ----------
++        transform : {"default", "pandas"}, default=None
++            Configure output of `transform` and `fit_transform`.
++
++            - `"default"`: Default output format of a transformer
++            - `"pandas"`: DataFrame output
++            - `None`: Transform configuration is unchanged
++
++        Returns
++        -------
++        self : estimator instance
++            Estimator instance.
++        """
++        if transform is None:
++            return self
++
++        if not hasattr(self, "_sklearn_output_config"):
++            self._sklearn_output_config = {}
++
++        self._sklearn_output_config["transform"] = transform
++        return self
++
++
++def _safe_set_output(estimator, *, transform=None):
++    """Safely call estimator.set_output and error if it not available.
++
++    This is used by meta-estimators to set the output for child estimators.
++
++    Parameters
++    ----------
++    estimator : estimator instance
++        Estimator instance.
++
++    transform : {"default", "pandas"}, default=None
++        Configure output of the following estimator's methods:
++
++        - `"transform"`
++        - `"fit_transform"`
++
++        If `None`, this operation is a no-op.
++
++    Returns
++    -------
++    estimator : estimator instance
++        Estimator instance.
++    """
++    set_output_for_transform = (
++        hasattr(estimator, "transform")
++        or hasattr(estimator, "fit_transform")
++        and transform is not None
++    )
++    if not set_output_for_transform:
++        # If estimator can not transform, then `set_output` does not need to be
++        # called.
++        return
++
++    if not hasattr(estimator, "set_output"):
++        raise ValueError(
++            f"Unable to configure output for {estimator} because `set_output` "
++            "is not available."
++        )
++    return estimator.set_output(transform=transform)
+diff --git a/test_common_transformers.py b/test_common_transformers.py
+new file mode 100644
+index 000000000..1c9c069a2
+--- /dev/null
++++ b/test_common_transformers.py
+@@ -0,0 +1,51 @@
++"""
++Test common sklearn transformers with pandas output to ensure
++our fix doesn't break existing functionality.
++"""
++import pandas as pd
++import numpy as np
++from sklearn import set_config
++from sklearn.preprocessing import StandardScaler, MinMaxScaler
++from sklearn.decomposition import PCA
++from sklearn.pipeline import make_union
++
++# Test data
++data = pd.DataFrame({
++    'feature1': [1, 2, 3, 4, 5],
++    'feature2': [10, 20, 30, 40, 50],
++    'feature3': [100, 200, 300, 400, 500]
++})
++
++print("Original data shape:", data.shape)
++print("Original data index:", list(data.index))
++
++set_config(transform_output="pandas")
++
++# Test StandardScaler
++print("\n=== Testing StandardScaler ===")
++scaler = StandardScaler()
++result = make_union(scaler).fit_transform(data)
++print(f"Result shape: {result.shape}")
++print(f"Index preserved: {result.index.equals(data.index)}")
++assert result.shape[0] == data.shape[0], "Row count should be preserved"
++assert result.index.equals(data.index), "Index should be preserved"
++
++# Test MinMaxScaler
++print("\n=== Testing MinMaxScaler ===")
++minmax = MinMaxScaler()
++result = make_union(minmax).fit_transform(data)
++print(f"Result shape: {result.shape}")
++print(f"Index preserved: {result.index.equals(data.index)}")
++assert result.shape[0] == data.shape[0], "Row count should be preserved"
++assert result.index.equals(data.index), "Index should be preserved"
++
++# Test PCA (reduces features but keeps same number of rows)
++print("\n=== Testing PCA ===")
++pca = PCA(n_components=2)
++result = make_union(pca).fit_transform(data)
++print(f"Result shape: {result.shape}")
++print(f"Index preserved: {result.index.equals(data.index)}")
++assert result.shape[0] == data.shape[0], "Row count should be preserved"
++assert result.index.equals(data.index), "Index should be preserved"
++
++print("\n✓ All common transformer tests passed!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..2fc5529e5
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,88 @@
++import pandas as pd
++import numpy as np
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++from sklearn.preprocessing import StandardScaler
++from typing import Union
++
++# Test data
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class AggregatingTransformer(BaseEstimator, TransformerMixin):
++    """Transformer that reduces the number of rows (aggregation)"""
++    def fit(self, X: pd.DataFrame, y: Union[pd.Series, None] = None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y: Union[pd.Series, None] = None) -> pd.DataFrame:
++        return X["value"].groupby(X["date"]).sum()
++
++class IdentityTransformer(BaseEstimator, TransformerMixin):
++    """Transformer that keeps the same number of rows"""
++    def fit(self, X: pd.DataFrame, y: Union[pd.Series, None] = None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y: Union[pd.Series, None] = None) -> pd.DataFrame:
++        return X[["value"]]  # Return same shape
++
++class ExpandingTransformer(BaseEstimator, TransformerMixin):
++    """Transformer that increases the number of rows"""
++    def fit(self, X: pd.DataFrame, y: Union[pd.Series, None] = None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y: Union[pd.Series, None] = None) -> pd.DataFrame:
++        # Duplicate each row
++        result = pd.concat([X[["value"]], X[["value"]]], ignore_index=True)
++        return result
++
++print("Original data shape:", data.shape)
++print("Original data index length:", len(data.index))
++
++# Test with pandas output
++set_config(transform_output="pandas")
++
++print("\n=== Testing Aggregating Transformer (reduces rows) ===")
++try:
++    result = make_union(AggregatingTransformer()).fit_transform(data)
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++    print(f"Result index: {result.index}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n=== Testing Identity Transformer (same rows) ===")
++try:
++    result = make_union(IdentityTransformer()).fit_transform(data)
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++    print(f"Result index length: {len(result.index)}")
++    print(f"Index preserved: {result.index.equals(data.index)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n=== Testing Expanding Transformer (increases rows) ===")
++try:
++    result = make_union(ExpandingTransformer()).fit_transform(data)
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++    print(f"Result index length: {len(result.index)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n=== Testing Standard Scaler (built-in transformer) ===")
++try:
++    scaler = StandardScaler()
++    result = make_union(scaler).fit_transform(data[["value"]])
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++    print(f"Result index length: {len(result.index)}")
++    print(f"Index preserved: {result.index.equals(data.index)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with default output to ensure we didn't break anything
++print("\n=== Testing with default output (should still work) ===")
++set_config(transform_output="default")
++try:
++    result = make_union(AggregatingTransformer()).fit_transform(data)
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_dataframe_index_preservation.py b/test_dataframe_index_preservation.py
+new file mode 100644
+index 000000000..733c7d9ab
+--- /dev/null
++++ b/test_dataframe_index_preservation.py
+@@ -0,0 +1,43 @@
++"""
++Test that when a transformer returns a DataFrame with its own index,
++and the length doesn't match the original input, the transformer's
++index is preserved.
++"""
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++class TransformerWithCustomIndex(BaseEstimator, TransformerMixin):
++    def fit(self, X, y=None, **kwargs):
++        return self
++
++    def transform(self, X) -> pd.DataFrame:
++        # Return a DataFrame with a custom index
++        result = pd.DataFrame(
++            {'aggregated': [100, 200]}, 
++            index=['group_A', 'group_B']
++        )
++        return result
++
++# Test data with different index
++data = pd.DataFrame({
++    'value': [1, 2, 3, 4, 5]
++}, index=['a', 'b', 'c', 'd', 'e'])
++
++print("Original data:")
++print(data)
++print(f"Original index: {list(data.index)}")
++
++set_config(transform_output="pandas")
++result = make_union(TransformerWithCustomIndex()).fit_transform(data)
++
++print("\nTransformed result:")
++print(result)
++print(f"Result index: {list(result.index)}")
++
++# The result should preserve the transformer's custom index, not use the original
++expected_index = ['group_A', 'group_B']
++assert list(result.index) == expected_index, f"Expected index {expected_index}, got {list(result.index)}"
++
++print("✓ Custom index preservation test passed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..048b4b96a
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,66 @@
++import pandas as pd
++import numpy as np
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++from typing import Union
++
++class EmptyTransformer(BaseEstimator, TransformerMixin):
++    """Transformer that returns empty DataFrame"""
++    def fit(self, X, y=None, **kwargs):
++        return self
++
++    def transform(self, X) -> pd.DataFrame:
++        return pd.DataFrame()
++
++class SingleRowTransformer(BaseEstimator, TransformerMixin):
++    """Transformer that returns single row"""
++    def fit(self, X, y=None, **kwargs):
++        return self
++
++    def transform(self, X) -> pd.DataFrame:
++        return pd.DataFrame([[42]], columns=['result'])
++
++class NumpyArrayTransformer(BaseEstimator, TransformerMixin):
++    """Transformer that returns numpy array with different shape"""
++    def fit(self, X, y=None, **kwargs):
++        return self
++
++    def transform(self, X) -> np.ndarray:
++        return np.array([[1], [2]])  # 2 rows instead of original
++
++# Test data
++data = pd.DataFrame({'A': [1, 2, 3, 4, 5], 'B': [10, 20, 30, 40, 50]})
++print("Original data shape:", data.shape)
++
++set_config(transform_output="pandas")
++
++print("\n=== Testing Empty Transformer ===")
++try:
++    result = make_union(EmptyTransformer()).fit_transform(data)
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n=== Testing Single Row Transformer ===")
++try:
++    result = make_union(SingleRowTransformer()).fit_transform(data)
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n=== Testing Numpy Array Transformer ===")
++try:
++    result = make_union(NumpyArrayTransformer()).fit_transform(data)
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with non-pandas input
++print("\n=== Testing with numpy input ===")
++numpy_data = np.array([[1, 2], [3, 4], [5, 6]])
++try:
++    result = make_union(SingleRowTransformer()).fit_transform(numpy_data)
++    print(f"Success! Result shape: {result.shape}, type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 000000000..9f9f8f1ab
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,45 @@
++"""
++Test case that reproduces the exact issue from the PR description
++and verifies that our fix resolves it.
++"""
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++def test_feature_union_pandas_output_with_aggregation():
++    """Test that FeatureUnion works with pandas output when transformer aggregates data."""
++    
++    # Exact reproduction from PR description
++    index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    data["date"] = index.date
++
++    class MyTransformer(BaseEstimator, TransformerMixin):
++        def fit(self, X: pd.DataFrame, y=None, **kwargs):
++            return self
++
++        def transform(self, X: pd.DataFrame, y=None) -> pd.DataFrame:
++            return X["value"].groupby(X["date"]).sum()
++
++    # Test with default output (should work)
++    set_config(transform_output="default")
++    result_default = make_union(MyTransformer()).fit_transform(data)
++    assert result_default.shape == (4,), f"Expected shape (4,), got {result_default.shape}"
++    assert isinstance(result_default, np.ndarray), f"Expected numpy array, got {type(result_default)}"
++    
++    # Test with pandas output (this was failing before our fix)
++    set_config(transform_output="pandas")
++    result_pandas = make_union(MyTransformer()).fit_transform(data)
++    assert result_pandas.shape == (4, 1), f"Expected shape (4, 1), got {result_pandas.shape}"
++    assert isinstance(result_pandas, pd.DataFrame), f"Expected DataFrame, got {type(result_pandas)}"
++    
++    # Verify the values are correct
++    expected_values = [240, 240, 240, 240]  # 24 hours * 10 per hour = 240 per day
++    assert list(result_pandas.iloc[:, 0]) == expected_values, f"Values don't match: {list(result_pandas.iloc[:, 0])}"
++    
++    print("✓ All tests passed! The fix works correctly.")
++
++if __name__ == "__main__":
++    import numpy as np
++    test_feature_union_pandas_output_with_aggregation()

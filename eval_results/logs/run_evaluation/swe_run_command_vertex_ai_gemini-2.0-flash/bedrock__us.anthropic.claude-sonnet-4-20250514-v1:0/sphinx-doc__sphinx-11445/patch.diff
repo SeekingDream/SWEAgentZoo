@@ -1,0 +1,280 @@
+diff --git a/sphinx/util/rst.py b/sphinx/util/rst.py
+index 7a1538325..a6c2d48ff 100644
+--- a/sphinx/util/rst.py
++++ b/sphinx/util/rst.py
+@@ -75,22 +75,75 @@ def default_role(docname: str, name: str) -> Generator[None, None, None]:
+     docutils.unregister_role('')
+ 
+ 
++def _is_docinfo_field(line: str) -> bool:
++    """Check if a line is a docinfo field (not a domain directive in a heading)."""
++    if not docinfo_re.match(line):
++        return False
++    
++    # Common docinfo field names
++    docinfo_fields = {
++        'author', 'authors', 'organization', 'address', 'contact', 'version',
++        'revision', 'status', 'date', 'copyright', 'field-name', 'title',
++        'subtitle', 'dedication', 'abstract', 'topic-title'
++    }
++    
++    # Extract the field name from :field: pattern
++    match = re.match(r':(\w+):', line)
++    if match:
++        field_name = match.group(1).lower()
++        return field_name in docinfo_fields
++    
++    return False
++
++
++def _is_heading_underline(line: str) -> bool:
++    """Check if a line is a valid reStructuredText heading underline."""
++    if not line.strip():
++        return False
++    
++    # Check if line consists of only punctuation characters (common heading chars)
++    heading_chars = set('=-`:\'"~^_*+#<>')
++    stripped = line.strip()
++    
++    # Must be at least 2 characters and all the same punctuation character
++    return (len(stripped) >= 2 and 
++            len(set(stripped)) == 1 and 
++            stripped[0] in heading_chars)
++
++
+ def prepend_prolog(content: StringList, prolog: str) -> None:
+     """Prepend a string to content body as prolog."""
+     if prolog:
+         pos = 0
++        
++        # Skip docinfo fields (but not domain directives)
+         for line in content:
+-            if docinfo_re.match(line):
++            if _is_docinfo_field(line):
+                 pos += 1
+             else:
+                 break
++        
++        # Check if we have a heading structure (title + underline)
++        # after the docinfo fields
++        if pos < len(content) - 1:
++            current_line = content[pos]
++            next_line = content[pos + 1] if pos + 1 < len(content) else ""
++            
++            # If current line is not empty and next line looks like an underline
++            if current_line.strip() and _is_heading_underline(next_line):
++                # Skip the heading (title + underline)
++                pos += 2
++                
++                # Also skip any blank line after the heading
++                if pos < len(content) and not content[pos].strip():
++                    pos += 1
+ 
+         if pos > 0:
+-            # insert a blank line after docinfo
++            # insert a blank line after docinfo/heading
+             content.insert(pos, '', '<generated>', 0)
+             pos += 1
+ 
+-        # insert prolog (after docinfo if exists)
++        # insert prolog (after docinfo/heading if exists)
+         for lineno, line in enumerate(prolog.splitlines()):
+             content.insert(pos + lineno, line, '<rst_prolog>', lineno)
+ 
+diff --git a/sphinx/util/rst.py.backup b/sphinx/util/rst.py.backup
+new file mode 100644
+index 000000000..7a1538325
+--- /dev/null
++++ b/sphinx/util/rst.py.backup
+@@ -0,0 +1,110 @@
++"""reST helper functions."""
++
++from __future__ import annotations
++
++import re
++from collections import defaultdict
++from contextlib import contextmanager
++from typing import Generator
++from unicodedata import east_asian_width
++
++from docutils.parsers.rst import roles
++from docutils.parsers.rst.languages import en as english
++from docutils.statemachine import StringList
++from docutils.utils import Reporter
++from jinja2 import Environment
++
++from sphinx.locale import __
++from sphinx.util import docutils, logging
++
++try:
++    from jinja2.utils import pass_environment
++except ImportError:
++    from jinja2 import environmentfilter as pass_environment
++
++
++logger = logging.getLogger(__name__)
++
++docinfo_re = re.compile(':\\w+:.*?')
++symbols_re = re.compile(r'([!-\-/:-@\[-`{-~])')  # symbols without dot(0x2e)
++SECTIONING_CHARS = ['=', '-', '~']
++
++# width of characters
++WIDECHARS: dict[str, str] = defaultdict(lambda: "WF")  # WF: Wide + Full-width
++WIDECHARS["ja"] = "WFA"  # In Japanese, Ambiguous characters also have double width
++
++
++def escape(text: str) -> str:
++    text = symbols_re.sub(r'\\\1', text)
++    text = re.sub(r'^\.', r'\.', text)  # escape a dot at top
++    return text
++
++
++def textwidth(text: str, widechars: str = 'WF') -> int:
++    """Get width of text."""
++    def charwidth(char: str, widechars: str) -> int:
++        if east_asian_width(char) in widechars:
++            return 2
++        else:
++            return 1
++
++    return sum(charwidth(c, widechars) for c in text)
++
++
++@pass_environment
++def heading(env: Environment, text: str, level: int = 1) -> str:
++    """Create a heading for *level*."""
++    assert level <= 3
++    width = textwidth(text, WIDECHARS[env.language])
++    sectioning_char = SECTIONING_CHARS[level - 1]
++    return f'{text}\n{sectioning_char * width}'
++
++
++@contextmanager
++def default_role(docname: str, name: str) -> Generator[None, None, None]:
++    if name:
++        dummy_reporter = Reporter('', 4, 4)
++        role_fn, _ = roles.role(name, english, 0, dummy_reporter)
++        if role_fn:  # type: ignore[truthy-function]
++            docutils.register_role('', role_fn)
++        else:
++            logger.warning(__('default role %s not found'), name, location=docname)
++
++    yield
++
++    docutils.unregister_role('')
++
++
++def prepend_prolog(content: StringList, prolog: str) -> None:
++    """Prepend a string to content body as prolog."""
++    if prolog:
++        pos = 0
++        for line in content:
++            if docinfo_re.match(line):
++                pos += 1
++            else:
++                break
++
++        if pos > 0:
++            # insert a blank line after docinfo
++            content.insert(pos, '', '<generated>', 0)
++            pos += 1
++
++        # insert prolog (after docinfo if exists)
++        for lineno, line in enumerate(prolog.splitlines()):
++            content.insert(pos + lineno, line, '<rst_prolog>', lineno)
++
++        content.insert(pos + lineno + 1, '', '<generated>', 0)
++
++
++def append_epilog(content: StringList, epilog: str) -> None:
++    """Append a string to content body as epilog."""
++    if epilog:
++        if len(content) > 0:
++            source, lineno = content.info(-1)
++        else:
++            source = '<generated>'
++            lineno = 0
++        content.append('', source, lineno + 1)
++        for lineno, line in enumerate(epilog.splitlines()):
++            content.append(line, '<rst_epilog>', lineno)
+diff --git a/tests/test_util_rst.py b/tests/test_util_rst.py
+index 40a2ee68b..8de37f881 100644
+--- a/tests/test_util_rst.py
++++ b/tests/test_util_rst.py
+@@ -107,3 +107,63 @@ def test_heading():
+         'русский язык\n'
+         '======================='
+     )
++
++
++def test_prepend_prolog_with_domain_directive_heading(app):
++    """Test that prepend_prolog doesn't break domain directive headings."""
++    prolog = '.. |psf| replace:: Python Software Foundation'
++    
++    # Test case: Domain directive heading (the bug from the PR)
++    content = StringList([':mod:`mypackage2`',
++                          '=================',
++                          '',
++                          'Content',
++                          '',
++                          'Subheading',
++                          '----------'],
++                         'mypackage.rst')
++    prepend_prolog(content, prolog)
++
++    # The heading and its underline should be kept together
++    # The prolog should be inserted after the complete heading structure
++    expected = [('mypackage.rst', 0, ':mod:`mypackage2`'),
++                ('mypackage.rst', 1, '================='),
++                ('mypackage.rst', 2, ''),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, '.. |psf| replace:: Python Software Foundation'),
++                ('<generated>', 0, ''),
++                ('mypackage.rst', 3, 'Content'),
++                ('mypackage.rst', 4, ''),
++                ('mypackage.rst', 5, 'Subheading'),
++                ('mypackage.rst', 6, '----------')]
++
++    assert list(content.xitems()) == expected
++
++
++def test_prepend_prolog_with_mixed_docinfo_and_heading(app):
++    """Test prepend_prolog with both docinfo fields and headings."""
++    prolog = 'This is a prolog'
++    
++    content = StringList([':title: Test Document',
++                          ':author: Test Author',
++                          '',
++                          ':mod:`mymodule`',
++                          '===============',
++                          '',
++                          'Content'],
++                         'test.rst')
++    prepend_prolog(content, prolog)
++
++    # Prolog should be inserted after docinfo but before the heading
++    expected = [('test.rst', 0, ':title: Test Document'),
++                ('test.rst', 1, ':author: Test Author'),
++                ('<generated>', 0, ''),
++                ('<rst_prolog>', 0, 'This is a prolog'),
++                ('<generated>', 0, ''),
++                ('test.rst', 2, ''),
++                ('test.rst', 3, ':mod:`mymodule`'),
++                ('test.rst', 4, '==============='),
++                ('test.rst', 5, ''),
++                ('test.rst', 6, 'Content')]
++
++    assert list(content.xitems()) == expected
+diff --git a/tox.ini b/tox.ini
+index 512aa5f74..84c8093a3 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -24,7 +24,7 @@ setenv =
+     PYTHONWARNINGS = error
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -X warn_default_encoding -m pytest --durations 25 {posargs}
++    python -X dev -X warn_default_encoding -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:docs]
+ basepython = python3

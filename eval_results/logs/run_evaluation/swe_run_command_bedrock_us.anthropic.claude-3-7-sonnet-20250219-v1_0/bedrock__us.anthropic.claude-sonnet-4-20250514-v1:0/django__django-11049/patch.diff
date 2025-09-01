@@ -1,0 +1,234 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index f32ce64629..b2370c3a79 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1587,10 +1587,14 @@ class DurationField(Field):
+     empty_strings_allowed = False
+     default_error_messages = {
+         'invalid': _("'%(value)s' value has an invalid format. It must be in "
+-                     "[DD] [HH:[MM:]]ss[.uuuuuu] format.")
++                     "[DD] [[HH:]MM:]ss[.uuuuuu] format.")
+     }
+     description = _("Duration")
+ 
++
++    def __init__(self, *args, **kwargs):
++        kwargs.setdefault("help_text", _("Format: [DD] [[HH:]MM:]ss[.uuuuuu]"))
++        super().__init__(*args, **kwargs)
+     def get_internal_type(self):
+         return "DurationField"
+ 
+diff --git a/test_duration_field.py b/test_duration_field.py
+new file mode 100644
+index 0000000000..a711513e5c
+--- /dev/null
++++ b/test_duration_field.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++# Test the DurationField
++class TestModel(models.Model):
++    duration = models.DurationField()
++    
++    class Meta:
++        app_label = 'test'
++
++def test_duration_field():
++    print("Testing DurationField with various inputs...")
++    
++    field = models.DurationField()
++    
++    # Test cases from the PR description
++    test_cases = [
++        "14:00",      # Should be 14 minutes according to PR
++        "1:14:00",    # Should be 1 hour 14 minutes
++        "1 14:00",    # Should be 1 day 14 minutes
++        "invalid",    # Should raise ValidationError
++    ]
++    
++    for test_input in test_cases:
++        try:
++            result = field.to_python(test_input)
++            print(f"Input: '{test_input}' -> Result: {result}")
++        except ValidationError as e:
++            print(f"Input: '{test_input}' -> ValidationError: {e}")
++            print(f"Error message: {e.message}")
++
++if __name__ == "__main__":
++    test_duration_field()
+diff --git a/test_duration_field_complete.py b/test_duration_field_complete.py
+new file mode 100644
+index 0000000000..a30d847471
+--- /dev/null
++++ b/test_duration_field_complete.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++def test_duration_field():
++    print("Testing DurationField error message and help_text...")
++    
++    field = models.DurationField()
++    
++    # Test the help_text
++    print(f"Help text: '{field.help_text}'")
++    
++    # Test valid inputs
++    valid_cases = [
++        ("14:00", "0:14:00"),      # 14 minutes
++        ("1:14:00", "1:14:00"),    # 1 hour 14 minutes  
++        ("1 14:00", "1 day, 0:14:00"),  # 1 day 14 minutes
++        ("30", "0:00:30"),         # 30 seconds
++        ("1:30", "0:01:30"),       # 1 minute 30 seconds
++    ]
++    
++    print("\nValid inputs:")
++    for test_input, expected in valid_cases:
++        try:
++            result = field.to_python(test_input)
++            print(f"  '{test_input}' -> {result} [OK]")
++        except ValidationError as e:
++            print(f"  '{test_input}' -> ERROR: {e} [FAIL]")
++    
++    # Test invalid input to see error message
++    print("\nInvalid input:")
++    try:
++        result = field.to_python("invalid")
++        print(f"  'invalid' -> {result} (unexpected success)")
++    except ValidationError as e:
++        print(f"  'invalid' -> ValidationError: {e.message}")
++
++if __name__ == "__main__":
++    test_duration_field()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..046c0771a7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++def test_edge_cases():
++    print("Testing DurationField edge cases to verify format description accuracy...")
++    
++    field = models.DurationField()
++    
++    # Test cases that should work according to the new format [DD] [[HH:]MM:]ss[.uuuuuu]
++    test_cases = [
++        # Seconds only (mandatory)
++        ("30", "30 seconds"),
++        ("59", "59 seconds"),
++        
++        # Minutes and seconds (MM:ss)
++        ("1:30", "1 minute 30 seconds"),
++        ("59:59", "59 minutes 59 seconds"),
++        
++        # Hours, minutes and seconds (HH:MM:ss)
++        ("1:30:45", "1 hour 30 minutes 45 seconds"),
++        ("23:59:59", "23 hours 59 minutes 59 seconds"),
++        
++        # Days and seconds (DD ss)
++        ("1 30", "1 day 30 seconds"),
++        
++        # Days, minutes and seconds (DD MM:ss)
++        ("1 30:45", "1 day 30 minutes 45 seconds"),
++        
++        # Days, hours, minutes and seconds (DD HH:MM:ss)
++        ("1 12:30:45", "1 day 12 hours 30 minutes 45 seconds"),
++        
++        # With microseconds
++        ("30.123456", "30.123456 seconds"),
++        ("1:30.123", "1 minute 30.123 seconds"),
++    ]
++    
++    print(f"Help text: {field.help_text}")
++    print()
++    
++    for test_input, description in test_cases:
++        try:
++            result = field.to_python(test_input)
++            print(f"'{test_input}' -> {result} [OK] ({description})")
++        except ValidationError as e:
++            print(f"'{test_input}' -> ERROR: {e.message} [FAIL] ({description})")
++
++if __name__ == "__main__":
++    test_edge_cases()

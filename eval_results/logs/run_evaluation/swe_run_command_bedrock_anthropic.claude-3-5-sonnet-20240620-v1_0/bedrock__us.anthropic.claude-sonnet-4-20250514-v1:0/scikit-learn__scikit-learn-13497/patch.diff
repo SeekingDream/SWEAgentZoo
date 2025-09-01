@@ -1,0 +1,479 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 000000000..27a0fc5aa
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,102 @@
++import numpy as np
++import warnings
++
++print("=== FINAL VERIFICATION OF THE FIX ===")
++print()
++
++# Test 1: Reproduce the original issue
++print("1. REPRODUCING ORIGINAL ISSUE (before fix):")
++print("   Comparing arrays directly to 'auto' string...")
++
++discrete_features_array = np.array([0, 1, 2])
++discrete_features_bool = np.array([True, False, True])
++
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    # This is what the old code was doing - should produce warnings
++    result1 = discrete_features_array == 'auto'
++    result2 = discrete_features_bool == 'auto'
++    
++    elementwise_warnings = [warning for warning in w 
++                          if "elementwise comparison" in str(warning.message)]
++    
++    print(f"   Array == 'auto': {result1}")
++    print(f"   Bool array == 'auto': {result2}")
++    if elementwise_warnings:
++        print(f"   WARNINGS FOUND: {len(elementwise_warnings)} warnings")
++        print(f"   This is the issue we needed to fix!")
++    else:
++        print(f"   No warnings (unexpected)")
++
++print()
++
++# Test 2: Verify the fix works
++print("2. VERIFYING THE FIX:")
++print("   Using isinstance() check before comparison...")
++
++def safe_check_auto(discrete_features):
++    """This is the logic from our fix"""
++    return isinstance(discrete_features, str) and discrete_features == 'auto'
++
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    result1 = safe_check_auto(discrete_features_array)
++    result2 = safe_check_auto(discrete_features_bool)
++    result3 = safe_check_auto('auto')
++    result4 = safe_check_auto('not_auto')
++    result5 = safe_check_auto(True)
++    result6 = safe_check_auto(False)
++    
++    elementwise_warnings = [warning for warning in w 
++                          if "elementwise comparison" in str(warning.message)]
++    
++    print(f"   Array: {result1}")
++    print(f"   Bool array: {result2}")
++    print(f"   'auto': {result3}")
++    print(f"   'not_auto': {result4}")
++    print(f"   True: {result5}")
++    print(f"   False: {result6}")
++    
++    if elementwise_warnings:
++        print(f"   WARNINGS STILL FOUND: {len(elementwise_warnings)} warnings")
++    else:
++        print(f"   SUCCESS: No elementwise comparison warnings!")
++
++print()
++
++# Test 3: Verify the actual sklearn function works
++print("3. TESTING ACTUAL SKLEARN FUNCTION:")
++from sklearn.feature_selection.mutual_info_ import _estimate_mi
++
++X = np.random.randn(20, 3)
++y = np.random.randn(20)
++
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    try:
++        mi = _estimate_mi(X, y, discrete_features='auto')
++        
++        elementwise_warnings = [warning for warning in w 
++                              if "elementwise comparison" in str(warning.message)]
++        
++        print(f"   Mutual info computed successfully: {mi}")
++        if elementwise_warnings:
++            print(f"   WARNINGS FOUND: {len(elementwise_warnings)} warnings")
++            for warning in elementwise_warnings:
++                print(f"      - {warning.message}")
++        else:
++            print(f"   SUCCESS: No elementwise comparison warnings!")
++            
++    except Exception as e:
++        print(f"   ERROR: {e}")
++
++print()
++print("=== VERIFICATION COMPLETE ===")
++print()
++print("SUMMARY:")
++print("- Original issue: Comparing arrays to 'auto' caused FutureWarnings")
++print("- Fix applied: Added isinstance(discrete_features, str) check")
++print("- Result: No more elementwise comparison warnings!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..d6bd38589
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,31 @@
++import numpy as np
++import warnings
++
++# Simulate the problematic comparison
++discrete_features_array = np.array([0, 1, 2])  # array of indices
++discrete_features_bool = np.array([True, False, True])  # boolean mask
++
++print("Testing array of indices:")
++try:
++    result = discrete_features_array == 'auto'
++    print(f"Result: {result}")
++    print(f"Type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting boolean mask:")
++try:
++    result = discrete_features_bool == 'auto'
++    print(f"Result: {result}")
++    print(f"Type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting with warnings:")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    result1 = discrete_features_array == 'auto'
++    result2 = discrete_features_bool == 'auto'
++    if w:
++        for warning in w:
++            print(f"Warning: {warning.message}")
+diff --git a/sklearn/feature_selection/mutual_info_.py b/sklearn/feature_selection/mutual_info_.py
+index d5d1b7fb5..7a760d175 100644
+--- a/sklearn/feature_selection/mutual_info_.py
++++ b/sklearn/feature_selection/mutual_info_.py
+@@ -247,7 +247,7 @@ def _estimate_mi(X, y, discrete_features='auto', discrete_target=False,
+     X, y = check_X_y(X, y, accept_sparse='csc', y_numeric=not discrete_target)
+     n_samples, n_features = X.shape
+ 
+-    if discrete_features == 'auto':
++    if isinstance(discrete_features, str) and discrete_features == 'auto':
+         discrete_features = issparse(X)
+ 
+     if isinstance(discrete_features, bool):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..65a885143
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,43 @@
++import numpy as np
++import warnings
++from sklearn.feature_selection.mutual_info_ import _estimate_mi
++
++print("Testing edge cases and logic flow...")
++
++# Test data
++np.random.seed(42)
++X = np.random.randn(50, 3)
++y = np.random.randn(50)
++
++test_cases = [
++    ('auto', "string 'auto'"),
++    ('not_auto', "string 'not_auto'"),
++    (True, "boolean True"),
++    (False, "boolean False"),
++    (np.array([True, False, True]), "boolean array"),
++    (np.array([0, 2]), "index array"),
++    ([True, False, True], "list of booleans"),
++    ([0, 2], "list of indices"),
++]
++
++for discrete_features, description in test_cases:
++    print(f"\nTesting {description}:")
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        try:
++            mi = _estimate_mi(X, y, discrete_features=discrete_features)
++            print(f"  Success! MI shape: {mi.shape}")
++            
++            elementwise_warnings = [warning for warning in w 
++                                  if "elementwise comparison" in str(warning.message)]
++            if elementwise_warnings:
++                print(f"  ERROR: Elementwise comparison warnings found!")
++                for warning in elementwise_warnings:
++                    print(f"    - {warning.message}")
++            else:
++                print(f"  SUCCESS: No elementwise comparison warnings!")
++                
++        except Exception as e:
++            print(f"  Error: {e}")
++
++print("\nEdge case testing completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..adc57253b
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,79 @@
++import numpy as np
++import warnings
++from sklearn.feature_selection.mutual_info_ import _estimate_mi
++from scipy.sparse import csr_matrix
++
++# Test data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++print("Testing the fix...")
++
++# Test 1: discrete_features='auto' (should work as before)
++print("\n1. Testing discrete_features='auto':")
++try:
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        mi1 = _estimate_mi(X, y, discrete_features='auto')
++        print(f"Success! MI shape: {mi1.shape}")
++        if w:
++            for warning in w:
++                if "elementwise comparison" in str(warning.message):
++                    print(f"WARNING STILL EXISTS: {warning.message}")
++        else:
++            print("No warnings about elementwise comparison!")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 2: discrete_features as boolean array (should not cause warnings)
++print("\n2. Testing discrete_features as boolean array:")
++try:
++    discrete_bool = np.array([True, False, True, False, True])
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        mi2 = _estimate_mi(X, y, discrete_features=discrete_bool)
++        print(f"Success! MI shape: {mi2.shape}")
++        if w:
++            for warning in w:
++                if "elementwise comparison" in str(warning.message):
++                    print(f"WARNING STILL EXISTS: {warning.message}")
++        else:
++            print("No warnings about elementwise comparison!")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 3: discrete_features as index array (should not cause warnings)
++print("\n3. Testing discrete_features as index array:")
++try:
++    discrete_indices = np.array([0, 2, 4])
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        mi3 = _estimate_mi(X, y, discrete_features=discrete_indices)
++        print(f"Success! MI shape: {mi3.shape}")
++        if w:
++            for warning in w:
++                if "elementwise comparison" in str(warning.message):
++                    print(f"WARNING STILL EXISTS: {warning.message}")
++        else:
++            print("No warnings about elementwise comparison!")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 4: discrete_features as boolean value (should work as before)
++print("\n4. Testing discrete_features as boolean:")
++try:
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        mi4 = _estimate_mi(X, y, discrete_features=True)
++        print(f"Success! MI shape: {mi4.shape}")
++        if w:
++            for warning in w:
++                if "elementwise comparison" in str(warning.message):
++                    print(f"WARNING STILL EXISTS: {warning.message}")
++        else:
++            print("No warnings about elementwise comparison!")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 000000000..1e472cbea
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,69 @@
++import numpy as np
++import warnings
++from sklearn.feature_selection.mutual_info_ import _estimate_mi
++
++# Create better test data
++np.random.seed(42)
++X = np.random.randn(50, 3)
++y = np.random.randn(50)
++
++print("Testing the fix for the elementwise comparison issue...")
++
++# Test the original issue: comparing array to string should not cause warnings
++print("\n1. Testing discrete_features='auto' (the main case):")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    try:
++        mi = _estimate_mi(X, y, discrete_features='auto')
++        print(f"Success! MI computed: {mi}")
++        
++        # Check for the specific warning we're trying to fix
++        elementwise_warnings = [warning for warning in w 
++                              if "elementwise comparison" in str(warning.message)]
++        if elementwise_warnings:
++            print("ERROR: Still getting elementwise comparison warnings!")
++            for warning in elementwise_warnings:
++                print(f"  - {warning.message}")
++        else:
++            print("SUCCESS: No elementwise comparison warnings!")
++            
++    except Exception as e:
++        print(f"Error: {e}")
++
++# Test that we can still handle arrays properly
++print("\n2. Testing that arrays still work (no comparison to 'auto'):")
++discrete_bool = np.array([True, False, True])
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    try:
++        mi = _estimate_mi(X, y, discrete_features=discrete_bool)
++        print(f"Success! MI computed: {mi}")
++        
++        elementwise_warnings = [warning for warning in w 
++                              if "elementwise comparison" in str(warning.message)]
++        if elementwise_warnings:
++            print("ERROR: Getting unexpected elementwise comparison warnings!")
++        else:
++            print("SUCCESS: No elementwise comparison warnings!")
++            
++    except Exception as e:
++        print(f"Error: {e}")
++
++print("\n3. Testing boolean value:")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    try:
++        mi = _estimate_mi(X, y, discrete_features=False)
++        print(f"Success! MI computed: {mi}")
++        
++        elementwise_warnings = [warning for warning in w 
++                              if "elementwise comparison" in str(warning.message)]
++        if elementwise_warnings:
++            print("ERROR: Getting unexpected elementwise comparison warnings!")
++        else:
++            print("SUCCESS: No elementwise comparison warnings!")
++            
++    except Exception as e:
++        print(f"Error: {e}")
++
++print("\nFix verification completed!")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 000000000..826bb4243
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,55 @@
++import numpy as np
++import warnings
++
++# Test the exact problematic comparison that was in the original code
++print("Testing the original problematic comparison...")
++
++discrete_features_array = np.array([0, 1, 2])
++discrete_features_bool_mask = np.array([True, False, True])
++
++print("\n1. Before fix (simulating old code):")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    # This is what the old code was doing
++    result1 = discrete_features_array == 'auto'
++    result2 = discrete_features_bool_mask == 'auto'
++    
++    print(f"Array == 'auto': {result1}")
++    print(f"Bool mask == 'auto': {result2}")
++    
++    elementwise_warnings = [warning for warning in w 
++                          if "elementwise comparison" in str(warning.message)]
++    if elementwise_warnings:
++        print("WARNINGS FOUND (this is the problem we're fixing):")
++        for warning in elementwise_warnings:
++            print(f"  - {warning.message}")
++
++print("\n2. After fix (new approach):")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    # This is what the new code does
++    def check_auto_safe(discrete_features):
++        return isinstance(discrete_features, str) and discrete_features == 'auto'
++    
++    result1 = check_auto_safe(discrete_features_array)
++    result2 = check_auto_safe(discrete_features_bool_mask)
++    result3 = check_auto_safe('auto')
++    result4 = check_auto_safe('not_auto')
++    
++    print(f"Array: {result1}")
++    print(f"Bool mask: {result2}")
++    print(f"'auto' string: {result3}")
++    print(f"'not_auto' string: {result4}")
++    
++    elementwise_warnings = [warning for warning in w 
++                          if "elementwise comparison" in str(warning.message)]
++    if elementwise_warnings:
++        print("WARNINGS FOUND:")
++        for warning in elementwise_warnings:
++            print(f"  - {warning.message}")
++    else:
++        print("SUCCESS: No elementwise comparison warnings!")
++
++print("\nComparison test completed!")
+diff --git a/test_public_api.py b/test_public_api.py
+new file mode 100644
+index 000000000..6375ed7f2
+--- /dev/null
++++ b/test_public_api.py
+@@ -0,0 +1,45 @@
++import numpy as np
++import warnings
++from sklearn.feature_selection import mutual_info_regression, mutual_info_classif
++
++# Test data
++np.random.seed(42)
++X = np.random.randn(50, 3)
++y_reg = np.random.randn(50)
++y_classif = np.random.randint(0, 2, 50)
++
++print("Testing public API functions...")
++
++print("\n1. Testing mutual_info_regression with discrete_features='auto':")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    try:
++        mi = mutual_info_regression(X, y_reg, discrete_features='auto')
++        print(f"Success! MI: {mi}")
++        
++        elementwise_warnings = [warning for warning in w 
++                              if "elementwise comparison" in str(warning.message)]
++        if elementwise_warnings:
++            print("ERROR: Still getting elementwise comparison warnings!")
++        else:
++            print("SUCCESS: No elementwise comparison warnings!")
++    except Exception as e:
++        print(f"Error: {e}")
++
++print("\n2. Testing mutual_info_classif with discrete_features='auto':")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    try:
++        mi = mutual_info_classif(X, y_classif, discrete_features='auto')
++        print(f"Success! MI: {mi}")
++        
++        elementwise_warnings = [warning for warning in w 
++                              if "elementwise comparison" in str(warning.message)]
++        if elementwise_warnings:
++            print("ERROR: Still getting elementwise comparison warnings!")
++        else:
++            print("SUCCESS: No elementwise comparison warnings!")
++    except Exception as e:
++        print(f"Error: {e}")
++
++print("\nPublic API test completed!")

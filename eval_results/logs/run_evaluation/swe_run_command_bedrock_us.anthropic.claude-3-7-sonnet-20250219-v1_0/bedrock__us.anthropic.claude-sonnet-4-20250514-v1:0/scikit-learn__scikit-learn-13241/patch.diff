@@ -1,0 +1,109 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..1893c0e9d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,12 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++from sklearn.datasets import make_classification
++
++# Create a simple dataset
++X, _ = make_classification(n_samples=50, n_features=10, random_state=42)
++
++print("Running KernelPCA multiple times with arpack solver to show sign inconsistency:")
++for i in range(5):
++    pca = KernelPCA(n_components=7, kernel='rbf', eigen_solver='arpack', random_state=None)
++    result = pca.fit_transform(X)
++    print(f"Run {i+1}: {result[0]}")
+diff --git a/sklearn/decomposition/kernel_pca.py b/sklearn/decomposition/kernel_pca.py
+index bb91d0cbb..18fa27f73 100644
+--- a/sklearn/decomposition/kernel_pca.py
++++ b/sklearn/decomposition/kernel_pca.py
+@@ -215,6 +215,13 @@ class KernelPCA(BaseEstimator, TransformerMixin, _UnstableOn32BitMixin):
+         self.lambdas_ = self.lambdas_[indices]
+         self.alphas_ = self.alphas_[:, indices]
+ 
++        # Ensure consistent sign of eigenvectors
++        # Make the component with largest absolute value positive
++        for i in range(self.alphas_.shape[1]):
++            max_abs_idx = np.argmax(np.abs(self.alphas_[:, i]))
++            if self.alphas_[max_abs_idx, i] < 0:
++                self.alphas_[:, i] *= -1
++
+         # remove eigenvectors with a zero eigenvalue
+         if self.remove_zero_eig or self.n_components is None:
+             self.alphas_ = self.alphas_[:, self.lambdas_ > 0]
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 000000000..d2cd66686
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,32 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++from sklearn.datasets import make_classification
++
++# Test 1: Dense solver (should still work)
++print("Test 1: Dense solver consistency")
++X, _ = make_classification(n_samples=50, n_features=10, random_state=42)
++for i in range(3):
++    pca = KernelPCA(n_components=7, kernel='rbf', eigen_solver='dense')
++    result = pca.fit_transform(X)
++    print(f"Dense Run {i+1}: {result[0]}")
++
++print("\nTest 2: Arpack solver consistency")
++for i in range(3):
++    pca = KernelPCA(n_components=7, kernel='rbf', eigen_solver='arpack', random_state=None)
++    result = pca.fit_transform(X)
++    print(f"Arpack Run {i+1}: {result[0]}")
++
++print("\nTest 3: Different kernels")
++for kernel in ['linear', 'poly', 'rbf']:
++    pca = KernelPCA(n_components=5, kernel=kernel, eigen_solver='arpack', random_state=None)
++    result = pca.fit_transform(X)
++    print(f"Kernel {kernel}: {result[0]}")
++
++print("\nTest 4: Edge case - single component")
++pca = KernelPCA(n_components=1, kernel='rbf', eigen_solver='arpack', random_state=None)
++result1 = pca.fit_transform(X)
++pca = KernelPCA(n_components=1, kernel='rbf', eigen_solver='arpack', random_state=None)
++result2 = pca.fit_transform(X)
++print(f"Single component run 1: {result1[0]}")
++print(f"Single component run 2: {result2[0]}")
++print(f"Results match: {np.allclose(result1, result2)}")
+diff --git a/test_sign_consistency.py b/test_sign_consistency.py
+new file mode 100644
+index 000000000..23d786cb6
+--- /dev/null
++++ b/test_sign_consistency.py
+@@ -0,0 +1,29 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++from sklearn.datasets import make_classification
++
++def test_sign_consistency():
++    """Test that KernelPCA produces consistent signs across multiple runs"""
++    X, _ = make_classification(n_samples=50, n_features=10, random_state=42)
++    
++    # Test with arpack solver (the problematic case)
++    results = []
++    for i in range(10):  # Run multiple times
++        pca = KernelPCA(n_components=7, kernel='rbf', eigen_solver='arpack', random_state=None)
++        result = pca.fit_transform(X)
++        results.append(result[0])  # Store first sample's transformation
++    
++    # Check that all results are identical
++    for i in range(1, len(results)):
++        if not np.allclose(results[0], results[i]):
++            print(f"FAIL: Results differ between run 0 and run {i}")
++            print(f"Run 0: {results[0]}")
++            print(f"Run {i}: {results[i]}")
++            return False
++    
++    print("PASS: All runs produce identical results")
++    print(f"Consistent result: {results[0]}")
++    return True
++
++if __name__ == "__main__":
++    test_sign_consistency()

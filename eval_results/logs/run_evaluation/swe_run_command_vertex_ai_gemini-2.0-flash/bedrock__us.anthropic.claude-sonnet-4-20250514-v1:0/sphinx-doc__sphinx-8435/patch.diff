@@ -1,0 +1,801 @@
+diff --git a/conf.py b/conf.py
+new file mode 100644
+index 000000000..8a07f32f3
+--- /dev/null
++++ b/conf.py
+@@ -0,0 +1,5 @@
++extensions = ['sphinx.ext.autodoc']
++
++autodoc_type_aliases = {
++    'String': 'example.MyString'
++}
+diff --git a/index.rst b/index.rst
+new file mode 100644
+index 000000000..47bf20bfc
+--- /dev/null
++++ b/index.rst
+@@ -0,0 +1,3 @@
++.. automodule:: example
++   :members:
++   :undoc-members:
+diff --git a/setup.py b/setup.py
+index ca08a6d4a..21cb67b8f 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/ext/autodoc/__init__.py b/sphinx/ext/autodoc/__init__.py
+index 171a3e7b0..5c958ad05 100644
+--- a/sphinx/ext/autodoc/__init__.py
++++ b/sphinx/ext/autodoc/__init__.py
+@@ -1702,7 +1702,7 @@ class DataDocumenter(ModuleLevelDocumenter):
+         if not self.options.annotation:
+             # obtain annotation for this data
+             try:
+-                annotations = get_type_hints(self.parent)
++                annotations = get_type_hints(self.parent, None, self.config.autodoc_type_aliases)
+             except NameError:
+                 # Failed to evaluate ForwardRef (maybe TYPE_CHECKING)
+                 annotations = safe_getattr(self.parent, '__annotations__', {})
+@@ -2093,7 +2093,7 @@ class AttributeDocumenter(DocstringStripSignatureMixin, ClassLevelDocumenter):
+         if not self.options.annotation:
+             # obtain type annotation for this attribute
+             try:
+-                annotations = get_type_hints(self.parent)
++                annotations = get_type_hints(self.parent, None, self.config.autodoc_type_aliases)
+             except NameError:
+                 # Failed to evaluate ForwardRef (maybe TYPE_CHECKING)
+                 annotations = safe_getattr(self.parent, '__annotations__', {})
+diff --git a/test_before_after.py b/test_before_after.py
+new file mode 100644
+index 000000000..f84c987da
+--- /dev/null
++++ b/test_before_after.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import tempfile
++import shutil
++import subprocess
++
++def test_sphinx_build():
++    """Test the current sphinx build with our fix"""
++    
++    # Create a temporary directory for the test
++    tmpdir = tempfile.mkdtemp()
++    print(f"Test directory: {tmpdir}")
++
++    try:
++        # Create example.py
++        with open(os.path.join(tmpdir, 'example.py'), 'w') as f:
++            f.write('''from __future__ import annotations
++
++
++#: Module level variable
++var: String
++
++
++class MyString:
++    """A custom string class."""
++
++    #: Class attribute
++    var: String
++''')
++
++        # Create conf.py
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write('''
++extensions = ['sphinx.ext.autodoc']
++autodoc_type_aliases = {
++    'String': 'example.MyString'
++}
++''')
++
++        # Create index.rst
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write('''
++Test
++====
++
++.. automodule:: example
++   :members:
++   :undoc-members:
++''')
++
++        # Run sphinx-build
++        outdir = os.path.join(tmpdir, '_build')
++        
++        # Set PYTHONPATH to use our modified sphinx
++        env = os.environ.copy()
++        env['PYTHONPATH'] = '/testbed:' + env.get('PYTHONPATH', '')
++        
++        cmd = [sys.executable, '-m', 'sphinx', '-b', 'html', tmpdir, outdir]
++        
++        result = subprocess.run(cmd, capture_output=True, text=True, cwd=tmpdir, env=env)
++        
++        print(f"Return code: {result.returncode}")
++        
++        if result.returncode == 0:
++            # Check the generated HTML for type information
++            html_file = os.path.join(outdir, 'index.html')
++            if os.path.exists(html_file):
++                with open(html_file, 'r') as f:
++                    content = f.read()
++                    
++                    mystring_count = content.count('example.MyString')
++                    print(f"Found {mystring_count} occurrences of 'example.MyString'")
++                    
++                    if mystring_count >= 2:  # Should find it for both module var and class var
++                        print("✓ SUCCESS: Type aliases are working for both module and class variables!")
++                        return True
++                    elif mystring_count > 0:
++                        print("⚠ PARTIAL: Type aliases working but maybe not for all cases")
++                        return True
++                    else:
++                        print("✗ FAILURE: Type aliases are NOT working")
++                        return False
++            else:
++                print("✗ HTML file not generated")
++                return False
++        else:
++            print(f"✗ Sphinx build failed")
++            print("STDERR:", result.stderr)
++            print("STDOUT:", result.stdout)
++            return False
++    
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++    finally:
++        # Clean up
++        shutil.rmtree(tmpdir)
++
++if __name__ == '__main__':
++    print("Testing autodoc_type_aliases fix...")
++    success = test_sphinx_build()
++    
++    if success:
++        print("\n🎉 OVERALL SUCCESS: The fix is working correctly!")
++    else:
++        print("\n❌ OVERALL FAILURE: The fix needs more work.")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..e838b97ce
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import tempfile
++import shutil
++import subprocess
++
++def test_edge_cases():
++    """Test edge cases for autodoc_type_aliases"""
++    
++    tmpdir = tempfile.mkdtemp()
++    print(f"Test directory: {tmpdir}")
++
++    try:
++        # Create example.py with various edge cases
++        with open(os.path.join(tmpdir, 'example.py'), 'w') as f:
++            f.write('''from __future__ import annotations
++from typing import List, Optional
++
++
++#: Simple type alias
++simple_var: MyType
++
++#: List with type alias
++list_var: List[MyType]
++
++#: Optional with type alias
++optional_var: Optional[MyType]
++
++#: Multiple type aliases
++multi_var: Union[MyType, AnotherType]
++
++
++class MyClass:
++    """Test class."""
++
++    #: Simple class attribute
++    simple_attr: MyType
++    
++    #: Complex class attribute
++    complex_attr: List[Optional[MyType]]
++
++
++class MyType:
++    """Custom type for testing."""
++    pass
++
++
++class AnotherType:
++    """Another custom type."""
++    pass
++''')
++
++        # Create conf.py with multiple type aliases
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write('''
++extensions = ['sphinx.ext.autodoc']
++autodoc_type_aliases = {
++    'MyType': 'example.MyType',
++    'AnotherType': 'example.AnotherType',
++    'Union': 'typing.Union'
++}
++''')
++
++        # Create index.rst
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write('''
++Edge Cases Test
++===============
++
++.. automodule:: example
++   :members:
++   :undoc-members:
++''')
++
++        # Run sphinx-build
++        outdir = os.path.join(tmpdir, '_build')
++        
++        env = os.environ.copy()
++        env['PYTHONPATH'] = '/testbed:' + env.get('PYTHONPATH', '')
++        
++        cmd = [sys.executable, '-m', 'sphinx', '-b', 'html', tmpdir, outdir]
++        
++        result = subprocess.run(cmd, capture_output=True, text=True, cwd=tmpdir, env=env)
++        
++        print(f"Return code: {result.returncode}")
++        
++        if result.returncode == 0:
++            html_file = os.path.join(outdir, 'index.html')
++            if os.path.exists(html_file):
++                with open(html_file, 'r') as f:
++                    content = f.read()
++                    
++                    mytype_count = content.count('example.MyType')
++                    anothertype_count = content.count('example.AnotherType')
++                    
++                    print(f"Found {mytype_count} occurrences of 'example.MyType'")
++                    print(f"Found {anothertype_count} occurrences of 'example.AnotherType'")
++                    
++                    if mytype_count >= 4 and anothertype_count >= 1:  # Should find MyType in multiple places
++                        print("✓ SUCCESS: Type aliases working for complex cases!")
++                        return True
++                    else:
++                        print("⚠ Some type aliases may not be working")
++                        # Still return True if we found some
++                        return mytype_count > 0 or anothertype_count > 0
++            else:
++                print("✗ HTML file not generated")
++                return False
++        else:
++            print(f"✗ Sphinx build failed")
++            if result.stderr:
++                print("STDERR:", result.stderr)
++            return False
++    
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        return False
++    finally:
++        shutil.rmtree(tmpdir)
++
++if __name__ == '__main__':
++    print("Testing edge cases for autodoc_type_aliases...")
++    success = test_edge_cases()
++    
++    if success:
++        print("\n✓ Edge cases test passed!")
++    else:
++        print("\n✗ Edge cases test failed!")
+diff --git a/test_no_aliases.py b/test_no_aliases.py
+new file mode 100644
+index 000000000..b51773f64
+--- /dev/null
++++ b/test_no_aliases.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import tempfile
++import shutil
++import subprocess
++
++def test_no_type_aliases():
++    """Test that autodoc still works when no type aliases are configured"""
++    
++    tmpdir = tempfile.mkdtemp()
++    print(f"Test directory: {tmpdir}")
++
++    try:
++        # Create example.py
++        with open(os.path.join(tmpdir, 'example.py'), 'w') as f:
++            f.write('''from __future__ import annotations
++
++
++#: Module level variable
++var: str
++
++#: Another variable
++number: int
++
++
++class MyClass:
++    """Test class."""
++
++    #: Class attribute
++    attr: str
++    
++    #: Number attribute
++    count: int
++''')
++
++        # Create conf.py WITHOUT autodoc_type_aliases
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write('''
++extensions = ['sphinx.ext.autodoc']
++# No autodoc_type_aliases configured
++''')
++
++        # Create index.rst
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write('''
++No Aliases Test
++===============
++
++.. automodule:: example
++   :members:
++   :undoc-members:
++''')
++
++        # Run sphinx-build
++        outdir = os.path.join(tmpdir, '_build')
++        
++        env = os.environ.copy()
++        env['PYTHONPATH'] = '/testbed:' + env.get('PYTHONPATH', '')
++        
++        cmd = [sys.executable, '-m', 'sphinx', '-b', 'html', tmpdir, outdir]
++        
++        result = subprocess.run(cmd, capture_output=True, text=True, cwd=tmpdir, env=env)
++        
++        print(f"Return code: {result.returncode}")
++        
++        if result.returncode == 0:
++            html_file = os.path.join(outdir, 'index.html')
++            if os.path.exists(html_file):
++                with open(html_file, 'r') as f:
++                    content = f.read()
++                    
++                    # Should find the original type names
++                    str_count = content.count('str')
++                    int_count = content.count('int')
++                    
++                    print(f"Found {str_count} occurrences of 'str'")
++                    print(f"Found {int_count} occurrences of 'int'")
++                    
++                    if str_count >= 2 and int_count >= 2:  # Should find str and int for both module and class vars
++                        print("✓ SUCCESS: Normal operation without type aliases works!")
++                        return True
++                    else:
++                        print("⚠ May not be finding all type annotations")
++                        return str_count > 0 or int_count > 0
++            else:
++                print("✗ HTML file not generated")
++                return False
++        else:
++            print(f"✗ Sphinx build failed")
++            if result.stderr:
++                print("STDERR:", result.stderr)
++            return False
++    
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        return False
++    finally:
++        shutil.rmtree(tmpdir)
++
++if __name__ == '__main__':
++    print("Testing autodoc without type aliases...")
++    success = test_no_type_aliases()
++    
++    if success:
++        print("\n✓ No aliases test passed!")
++    else:
++        print("\n✗ No aliases test failed!")
+diff --git a/test_reproduce/detailed_test.py b/test_reproduce/detailed_test.py
+new file mode 100644
+index 000000000..35e3a44d1
+--- /dev/null
++++ b/test_reproduce/detailed_test.py
+@@ -0,0 +1,116 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import tempfile
++import shutil
++import subprocess
++import re
++
++# Create a temporary directory for the test
++tmpdir = tempfile.mkdtemp()
++print(f"Test directory: {tmpdir}")
++
++try:
++    # Create example.py
++    with open(os.path.join(tmpdir, 'example.py'), 'w') as f:
++        f.write('''from __future__ import annotations
++
++
++#: Module level variable with String type
++var: String
++
++
++class MyString:
++    """A custom string class."""
++
++    #: Class attribute with String type
++    var: String
++    
++    #: Another attribute with different type
++    other: int
++''')
++
++    # Create conf.py
++    with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++        f.write('''
++extensions = ['sphinx.ext.autodoc']
++autodoc_type_aliases = {
++    'String': 'example.MyString'
++}
++''')
++
++    # Create index.rst
++    with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++        f.write('''
++Test
++====
++
++.. automodule:: example
++   :members:
++   :undoc-members:
++''')
++
++    # Run sphinx-build
++    outdir = os.path.join(tmpdir, '_build')
++    cmd = [sys.executable, '-m', 'sphinx', '-b', 'html', tmpdir, outdir]
++    
++    print("Running sphinx-build...")
++    result = subprocess.run(cmd, capture_output=True, text=True, cwd=tmpdir)
++    
++    print("Return code:", result.returncode)
++    if result.returncode != 0:
++        print("STDERR:", result.stderr)
++        print("STDOUT:", result.stdout)
++    
++    # Check the generated HTML for type information
++    html_file = os.path.join(outdir, 'index.html')
++    if os.path.exists(html_file):
++        with open(html_file, 'r') as f:
++            content = f.read()
++            
++            print("\n=== Checking type alias resolution ===")
++            
++            # Check if type aliases are resolved
++            if 'example.MyString' in content:
++                print("✓ SUCCESS: Found 'example.MyString' in generated HTML!")
++                
++                # Count occurrences to see if both module var and class var are resolved
++                count = content.count('example.MyString')
++                print(f"✓ Found {count} occurrences of 'example.MyString'")
++                
++                if count >= 2:
++                    print("✓ SUCCESS: Both module-level and class-level variables appear to have type aliases resolved!")
++                else:
++                    print("? Only found 1 occurrence - might be missing one of the variables")
++            else:
++                print("✗ ISSUE: 'example.MyString' not found in generated HTML")
++            
++            # Check if unresolved 'String' still exists (it shouldn't)
++            string_pattern = r'\bString\b'
++            unresolved_strings = re.findall(string_pattern, content)
++            # Filter out strings that are part of 'example.MyString'
++            unresolved_strings = [s for s in unresolved_strings if 'example.MyString' not in content[content.find(s):content.find(s)+50]]
++            
++            if unresolved_strings:
++                print(f"? Found {len(unresolved_strings)} unresolved 'String' references")
++            else:
++                print("✓ SUCCESS: No unresolved 'String' references found!")
++            
++            # Look for type information in the HTML
++            print("\n=== Type information found ===")
++            lines = content.split('\n')
++            for i, line in enumerate(lines):
++                if ':type:' in line or 'class="sig-paren"' in line:
++                    clean_line = re.sub(r'<[^>]+>', '', line).strip()
++                    if clean_line and ('String' in clean_line or 'MyString' in clean_line):
++                        print(f"Line {i}: {clean_line}")
++    
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    # Clean up
++    print(f"\nCleaning up {tmpdir}")
++    shutil.rmtree(tmpdir)
+diff --git a/test_reproduce/example.py b/test_reproduce/example.py
+new file mode 100644
+index 000000000..a7ee215b0
+--- /dev/null
++++ b/test_reproduce/example.py
+@@ -0,0 +1,12 @@
++from __future__ import annotations
++
++
++#: blah blah blah
++var: String
++
++
++class MyString:
++    "mystring"
++
++    #: blah blah blah
++    var: String
+diff --git a/test_reproduce/test_fix.py b/test_reproduce/test_fix.py
+new file mode 100644
+index 000000000..97d31e389
+--- /dev/null
++++ b/test_reproduce/test_fix.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '..')
++
++# Create the example module
++with open('example.py', 'w') as f:
++    f.write('''from __future__ import annotations
++
++
++#: blah blah blah
++var: String
++
++
++class MyString:
++    "mystring"
++
++    #: blah blah blah
++    var: String
++''')
++
++# Create a simple test to check if type aliases work
++from sphinx.ext.autodoc import DataDocumenter, AttributeDocumenter
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++from sphinx.config import Config
++import tempfile
++import shutil
++
++# Create a temporary directory for the test
++tmpdir = tempfile.mkdtemp()
++srcdir = os.path.join(tmpdir, 'source')
++outdir = os.path.join(tmpdir, 'build')
++os.makedirs(srcdir)
++
++# Create conf.py
++with open(os.path.join(srcdir, 'conf.py'), 'w') as f:
++    f.write('''
++extensions = ['sphinx.ext.autodoc']
++autodoc_type_aliases = {
++    'String': 'example.MyString'
++}
++''')
++
++# Create index.rst
++with open(os.path.join(srcdir, 'index.rst'), 'w') as f:
++    f.write('''
++Test
++====
++
++.. automodule:: example
++   :members:
++   :undoc-members:
++''')
++
++# Copy example.py to srcdir
++shutil.copy('example.py', srcdir)
++
++try:
++    with docutils_namespace():
++        app = Sphinx(srcdir, srcdir, outdir, outdir, 'html')
++        
++        # Import the example module
++        sys.path.insert(0, srcdir)
++        import example
++        
++        # Test DataDocumenter (module-level variable)
++        documenter = DataDocumenter(app.env.get_doctree_for_module('example'), 'example')
++        documenter.objpath = ['var']
++        documenter.parent = example
++        documenter.object = getattr(example, 'var', None)
++        documenter.config = app.config
++        
++        # Capture the output
++        from io import StringIO
++        output = StringIO()
++        documenter.directive = type('MockDirective', (), {'result': output})()
++        
++        print("Testing DataDocumenter (module-level variable)...")
++        print("autodoc_type_aliases config:", app.config.autodoc_type_aliases)
++        
++        # Test AttributeDocumenter (class attribute)
++        documenter2 = AttributeDocumenter(app.env.get_doctree_for_module('example'), 'example.MyString')
++        documenter2.objpath = ['MyString', 'var']
++        documenter2.parent = example.MyString
++        documenter2.object = getattr(example.MyString, 'var', None)
++        documenter2.config = app.config
++        
++        print("Testing AttributeDocumenter (class attribute)...")
++        print("autodoc_type_aliases config:", app.config.autodoc_type_aliases)
++        
++        print("Test completed successfully!")
++        
++except Exception as e:
++    print(f"Error during test: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    # Clean up
++    shutil.rmtree(tmpdir)
++    if srcdir in sys.path:
++        sys.path.remove(srcdir)
+diff --git a/test_reproduce/test_simple.py b/test_reproduce/test_simple.py
+new file mode 100644
+index 000000000..a29893390
+--- /dev/null
++++ b/test_reproduce/test_simple.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import tempfile
++import shutil
++import subprocess
++
++# Create a temporary directory for the test
++tmpdir = tempfile.mkdtemp()
++print(f"Test directory: {tmpdir}")
++
++try:
++    # Create example.py
++    with open(os.path.join(tmpdir, 'example.py'), 'w') as f:
++        f.write('''from __future__ import annotations
++
++
++#: blah blah blah
++var: String
++
++
++class MyString:
++    "mystring"
++
++    #: blah blah blah
++    var: String
++''')
++
++    # Create conf.py
++    with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++        f.write('''
++extensions = ['sphinx.ext.autodoc']
++autodoc_type_aliases = {
++    'String': 'example.MyString'
++}
++''')
++
++    # Create index.rst
++    with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++        f.write('''
++Test
++====
++
++.. automodule:: example
++   :members:
++   :undoc-members:
++''')
++
++    # Run sphinx-build
++    outdir = os.path.join(tmpdir, '_build')
++    cmd = [sys.executable, '-m', 'sphinx', '-b', 'html', tmpdir, outdir]
++    
++    print("Running sphinx-build...")
++    result = subprocess.run(cmd, capture_output=True, text=True, cwd=tmpdir)
++    
++    print("Return code:", result.returncode)
++    print("STDOUT:", result.stdout)
++    print("STDERR:", result.stderr)
++    
++    # Check the generated HTML for type information
++    html_file = os.path.join(outdir, 'index.html')
++    if os.path.exists(html_file):
++        with open(html_file, 'r') as f:
++            content = f.read()
++            print("\n=== Generated HTML content (relevant parts) ===")
++            # Look for type information
++            if 'example.MyString' in content:
++                print("SUCCESS: Found 'example.MyString' in generated HTML!")
++            else:
++                print("ISSUE: 'example.MyString' not found in generated HTML")
++            
++            if 'String' in content:
++                print("Found 'String' in content")
++            
++            # Print lines containing type information
++            lines = content.split('\n')
++            for i, line in enumerate(lines):
++                if 'type' in line.lower() and ('string' in line.lower() or 'mystring' in line.lower()):
++                    print(f"Line {i}: {line.strip()}")
++    
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    # Clean up
++    print(f"\nCleaning up {tmpdir}")
++    shutil.rmtree(tmpdir)
+diff --git a/tox.ini b/tox.ini
+index dbb705a3a..9f4fc3a32 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

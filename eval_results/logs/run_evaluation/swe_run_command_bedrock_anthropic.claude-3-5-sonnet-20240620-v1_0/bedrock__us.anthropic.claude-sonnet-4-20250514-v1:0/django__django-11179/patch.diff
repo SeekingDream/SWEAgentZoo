@@ -1,0 +1,340 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index 92fe4affb9..3a462f1c4c 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -277,6 +277,7 @@ class Collector:
+             if self.can_fast_delete(instance):
+                 with transaction.mark_for_rollback_on_error():
+                     count = sql.DeleteQuery(model).delete_batch([instance.pk], self.using)
++                setattr(instance, model._meta.pk.attname, None)
+                 return count, {model._meta.label: count}
+ 
+         with transaction.atomic(using=self.using, savepoint=False):
+diff --git a/test_delete_fix.py b/test_delete_fix.py
+new file mode 100644
+index 0000000000..fac3b995bd
+--- /dev/null
++++ b/test_delete_fix.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the delete() PK clearing fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_delete_pk_clearing():
++    """Test that delete() clears the primary key."""
++    # Create an instance
++    instance = TestModel.objects.create(name="test")
++    original_pk = instance.pk
++    print(f"Created instance with PK: {original_pk}")
++    
++    # Delete the instance
++    instance.delete()
++    
++    # Check if PK is cleared
++    print(f"PK after delete(): {instance.pk}")
++    
++    if instance.pk is None:
++        print("PASS: PK was correctly set to None after delete()")
++        return True
++    else:
++        print("FAIL: PK was not cleared after delete()")
++        return False
++
++def test_multiple_instances():
++    """Test with multiple instances to ensure regular path still works."""
++    # Create multiple instances
++    instance1 = TestModel.objects.create(name="test1")
++    instance2 = TestModel.objects.create(name="test2")
++    
++    pk1 = instance1.pk
++    pk2 = instance2.pk
++    print(f"Created instances with PKs: {pk1}, {pk2}")
++    
++    # Delete both instances
++    TestModel.objects.all().delete()
++    
++    # Check if PKs are cleared (this goes through regular deletion path)
++    print(f"PKs after bulk delete: {instance1.pk}, {instance2.pk}")
++    
++    if instance1.pk is None and instance2.pk is None:
++        print("PASS: PKs were correctly cleared in bulk delete")
++        return True
++    else:
++        print("FAIL: PKs were not cleared in bulk delete")
++        return False
++
++if __name__ == "__main__":
++    print("Testing single instance delete (fast path):")
++    test1_result = test_delete_pk_clearing()
++    
++    print("\nTesting multiple instance delete (regular path):")
++    test2_result = test_multiple_instances()
++    
++    if test1_result and test2_result:
++        print("\nAll tests passed!")
++    else:
++        print("\nSome tests failed!")
+diff --git a/test_delete_issue.py b/test_delete_issue.py
+new file mode 100644
+index 0000000000..e6a7e8601a
+--- /dev/null
++++ b/test_delete_issue.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the delete() PK clearing issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_delete_pk_clearing():
++    """Test that delete() clears the primary key."""
++    # Create an instance
++    instance = TestModel.objects.create(name="test")
++    original_pk = instance.pk
++    print(f"Created instance with PK: {original_pk}")
++    
++    # Delete the instance
++    instance.delete()
++    
++    # Check if PK is cleared
++    print(f"PK after delete(): {instance.pk}")
++    
++    if instance.pk is None:
++        print("✓ PASS: PK was correctly set to None after delete()")
++        return True
++    else:
++        print("✗ FAIL: PK was not cleared after delete()")
++        return False
++
++if __name__ == "__main__":
++    test_delete_pk_clearing()
+diff --git a/test_individual_deletes.py b/test_individual_deletes.py
+new file mode 100644
+index 0000000000..b36aa07145
+--- /dev/null
++++ b/test_individual_deletes.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++"""
++Test script to verify individual deletes work correctly.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_individual_deletes():
++    """Test individual instance deletes."""
++    # Create instances
++    instance1 = TestModel.objects.create(name="test1")
++    instance2 = TestModel.objects.create(name="test2")
++    
++    pk1 = instance1.pk
++    pk2 = instance2.pk
++    print(f"Created instances with PKs: {pk1}, {pk2}")
++    
++    # Delete instances individually
++    instance1.delete()
++    instance2.delete()
++    
++    # Check if PKs are cleared
++    print(f"PKs after individual deletes: {instance1.pk}, {instance2.pk}")
++    
++    if instance1.pk is None and instance2.pk is None:
++        print("PASS: PKs were correctly cleared in individual deletes")
++        return True
++    else:
++        print("FAIL: PKs were not cleared in individual deletes")
++        return False
++
++if __name__ == "__main__":
++    test_individual_deletes()
+diff --git a/test_with_dependencies.py b/test_with_dependencies.py
+new file mode 100644
+index 0000000000..723c24f96f
+--- /dev/null
++++ b/test_with_dependencies.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++"""
++Test script to verify delete() works with models that have dependencies.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models with dependencies
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildModel(models.Model):
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++def test_delete_with_dependencies():
++    """Test that delete() works correctly with dependencies."""
++    # Create parent and child
++    parent = ParentModel.objects.create(name="parent")
++    child = ChildModel.objects.create(parent=parent, name="child")
++    
++    parent_pk = parent.pk
++    child_pk = child.pk
++    print(f"Created parent with PK: {parent_pk}, child with PK: {child_pk}")
++    
++    # Delete parent (should cascade to child)
++    parent.delete()
++    
++    # Check if parent PK is cleared
++    print(f"Parent PK after delete(): {parent.pk}")
++    print(f"Child PK after parent delete(): {child.pk}")
++    
++    if parent.pk is None:
++        print("PASS: Parent PK was correctly cleared after delete()")
++        return True
++    else:
++        print("FAIL: Parent PK was not cleared after delete()")
++        return False
++
++if __name__ == "__main__":
++    test_delete_with_dependencies()

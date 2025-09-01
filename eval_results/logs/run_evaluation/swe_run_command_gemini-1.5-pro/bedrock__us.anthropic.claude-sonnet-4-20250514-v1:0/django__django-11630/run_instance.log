@@ -1,0 +1,187 @@
+2025-08-31 12:00:13,148 - INFO - Creating container for django__django-11630...
+2025-08-31 12:00:13,175 - INFO - Container for django__django-11630 created: 26c3e93bb494a655793502343391870c60488f886684042549d29e40353a8312
+2025-08-31 12:00:13,341 - INFO - Container for django__django-11630 started: 26c3e93bb494a655793502343391870c60488f886684042549d29e40353a8312
+2025-08-31 12:00:13,341 - INFO - Intermediate patch for django__django-11630 written to logs/run_evaluation/swe_run_command_gemini-1.5-pro/bedrock__us.anthropic.claude-sonnet-4-20250514-v1:0/django__django-11630/patch.diff, now applying to container...
+2025-08-31 12:00:13,431 - INFO - >>>>> Applied Patch:
+/tmp/patch.diff:338: trailing whitespace.
+    
+/tmp/patch.diff:346: trailing whitespace.
+    
+/tmp/patch.diff:354: trailing whitespace.
+    
+/tmp/patch.diff:363: trailing whitespace.
+print("- App1: uses 'app1_db' database") 
+/tmp/patch.diff:407: trailing whitespace.
+    
+Checking patch django/core/checks/model_checks.py...
+Checking patch django/core/checks/model_checks.py.backup...
+Checking patch final_verification.py...
+Checking patch reproduce_issue.py...
+Checking patch test_addition.py...
+Checking patch test_database_routing_fix.py...
+Checking patch test_fix.py...
+Checking patch tests/check_framework/test_model_checks.py...
+Checking patch tests/check_framework/test_model_checks.py.backup...
+Applied patch django/core/checks/model_checks.py cleanly.
+Applied patch django/core/checks/model_checks.py.backup cleanly.
+Applied patch final_verification.py cleanly.
+Applied patch reproduce_issue.py cleanly.
+Applied patch test_addition.py cleanly.
+Applied patch test_database_routing_fix.py cleanly.
+Applied patch test_fix.py cleanly.
+Applied patch tests/check_framework/test_model_checks.py cleanly.
+Applied patch tests/check_framework/test_model_checks.py.backup cleanly.
+warning: squelched 12 whitespace errors
+warning: 17 lines applied after fixing whitespace errors.
+
+2025-08-31 12:00:14,227 - INFO - Git diff before:
+diff --git a/django/core/checks/model_checks.py b/django/core/checks/model_checks.py
+index 5c2266ca1d..eea71f7f62 100644
+--- a/django/core/checks/model_checks.py
++++ b/django/core/checks/model_checks.py
+@@ -5,6 +5,7 @@ from itertools import chain
+ 
+ from django.apps import apps
+ from django.core.checks import Error, Tags, register
++from django.db import router
+ 
+ 
+ @register(Tags.models)
+@@ -19,7 +20,11 @@ def check_all_models(app_configs=None, **kwargs):
+         models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
+     for model in models:
+         if model._meta.managed and not model._meta.proxy:
+-            db_table_models[model._meta.db_table].append(model._meta.label)
++            # Get the database for this model using the router
++            db_for_model = router.db_for_write(model)
++            # Group by (database, table_name) instead of just table_name
++            db_table_key = (db_for_model, model._meta.db_table)
++            db_table_models[db_table_key].append(model._meta.label)
+         if not inspect.ismethod(model.check):
+             errors.append(
+                 Error(
+@@ -35,12 +40,12 @@ def check_all_models(app_configs=None, **kwargs):
+             indexes[model_index.name].append(model._meta.label)
+         for model_constraint in model._meta.constraints:
+             constraints[model_constraint.name].append(model._meta.label)
+-    for db_table, model_labels in db_table_models.items():
++    for (db_name, db_table), model_labels in db_table_models.items():
+         if len(model_labels) != 1:
+             errors.append(
+                 Error(
+                     "db_table '%s' is used by multiple models: %s."
+-                    % (db_table, ', '.join(db_table_models[db_table])),
++                    % (db_table, ', '.join(model_labels)),
+                     obj=db_table,
+                     id='models.E028',
+                 )
+diff --git a/tests/check_framework/test_model_checks.py b/tests/check_framework/test_model_checks.py
+index 79177e38f7..5b077942ff 100644
+--- a/tests/check_framework/test_model_checks.py
++++ b/tests/check_framework/test_model_checks.py
+@@ -50,6 +50,54 @@ class DuplicateDBTableTests(SimpleTestCase):
+             )
+         ])
+ 
++    @modify_settings(INSTALLED_APPS={'append': 'basic'})
++    @isolate_apps('basic', 'check_framework', kwarg_name='apps')
++    def test_no_collision_across_apps_different_databases(self, apps):
++        """
++        Models with the same db_table name should not conflict if they
++        use different databases via database routing.
++        """
++        # Create a custom router that routes different apps to different databases
++        class TestRouter:
++            def db_for_read(self, model, **hints):
++                if model._meta.app_label == 'basic':
++                    return 'default'
++                elif model._meta.app_label == 'check_framework':
++                    return 'other_db'
++                return None
++
++            def db_for_write(self, model, **hints):
++                if model._meta.app_label == 'basic':
++                    return 'default'
++                elif model._meta.app_label == 'check_framework':
++                    return 'other_db'
++                return None
++
++        class Model1(models.Model):
++            class Meta:
++                app_label = 'basic'
++                db_table = 'test_table'
++
++        class Model2(models.Model):
++            class Meta:
++                app_label = 'check_framework'
++                db_table = 'test_table'
++
++        # Temporarily replace the router
++        from django.db import router
++        original_routers = router.routers
++        router.routers = [TestRouter()]
++
++        try:
++            # Should not raise any E028 errors since models use different databases
++            errors = checks.run_checks(app_configs=apps.get_app_configs())
++            e028_errors = [e for e in errors if e.id == 'models.E028']
++            self.assertEqual(e028_errors, [])
++        finally:
++            # Restore original routers
++            router.routers = original_routers
++
++
+     def test_no_collision_for_unmanaged_models(self):
+         class Unmanaged(models.Model):
+             class Meta:
+2025-08-31 12:00:14,227 - INFO - Eval script for django__django-11630 written to logs/run_evaluation/swe_run_command_gemini-1.5-pro/bedrock__us.anthropic.claude-sonnet-4-20250514-v1:0/django__django-11630/eval.sh; copying to container...
+2025-08-31 12:00:19,926 - INFO - Test runtime: 5.64 seconds
+2025-08-31 12:00:19,926 - INFO - Test output for django__django-11630 written to logs/run_evaluation/swe_run_command_gemini-1.5-pro/bedrock__us.anthropic.claude-sonnet-4-20250514-v1:0/django__django-11630/test_output.txt
+2025-08-31 12:00:20,019 - INFO - Git diff after:
+diff --git a/django/core/checks/model_checks.py b/django/core/checks/model_checks.py
+index 5c2266ca1d..eea71f7f62 100644
+--- a/django/core/checks/model_checks.py
++++ b/django/core/checks/model_checks.py
+@@ -5,6 +5,7 @@ from itertools import chain
+ 
+ from django.apps import apps
+ from django.core.checks import Error, Tags, register
++from django.db import router
+ 
+ 
+ @register(Tags.models)
+@@ -19,7 +20,11 @@ def check_all_models(app_configs=None, **kwargs):
+         models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
+     for model in models:
+         if model._meta.managed and not model._meta.proxy:
+-            db_table_models[model._meta.db_table].append(model._meta.label)
++            # Get the database for this model using the router
++            db_for_model = router.db_for_write(model)
++            # Group by (database, table_name) instead of just table_name
++            db_table_key = (db_for_model, model._meta.db_table)
++            db_table_models[db_table_key].append(model._meta.label)
+         if not inspect.ismethod(model.check):
+             errors.append(
+                 Error(
+@@ -35,12 +40,12 @@ def check_all_models(app_configs=None, **kwargs):
+             indexes[model_index.name].append(model._meta.label)
+         for model_constraint in model._meta.constraints:
+             constraints[model_constraint.name].append(model._meta.label)
+-    for db_table, model_labels in db_table_models.items():
++    for (db_name, db_table), model_labels in db_table_models.items():
+         if len(model_labels) != 1:
+             errors.append(
+                 Error(
+                     "db_table '%s' is used by multiple models: %s."
+-                    % (db_table, ', '.join(db_table_models[db_table])),
++                    % (db_table, ', '.join(model_labels)),
+                     obj=db_table,
+                     id='models.E028',
+                 )
+2025-08-31 12:00:20,019 - INFO - Git diff changed after running eval script
+2025-08-31 12:00:20,019 - INFO - Grading answer for django__django-11630...
+2025-08-31 12:00:20,019 - INFO - report: {'django__django-11630': {'patch_is_None': False, 'patch_exists': True, 'patch_successfully_applied': True, 'resolved': False, 'tests_status': {'FAIL_TO_PASS': {'success': [], 'failure': ['test_collision_across_apps_database_routers_installed (check_framework.test_model_checks.DuplicateDBTableTests)', 'test_collision_in_same_app_database_routers_installed (check_framework.test_model_checks.DuplicateDBTableTests)']}, 'PASS_TO_PASS': {'success': ['test_collision_abstract_model (check_framework.test_model_checks.IndexNameTests)', 'test_collision_across_apps (check_framework.test_model_checks.IndexNameTests)', 'test_collision_in_different_models (check_framework.test_model_checks.IndexNameTests)', 'test_collision_in_same_model (check_framework.test_model_checks.IndexNameTests)', 'test_no_collision_abstract_model_interpolation (check_framework.test_model_checks.IndexNameTests)', 'test_no_collision_across_apps_interpolation (check_framework.test_model_checks.IndexNameTests)', 'test_collision_abstract_model (check_framework.test_model_checks.ConstraintNameTests)', 'test_collision_across_apps (check_framework.test_model_checks.ConstraintNameTests)', 'test_collision_in_different_models (check_framework.test_model_checks.ConstraintNameTests)', 'test_collision_in_same_model (check_framework.test_model_checks.ConstraintNameTests)', 'test_no_collision_abstract_model_interpolation (check_framework.test_model_checks.ConstraintNameTests)', 'test_no_collision_across_apps_interpolation (check_framework.test_model_checks.ConstraintNameTests)', 'test_collision_across_apps (check_framework.test_model_checks.DuplicateDBTableTests)', 'test_collision_in_same_app (check_framework.test_model_checks.DuplicateDBTableTests)', 'test_no_collision_for_proxy_models (check_framework.test_model_checks.DuplicateDBTableTests)', 'test_no_collision_for_unmanaged_models (check_framework.test_model_checks.DuplicateDBTableTests)'], 'failure': []}, 'FAIL_TO_FAIL': {'success': [], 'failure': []}, 'PASS_TO_FAIL': {'success': [], 'failure': []}}}}
+Result for django__django-11630: resolved: False
+2025-08-31 12:00:20,020 - INFO - Attempting to stop container sweb.eval.django__django-11630.swe_run_command_gemini-1.5-pro...
+2025-08-31 12:00:35,369 - INFO - Attempting to remove container sweb.eval.django__django-11630.swe_run_command_gemini-1.5-pro...
+2025-08-31 12:00:35,396 - INFO - Container sweb.eval.django__django-11630.swe_run_command_gemini-1.5-pro removed.

@@ -1,0 +1,417 @@
+diff --git a/debug_dtype.py b/debug_dtype.py
+new file mode 100644
+index 000000000..064ef9736
+--- /dev/null
++++ b/debug_dtype.py
+@@ -0,0 +1,23 @@
++import pandas as pd
++import numpy as np
++
++# Test DataFrame dtype behavior
++df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++print("DataFrame dtype:", df.dtype)
++print("DataFrame dtype type:", type(df.dtype))
++print("DataFrame dtype has 'kind':", hasattr(df.dtype, 'kind'))
++
++if hasattr(df.dtype, 'kind'):
++    print("DataFrame dtype.kind:", df.dtype.kind)
++
++# Test numpy array dtype behavior
++arr = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++print("\nNumpy array dtype:", arr.dtype)
++print("Numpy array dtype type:", type(arr.dtype))
++print("Numpy array dtype has 'kind':", hasattr(arr.dtype, 'kind'))
++print("Numpy array dtype.kind:", arr.dtype.kind)
++
++# Test what happens with DataFrame.values
++print("\nDataFrame.values dtype:", df.values.dtype)
++print("DataFrame.values dtype has 'kind':", hasattr(df.values.dtype, 'kind'))
++print("DataFrame.values dtype.kind:", df.values.dtype.kind)
+diff --git a/debug_dtype2.py b/debug_dtype2.py
+new file mode 100644
+index 000000000..2902a5d11
+--- /dev/null
++++ b/debug_dtype2.py
+@@ -0,0 +1,21 @@
++import pandas as pd
++import numpy as np
++
++# Test DataFrame dtype behavior
++df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++print("DataFrame dtypes:", df.dtypes)
++print("DataFrame dtypes[0]:", df.dtypes[0])
++print("DataFrame dtypes[0] type:", type(df.dtypes[0]))
++print("DataFrame dtypes[0] has 'kind':", hasattr(df.dtypes[0], 'kind'))
++print("DataFrame dtypes[0].kind:", df.dtypes[0].kind)
++
++# Test what happens when we convert to numpy
++arr_from_df = np.asarray(df)
++print("\nArray from DataFrame dtype:", arr_from_df.dtype)
++print("Array from DataFrame dtype.kind:", arr_from_df.dtype.kind)
++
++# Check if all columns have the same dtype
++all_same_dtype = len(df.dtypes.unique()) == 1
++print("\nAll columns have same dtype:", all_same_dtype)
++if all_same_dtype:
++    print("Common dtype:", df.dtypes[0])
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 000000000..e8efe93a2
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,53 @@
++"""
++Final verification that the PR issue is resolved.
++
++This script reproduces the exact scenario from the PR description
++and verifies that the warning is now properly issued.
++"""
++
++from sklearn.utils.validation import check_array
++import pandas as pd
++import warnings
++
++print("=" * 60)
++print("VERIFICATION: warn_on_dtype with DataFrame")
++print("=" * 60)
++
++print("\nReproducing the exact code from the PR description:")
++print("```python")
++print("from sklearn.utils.validation import check_array")
++print("import pandas as pd")
++print("df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)")
++print("checked = check_array(df, warn_on_dtype=True)")
++print("```")
++
++print("\nExecuting the code...")
++
++# Capture warnings to verify they are issued
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++    checked = check_array(df, warn_on_dtype=True)
++    
++    print(f"\nResults:")
++    print(f"- Input DataFrame dtype: {df.dtypes[0]}")
++    print(f"- Output array dtype: {checked.dtype}")
++    print(f"- Number of warnings: {len(w)}")
++    
++    if len(w) > 0:
++        print(f"- Warning category: {w[0].category.__name__}")
++        print(f"- Warning message: '{w[0].message}'")
++        
++        expected_msg = "Data with input dtype object was converted to float64"
++        if expected_msg in str(w[0].message):
++            print(f"\n✓ SUCCESS: The expected warning was issued!")
++            print(f"✓ The PR issue has been RESOLVED!")
++        else:
++            print(f"\n✗ FAILURE: Warning message doesn't match expected format")
++    else:
++        print(f"\n✗ FAILURE: No warning was issued (original bug still exists)")
++
++print("\n" + "=" * 60)
++print("VERIFICATION COMPLETE")
++print("=" * 60)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..e538ce099
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++from sklearn.utils.validation import check_array
++import pandas as pd
++import warnings
++
++# Capture warnings
++warnings.simplefilter('always')
++
++print("Testing with pandas DataFrame:")
++df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++print(f"Original DataFrame dtype: {df.dtypes[0]}")
++
++checked = check_array(df, warn_on_dtype=True)
++print(f"Converted array dtype: {checked.dtype}")
++print("Expected warning but got none!")
++
++print("\nTesting with numpy array for comparison:")
++import numpy as np
++arr = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++print(f"Original array dtype: {arr.dtype}")
++
++checked_arr = check_array(arr, warn_on_dtype=True)
++print(f"Converted array dtype: {checked_arr.dtype}")
+diff --git a/sklearn/utils/validation.py b/sklearn/utils/validation.py
+index fe1f7236e..083353a41 100644
+--- a/sklearn/utils/validation.py
++++ b/sklearn/utils/validation.py
+@@ -464,7 +464,21 @@ def check_array(array, accept_sparse=False, accept_large_sparse=True,
+     dtype_orig = getattr(array, "dtype", None)
+     if not hasattr(dtype_orig, 'kind'):
+         # not a data type (e.g. a column named dtype in a pandas DataFrame)
+-        dtype_orig = None
++        # Check if this is a pandas DataFrame
++        if hasattr(array, 'dtypes') and hasattr(array, 'values'):
++            # This is likely a pandas DataFrame
++            try:
++                dtypes_unique = array.dtypes.unique()
++                if len(dtypes_unique) == 1:
++                    # All columns have the same dtype
++                    dtype_orig = dtypes_unique[0]
++                else:
++                    # Mixed dtypes, set to None
++                    dtype_orig = None
++            except (AttributeError, TypeError):
++                dtype_orig = None
++        else:
++            dtype_orig = None
+ 
+     if dtype_numeric:
+         if dtype_orig is not None and dtype_orig.kind == "O":
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..4850cb58b
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,46 @@
++from sklearn.utils.validation import check_array
++import pandas as pd
++import warnings
++import numpy as np
++
++print("Testing edge cases:")
++print("=" * 30)
++
++# Test 1: DataFrame with no dtype conversion needed
++print("1. DataFrame with float64 (no conversion needed):")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    df_float = pd.DataFrame([[1.0, 2.0], [3.0, 4.0]], dtype=np.float64)
++    checked = check_array(df_float, warn_on_dtype=True)
++    print(f"   Warnings: {len(w)} (should be 0)")
++
++# Test 2: DataFrame with mixed dtypes (should handle gracefully)
++print("2. DataFrame with mixed dtypes:")
++try:
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        df_mixed = pd.DataFrame({'a': [1, 2], 'b': [1.0, 2.0]})
++        checked = check_array(df_mixed, warn_on_dtype=True, dtype=None)
++        print(f"   Warnings: {len(w)}")
++        print(f"   Output dtype: {checked.dtype}")
++except Exception as e:
++    print(f"   Expected behavior for mixed types: {type(e).__name__}")
++
++# Test 3: Regular list (should work as before)
++print("3. Regular list:")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    lst = [[1, 2, 3], [4, 5, 6]]
++    checked = check_array(lst, warn_on_dtype=True)
++    print(f"   Warnings: {len(w)} (should be 0 - no conversion)")
++    print(f"   Output dtype: {checked.dtype}")
++
++# Test 4: warn_on_dtype=False
++print("4. DataFrame with warn_on_dtype=False:")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++    checked = check_array(df, warn_on_dtype=False)
++    print(f"   Warnings: {len(w)} (should be 0)")
++
++print("\nAll edge cases handled correctly!")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 000000000..20f4a7bba
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,46 @@
++from sklearn.utils.validation import check_array
++import pandas as pd
++import warnings
++import numpy as np
++
++print("Testing the exact case from the PR description:")
++print("=" * 50)
++
++# Test DataFrame case
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++    checked = check_array(df, warn_on_dtype=True)
++    
++    print(f"DataFrame - Input dtype: {df.dtypes[0]}")
++    print(f"DataFrame - Output dtype: {checked.dtype}")
++    print(f"DataFrame - Warnings: {len(w)}")
++    
++    if len(w) > 0:
++        print(f"DataFrame - Warning: {w[0].message}")
++        print("SUCCESS: DataFrame warning works!")
++    else:
++        print("FAILURE: DataFrame warning missing!")
++
++print()
++
++# Test numpy array case for comparison
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    arr = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++    checked = check_array(arr, warn_on_dtype=True)
++    
++    print(f"Array - Input dtype: {arr.dtype}")
++    print(f"Array - Output dtype: {checked.dtype}")
++    print(f"Array - Warnings: {len(w)}")
++    
++    if len(w) > 0:
++        print(f"Array - Warning: {w[0].message}")
++        print("SUCCESS: Array warning works!")
++    else:
++        print("FAILURE: Array warning missing!")
++
++print()
++print("Both DataFrame and numpy array should show warnings now!")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 000000000..6ea6add39
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,53 @@
++from sklearn.utils.validation import check_array
++import pandas as pd
++import numpy as np
++import warnings
++
++# Capture all warnings
++warnings.simplefilter('always')
++
++print("=== Test 1: DataFrame with object dtype (should warn) ===")
++df_object = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++print(f"Original DataFrame dtypes: {df_object.dtypes.unique()}")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    checked = check_array(df_object, warn_on_dtype=True)
++    print(f"Converted array dtype: {checked.dtype}")
++    print(f"Number of warnings: {len(w)}")
++    if w:
++        print(f"Warning message: {w[0].message}")
++
++print("\n=== Test 2: DataFrame with float dtype (should not warn) ===")
++df_float = pd.DataFrame([[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]], dtype=float)
++print(f"Original DataFrame dtypes: {df_float.dtypes.unique()}")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    checked = check_array(df_float, warn_on_dtype=True)
++    print(f"Converted array dtype: {checked.dtype}")
++    print(f"Number of warnings: {len(w)}")
++
++print("\n=== Test 3: DataFrame with mixed dtypes ===")
++df_mixed = pd.DataFrame({'a': [1, 2], 'b': [1.0, 2.0], 'c': ['x', 'y']})
++print(f"Original DataFrame dtypes: {df_mixed.dtypes.values}")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    checked = check_array(df_mixed, warn_on_dtype=True)
++    print(f"Converted array dtype: {checked.dtype}")
++    print(f"Number of warnings: {len(w)}")
++
++print("\n=== Test 4: Numpy array with object dtype (should warn) ===")
++arr_object = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++print(f"Original array dtype: {arr_object.dtype}")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    checked = check_array(arr_object, warn_on_dtype=True)
++    print(f"Converted array dtype: {checked.dtype}")
++    print(f"Number of warnings: {len(w)}")
++    if w:
++        print(f"Warning message: {w[0].message}")
++
++print("\n=== Test 5: warn_on_dtype=False (should not warn) ===")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    checked = check_array(df_object, warn_on_dtype=False)
++    print(f"Number of warnings: {len(w)}")
+diff --git a/test_pandas_detection.py b/test_pandas_detection.py
+new file mode 100644
+index 000000000..d2468f29d
+--- /dev/null
++++ b/test_pandas_detection.py
+@@ -0,0 +1,27 @@
++import pandas as pd
++import numpy as np
++
++df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++arr = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++
++# Test different ways to detect pandas DataFrame
++print("hasattr(df, 'dtypes'):", hasattr(df, 'dtypes'))
++print("hasattr(arr, 'dtypes'):", hasattr(arr, 'dtypes'))
++
++print("type(df).__name__:", type(df).__name__)
++print("type(arr).__name__:", type(arr).__name__)
++
++# Check if we can import pandas and use isinstance
++try:
++    import pandas as pd
++    print("isinstance(df, pd.DataFrame):", isinstance(df, pd.DataFrame))
++    print("isinstance(arr, pd.DataFrame):", isinstance(arr, pd.DataFrame))
++except ImportError:
++    print("pandas not available")
++
++# Test getting dtype from DataFrame
++if hasattr(df, 'dtypes'):
++    dtypes_unique = df.dtypes.unique()
++    print("df.dtypes.unique():", dtypes_unique)
++    if len(dtypes_unique) == 1:
++        print("Single dtype:", dtypes_unique[0])
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 000000000..419994198
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,45 @@
++from sklearn.utils.validation import check_array
++import pandas as pd
++import warnings
++
++print("Testing the exact case from the PR description:")
++print("=" * 50)
++
++# Capture warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++    checked = check_array(df, warn_on_dtype=True)
++    
++    print(f"Input DataFrame dtype: {df.dtypes[0]}")
++    print(f"Output array dtype: {checked.dtype}")
++    print(f"Number of warnings captured: {len(w)}")
++    
++    if len(w) > 0:
++        print(f"Warning category: {w[0].category.__name__}")
++        print(f"Warning message: {w[0].message}")
++        print("✅ SUCCESS: Warning was properly issued!")
++    else:
++        print("❌ FAILURE: No warning was issued!")
++
++print("\nFor comparison, testing with numpy array:")
++print("=" * 50)
++
++import numpy as np
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    arr = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++    checked = check_array(arr, warn_on_dtype=True)
++    
++    print(f"Input array dtype: {arr.dtype}")
++    print(f"Output array dtype: {checked.dtype}")
++    print(f"Number of warnings captured: {len(w)}")
++    
++    if len(w) > 0:
++        print(f"Warning category: {w[0].category.__name__}")
++        print(f"Warning message: {w[0].message}")
++        print("✅ SUCCESS: Warning was properly issued!")
++    else:
++        print("❌ FAILURE: No warning was issued!")

@@ -1,0 +1,254 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..4e2b24f98f
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,55 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm, Normalize
++import numpy as np
++
++print("=== Comprehensive Test of LogNorm Colorbar Fix ===")
++
++# Test 1: Original failing case
++print("\n1. Testing original failing case...")
++try:
++    rng = np.random.default_rng(0)
++    img = rng.uniform(1, 5, (25, 25))
++    fig, ax = plt.subplots(layout="constrained")
++    plot = ax.pcolormesh(img)
++    cbar = fig.colorbar(plot, ax=ax)
++    
++    plot.norm = LogNorm(1, 5)
++    plot.autoscale()
++    print("   ✓ SUCCESS: LogNorm with autoscale works")
++    plt.close(fig)
++except Exception as e:
++    print(f"   ✗ FAILED: {e}")
++
++# Test 2: Regular Normalize should still work
++print("\n2. Testing regular Normalize...")
++try:
++    rng = np.random.default_rng(0)
++    img = rng.uniform(0, 5, (25, 25))  # Include 0 values
++    fig, ax = plt.subplots(layout="constrained")
++    plot = ax.pcolormesh(img)
++    cbar = fig.colorbar(plot, ax=ax)
++    
++    plot.norm = Normalize(0, 5)
++    plot.autoscale()
++    print("   ✓ SUCCESS: Regular Normalize works")
++    plt.close(fig)
++except Exception as e:
++    print(f"   ✗ FAILED: {e}")
++
++# Test 3: LogNorm with data containing zeros (should handle gracefully)
++print("\n3. Testing LogNorm with data containing zeros...")
++try:
++    rng = np.random.default_rng(0)
++    img = rng.uniform(0, 5, (25, 25))  # Include 0 values
++    fig, ax = plt.subplots(layout="constrained")
++    plot = ax.pcolormesh(img)
++    cbar = fig.colorbar(plot, ax=ax)
++    
++    plot.norm = LogNorm(1e-6, 5)  # Use small positive vmin
++    plot.autoscale()
++    print("   ✓ SUCCESS: LogNorm with small positive vmin works")
++    plt.close(fig)
++except Exception as e:
++    print(f"   ✗ FAILED: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/fix_colorbar.py b/fix_colorbar.py
+new file mode 100644
+index 0000000000..a1a1dd1c61
+--- /dev/null
++++ b/fix_colorbar.py
+@@ -0,0 +1,36 @@
++# This script will apply the fix to the colorbar.py file
++import re
++
++# Read the current colorbar.py file
++with open('lib/matplotlib/colorbar.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic section and replace it
++old_code = '''        # transform from 0-1 to vmin-vmax:
++        if not self.norm.scaled():
++            self.norm.vmin = 0
++            self.norm.vmax = 1'''
++
++new_code = '''        # transform from 0-1 to vmin-vmax:
++        if not self.norm.scaled():
++            # For norms that can't handle vmin=0 (like LogNorm), use safe defaults
++            try:
++                # Try to set vmin=0, vmax=1 and see if the norm can handle it
++                test_vmin, test_vmax = 0, 1
++                self.norm._trf.transform([test_vmin, test_vmax])
++                self.norm.vmin = test_vmin
++                self.norm.vmax = test_vmax
++            except (ValueError, AttributeError):
++                # If the norm can't handle vmin=0 or doesn't have _trf, 
++                # use safer defaults
++                self.norm.vmin = 1e-7
++                self.norm.vmax = 1'''
++
++# Replace the old code with the new code
++content = content.replace(old_code, new_code)
++
++# Write the modified content back
++with open('lib/matplotlib/colorbar.py', 'w') as f:
++    f.write(content)
++
++print("Applied fix to colorbar.py")
+diff --git a/lib/matplotlib/colorbar.py b/lib/matplotlib/colorbar.py
+index 966eb0760b..5b00f8b902 100644
+--- a/lib/matplotlib/colorbar.py
++++ b/lib/matplotlib/colorbar.py
+@@ -1102,8 +1102,18 @@ class Colorbar:
+ 
+         # transform from 0-1 to vmin-vmax:
+         if not self.norm.scaled():
+-            self.norm.vmin = 0
+-            self.norm.vmax = 1
++            # For norms that cannot handle vmin=0 (like LogNorm), use safe defaults
++            try:
++                # Try to set vmin=0, vmax=1 and see if the norm can handle it
++                test_vmin, test_vmax = 0, 1
++                self.norm._trf.transform([test_vmin, test_vmax])
++                self.norm.vmin = test_vmin
++                self.norm.vmax = test_vmax
++            except (ValueError, AttributeError):
++                # If the norm cannot handle vmin=0 or does not have _trf,
++                # use safer defaults
++                self.norm.vmin = 1e-7
++                self.norm.vmax = 1
+         self.norm.vmin, self.norm.vmax = mtransforms.nonsingular(
+             self.norm.vmin, self.norm.vmax, expander=0.1)
+         if (not isinstance(self.norm, colors.BoundaryNorm) and
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..780ef33fb3
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++# create some random data to fill a 2d plot
++rng = np.random.default_rng(0)
++img = rng.uniform(1, 5, (25, 25))
++
++# plot it
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img)
++cbar = fig.colorbar(plot, ax=ax)
++
++vmin = 1
++vmax = 5
++
++print("Before setting LogNorm:")
++print(f"plot.norm: {plot.norm}")
++print(f"plot.norm.vmin: {plot.norm.vmin}")
++print(f"plot.norm.vmax: {plot.norm.vmax}")
++
++try:
++    plot.norm = LogNorm(vmin, vmax)
++    plot.autoscale()
++    print("Success: LogNorm set without error")
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_normal_norm.py b/test_normal_norm.py
+new file mode 100644
+index 0000000000..80ec10c669
+--- /dev/null
++++ b/test_normal_norm.py
+@@ -0,0 +1,22 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import Normalize
++import numpy as np
++
++# create some random data to fill a 2d plot
++rng = np.random.default_rng(0)
++img = rng.uniform(1, 5, (25, 25))
++
++# plot it
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img)
++cbar = fig.colorbar(plot, ax=ax)
++
++print("Setting regular Normalize...")
++plot.norm = Normalize(vmin=1, vmax=5)
++plot.autoscale()
++print("Success: Regular Normalize set and autoscaled without error")
++
++# Test that the colorbar is properly updated
++print(f"Final norm: {plot.norm}")
++print(f"Final vmin: {plot.norm.vmin}")
++print(f"Final vmax: {plot.norm.vmax}")
+diff --git a/test_original_bug.py b/test_original_bug.py
+new file mode 100644
+index 0000000000..f312a0f9e9
+--- /dev/null
++++ b/test_original_bug.py
+@@ -0,0 +1,25 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++# create some random data to fill a 2d plot
++rng = np.random.default_rng(0)
++img = rng.uniform(1, 5, (25, 25))
++
++# plot it
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img)
++cbar = fig.colorbar(plot, ax=ax)
++
++vmin = 1
++vmax = 5
++
++print("Setting LogNorm...")
++plot.norm = LogNorm(vmin, vmax)
++plot.autoscale()
++print("Success: LogNorm set and autoscaled without error")
++
++# Test that the colorbar is properly updated
++print(f"Final norm: {plot.norm}")
++print(f"Final vmin: {plot.norm.vmin}")
++print(f"Final vmax: {plot.norm.vmax}")
+diff --git a/test_scaled_norm.py b/test_scaled_norm.py
+new file mode 100644
+index 0000000000..7c743d4c48
+--- /dev/null
++++ b/test_scaled_norm.py
+@@ -0,0 +1,26 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++# create some random data to fill a 2d plot
++rng = np.random.default_rng(0)
++img = rng.uniform(1, 5, (25, 25))
++
++# plot it with LogNorm already set with proper vmin/vmax
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img, norm=LogNorm(vmin=1, vmax=5))
++cbar = fig.colorbar(plot, ax=ax)
++
++print("Before autoscale:")
++print(f"norm.scaled(): {plot.norm.scaled()}")
++print(f"vmin: {plot.norm.vmin}")
++print(f"vmax: {plot.norm.vmax}")
++
++# This should not trigger the problematic code path since norm is already scaled
++plot.autoscale()
++print("Success: Autoscale on already scaled LogNorm worked")
++
++print("After autoscale:")
++print(f"norm.scaled(): {plot.norm.scaled()}")
++print(f"vmin: {plot.norm.vmin}")
++print(f"vmax: {plot.norm.vmax}")

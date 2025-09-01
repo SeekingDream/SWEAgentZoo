@@ -1,0 +1,124 @@
+diff --git a/sympy/utilities/iterables.py b/sympy/utilities/iterables.py
+index d96e76263b..7c137bca83 100644
+--- a/sympy/utilities/iterables.py
++++ b/sympy/utilities/iterables.py
+@@ -2085,7 +2085,7 @@ def has_variety(seq):
+     return False
+ 
+ 
+-def uniq(seq, result=None):
++def uniq(seq, result=None, _original_seq=None, _original_len=None):
+     """
+     Yield unique elements from ``seq`` as an iterator. The second
+     parameter ``result``  is used internally; it is not necessary to pass
+@@ -2106,13 +2106,49 @@ def uniq(seq, result=None):
+     >>> list(uniq([[1], [2, 1], [1]]))
+     [[1], [2, 1]]
+     """
++    # Set up size checking for the original sequence
++    if _original_seq is None and hasattr(seq, '__len__'):
++        _original_seq = seq
++        _original_len = len(seq)
++    
++    should_check_size = _original_seq is not None
++    
+     try:
+         seen = set()
+         result = result or []
+         for i, s in enumerate(seq):
++            # Check if original sequence size changed during iteration
++            if should_check_size and len(_original_seq) != _original_len:
++                raise RuntimeError("sequence changed size during iteration")
+             if not (s in seen or seen.add(s)):
+                 yield s
+     except TypeError:
++        # Check size change in exception handler too
++        if should_check_size and len(_original_seq) != _original_len:
++            raise RuntimeError("sequence changed size during iteration")
++        if s not in result:
++            yield s
++            result.append(s)
++        if hasattr(seq, '__getitem__'):
++            for s in uniq(seq[i + 1:], result, _original_seq, _original_len):
++                yield s
++        else:
++            for s in uniq(seq, result, _original_seq, _original_len):
++                yield s
++
++
++            raise RuntimeError("sequence changed size during iteration")
++        if s not in result:
++            yield s
++            result.append(s)
++        if hasattr(seq, '__getitem__'):
++            for s in uniq(seq[i + 1:], result):
++                yield s
++        else:
++            for s in uniq(seq, result):
++                yield s
++
++
+         if s not in result:
+             yield s
+             result.append(s)
+diff --git a/uniq_replacement_final.py b/uniq_replacement_final.py
+new file mode 100644
+index 0000000000..e9f1a886ec
+--- /dev/null
++++ b/uniq_replacement_final.py
+@@ -0,0 +1,55 @@
++def uniq(seq, result=None):
++    """
++    Yield unique elements from ``seq`` as an iterator. The second
++    parameter ``result``  is used internally; it is not necessary to pass
++    anything for this.
++
++    Examples
++    ========
++
++    >>> from sympy.utilities.iterables import uniq
++    >>> dat = [1, 4, 1, 5, 4, 2, 1, 2]
++    >>> type(uniq(dat)) in (list, tuple)
++    False
++
++    >>> list(uniq(dat))
++    [1, 4, 5, 2]
++    >>> list(uniq(x for x in dat))
++    [1, 4, 5, 2]
++    >>> list(uniq([[1], [2, 1], [1]]))
++    [[1], [2, 1]]
++    """
++    # Check if sequence has a length and track it for modification detection
++    has_len = hasattr(seq, '__len__')
++    if has_len:
++        original_len = len(seq)
++    
++    def check_size_change():
++        if has_len and len(seq) != original_len:
++            raise RuntimeError("sequence changed size during iteration")
++    
++    try:
++        seen = set()
++        result = result or []
++        for i, s in enumerate(seq):
++            check_size_change()
++            if not (s in seen or seen.add(s)):
++                yield s
++    except TypeError:
++        # Handle unhashable elements - continue with list-based approach
++        check_size_change()
++        if s not in result:
++            yield s
++            result.append(s)
++        if hasattr(seq, '__getitem__'):
++            # Continue processing remaining elements with size checking
++            for remaining_s in uniq(seq[i + 1:], result):
++                check_size_change()
++                yield remaining_s
++        else:
++            # For non-indexable sequences, restart with list-based approach
++            for remaining_s in uniq(seq, result):
++                check_size_change()
++                yield remaining_s
++
++

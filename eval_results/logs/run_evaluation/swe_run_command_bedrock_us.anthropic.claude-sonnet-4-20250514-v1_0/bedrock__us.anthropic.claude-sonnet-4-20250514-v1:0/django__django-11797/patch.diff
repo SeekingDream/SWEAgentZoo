@@ -1,0 +1,228 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index e287a6f55a..b8e05dfe80 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -107,10 +107,12 @@ class SQLCompiler:
+         # Note that even if the group_by is set, it is only the minimal
+         # set to group by. So, we need to add cols in select, order_by, and
+         # having into the select in any case.
+-        for expr, _, _ in select:
+-            cols = expr.get_group_by_cols()
+-            for col in cols:
+-                expressions.append(col)
++        # For subqueries with explicit GROUP BY, don't add SELECT columns
++        if not (hasattr(self.query, 'subquery') and self.query.subquery and self.query.group_by is not True):
++            for expr, _, _ in select:
++                cols = expr.get_group_by_cols()
++                for col in cols:
++                    expressions.append(col)
+         for expr, (sql, params, is_ref) in order_by:
+             # Skip References to the select clause, as all expressions in the
+             # select clause are already part of the group by.
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 8e55bd092d..1968b1aeed 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -452,7 +452,7 @@ class Query(BaseExpression):
+                     annotation for annotation in existing_annotations
+                     if getattr(annotation, 'contains_aggregate', True)
+                 )
+-                if inner_query.default_cols and has_existing_aggregate_annotations:
++                if inner_query.default_cols and has_existing_aggregate_annotations and not isinstance(inner_query.group_by, tuple):
+                     inner_query.group_by = (self.model._meta.pk.get_col(inner_query.get_initial_alias()),)
+                 inner_query.default_cols = False
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..bff0282a34
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,51 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth import models
++from django.db.models import Max
++
++# Create tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++print("Reproducing the issue...")
++
++# The original query that works correctly
++a = models.User.objects.filter(email__isnull=True).values('email').annotate(m=Max('id')).values('m')
++print("Original query (a.query):")
++print(a.query)
++print()
++
++print("Sliced query (a[:1].query):")
++print(a[:1].query)
++print()
++
++# The problematic query
++b = models.User.objects.filter(id=a[:1])
++print("Problematic query (b.query):")
++print(b.query)
++print()
++
++print("Expected: GROUP BY U0.\"email\"")
++print("Actual: GROUP BY U0.\"id\"")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..d8da5a85f5
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,60 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth import models
++from django.db.models import Max, Count
++
++# Create tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++print("=== Comprehensive Testing ===")
++
++# Test 1: Original issue - should preserve GROUP BY email
++print("\n1. Testing original issue:")
++a = models.User.objects.filter(email__isnull=True).values('email').annotate(m=Max('id')).values('m')
++b = models.User.objects.filter(id=a[:1])
++print("Subquery GROUP BY:", "GROUP BY U0.\"email\"" in str(b.query))
++print("Query:", b.query)
++
++# Test 2: Normal query without subquery - should still work
++print("\n2. Testing normal query:")
++c = models.User.objects.filter(email__isnull=True).values('email').annotate(m=Max('id'))
++print("Normal query GROUP BY:", "GROUP BY" in str(c.query))
++print("Query:", c.query)
++
++# Test 3: Query with group_by=True - should still work
++print("\n3. Testing query with group_by=True:")
++d = models.User.objects.annotate(count=Count('id'))
++print("Group by True query:", "GROUP BY" in str(d.query))
++print("Query:", d.query)
++
++# Test 4: Multiple values in GROUP BY
++print("\n4. Testing multiple values in GROUP BY:")
++e = models.User.objects.values('email', 'is_active').annotate(m=Max('id')).values('m')
++f = models.User.objects.filter(id=e[:1])
++print("Multiple GROUP BY preserved:", "GROUP BY U0.\"email\", U0.\"is_active\"" in str(f.query))
++print("Query:", f.query)
++
++print("\n=== All tests completed ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..04ba697a50
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,65 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth import models
++from django.db.models import Max, Count, Q
++
++# Create tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++print("=== Edge Case Testing ===")
++
++# Test 1: Nested subqueries
++print("\n1. Testing nested subqueries:")
++try:
++    inner = models.User.objects.filter(email__isnull=True).values('email').annotate(m=Max('id')).values('m')
++    middle = models.User.objects.filter(id=inner[:1])
++    outer = models.User.objects.filter(id__in=middle.values('id')[:1])
++    print("Nested subqueries work:", True)
++    print("Query:", outer.query)
++except Exception as e:
++    print("Nested subqueries failed:", e)
++
++# Test 2: Complex WHERE with subquery
++print("\n2. Testing complex WHERE with subquery:")
++try:
++    sub = models.User.objects.filter(is_active=True).values('email').annotate(m=Max('id')).values('m')
++    main = models.User.objects.filter(Q(id=sub[:1]) | Q(username='test'))
++    print("Complex WHERE works:", True)
++    print("Query:", main.query)
++except Exception as e:
++    print("Complex WHERE failed:", e)
++
++# Test 3: Subquery without explicit GROUP BY (should still work)
++print("\n3. Testing subquery without explicit GROUP BY:")
++try:
++    sub = models.User.objects.filter(is_active=True).values('id')[:1]
++    main = models.User.objects.filter(id=sub)
++    print("No GROUP BY subquery works:", True)
++    print("Query:", main.query)
++except Exception as e:
++    print("No GROUP BY subquery failed:", e)
++
++print("\n=== Edge case testing completed ===")

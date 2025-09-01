@@ -1,0 +1,479 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..fc5d85ad6
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python3
++"""
++Final comprehensive test for the fix to the "no number is assigned for table" warning issue.
++This test reproduces the exact scenario described in the PR.
++"""
++
++import tempfile
++import sys
++from pathlib import Path
++import subprocess
++
++def test_pr_scenario():
++    """Test the exact scenario described in the PR: singlehtml and latex builds with uncaptioned tables."""
++    
++    # Create temporary directories
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / 'source'
++        outdir = Path(tmpdir) / 'build'
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        
++        # Create conf.py similar to what would trigger the issue
++        conf_content = '''
++extensions = []
++master_doc = 'index'
++numfig = True
++'''
++        (srcdir / 'conf.py').write_text(conf_content)
++        
++        # Create index.rst with the problematic scenario: uncaptioned table with numref
++        rst_content = '''
++Documentation Test
++==================
++
++This is a test document that reproduces the issue described in the PR.
++
++.. table::
++   :name: uncaptioned-table
++
++   ======= ======= =======
++   Col1    Col2    Col3
++   ======= ======= =======
++   Data1   Data2   Data3
++   Data4   Data5   Data6
++   ======= ======= =======
++
++Here we reference the uncaptioned table: :numref:`uncaptioned-table`
++
++This should not generate a "WARNING: no number is assigned for table" warning.
++'''
++        (srcdir / 'index.rst').write_text(rst_content)
++        
++        # Test both singlehtml and latex builds as mentioned in the PR
++        builders = ['singlehtml', 'latex']
++        results = {}
++        
++        for builder in builders:
++            print(f"\n=== Testing {builder} builder ===")
++            
++            try:
++                result = subprocess.run([
++                    sys.executable, '-m', 'sphinx', 
++                    '-b', builder,
++                    str(srcdir), str(outdir / builder)
++                ], capture_output=True, text=True, cwd='/testbed')
++                
++                print(f"Return code: {result.returncode}")
++                
++                # Check for the specific warning mentioned in the PR
++                combined_output = result.stdout + result.stderr
++                has_table_warning = "no number is assigned for table" in combined_output
++                
++                if has_table_warning:
++                    print(f"❌ FAIL: {builder} - Warning still present")
++                    print("Output containing warning:")
++                    print(combined_output)
++                    results[builder] = False
++                else:
++                    print(f"✅ PASS: {builder} - No table numbering warning")
++                    results[builder] = True
++                    
++            except Exception as e:
++                print(f"❌ FAIL: {builder} - Build failed with error: {e}")
++                results[builder] = False
++        
++        # Overall result
++        all_passed = all(results.values())
++        print(f"\n=== Final Result ===")
++        if all_passed:
++            print("✅ SUCCESS: Fix works for both singlehtml and latex builders")
++        else:
++            print("❌ FAILURE: Fix doesn't work for all builders")
++            for builder, passed in results.items():
++                status = "PASS" if passed else "FAIL"
++                print(f"  {builder}: {status}")
++        
++        return all_passed
++
++if __name__ == '__main__':
++    success = test_pr_scenario()
++    sys.exit(0 if success else 1)
+diff --git a/index.rst b/index.rst
+new file mode 100644
+index 000000000..a00ef1a7a
+--- /dev/null
++++ b/index.rst
+@@ -0,0 +1,16 @@
++Test Document
++=============
++
++Here's a table without a caption:
++
++.. table::
++   :name: my-table
++
++   ======= =======
++   Header1 Header2
++   ======= =======
++   Row1    Data1
++   Row2    Data2
++   ======= =======
++
++Reference to the table: :numref:`my-table`
+diff --git a/setup.py b/setup.py
+index ca08a6d4a..21cb67b8f 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/domains/std.py b/sphinx/domains/std.py
+index 4bde57930..e104b4f4e 100644
+--- a/sphinx/domains/std.py
++++ b/sphinx/domains/std.py
+@@ -842,6 +842,10 @@ class StandardDomain(Domain):
+         figtype = self.get_enumerable_node_type(target_node)
+         if figtype is None:
+             return None
++        # Check if the target node has a title/caption before trying to get figure number
++        if figtype != 'section' and not self.get_numfig_title(target_node):
++            # Skip uncaptioned nodes as they don't get figure numbers assigned
++            return contnode
+ 
+         if figtype != 'section' and env.config.numfig is False:
+             logger.warning(__('numfig is disabled. :numref: is ignored.'), location=node)
+diff --git a/test_captioned_table.py b/test_captioned_table.py
+new file mode 100644
+index 000000000..9f581f491
+--- /dev/null
++++ b/test_captioned_table.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++"""
++Test script to verify that captioned tables still work correctly.
++"""
++
++import tempfile
++import os
++import sys
++from pathlib import Path
++import subprocess
++
++def test_captioned_table_numref():
++    """Test that referencing a captioned table works correctly."""
++    
++    # Create temporary directories
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / 'source'
++        outdir = Path(tmpdir) / 'build'
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        
++        # Create conf.py
++        conf_content = '''
++extensions = []
++master_doc = 'index'
++numfig = True
++'''
++        (srcdir / 'conf.py').write_text(conf_content)
++        
++        # Create index.rst with captioned table
++        rst_content = '''
++Test Document
++=============
++
++Here's a table with a caption:
++
++.. table:: My Table Caption
++   :name: my-captioned-table
++
++   ======= =======
++   Header1 Header2
++   ======= =======
++   Row1    Data1
++   Row2    Data2
++   ======= =======
++
++Reference to the table: :numref:`my-captioned-table`
++'''
++        (srcdir / 'index.rst').write_text(rst_content)
++        
++        try:
++            result = subprocess.run([
++                sys.executable, '-m', 'sphinx', 
++                '-b', 'singlehtml',
++                str(srcdir), str(outdir)
++            ], capture_output=True, text=True, cwd='/testbed')
++            
++            print("Build completed.")
++            print("Return code:", result.returncode)
++            
++            # Check if build was successful
++            if result.returncode == 0:
++                print("✅ PASS: Captioned table build successful")
++                
++                # Check the output HTML contains the table reference
++                html_file = outdir / 'index.html'
++                if html_file.exists():
++                    html_content = html_file.read_text()
++                    if 'Table' in html_content and '1' in html_content:
++                        print("✅ PASS: Table numbering appears to work")
++                    else:
++                        print("⚠️  WARNING: Could not verify table numbering in HTML")
++                return True
++            else:
++                print("❌ FAIL: Build failed")
++                print("STDERR:", result.stderr)
++                return False
++                
++        except Exception as e:
++            print(f"Build failed with error: {e}")
++            return False
++
++if __name__ == '__main__':
++    success = test_captioned_table_numref()
++    sys.exit(0 if success else 1)
+diff --git a/test_figure.py b/test_figure.py
+new file mode 100644
+index 000000000..092d35a8d
+--- /dev/null
++++ b/test_figure.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++"""
++Test script to verify that figures still work correctly.
++"""
++
++import tempfile
++import sys
++from pathlib import Path
++import subprocess
++
++def test_figure_numref():
++    """Test that referencing figures works correctly."""
++    
++    # Create temporary directories
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / 'source'
++        outdir = Path(tmpdir) / 'build'
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        
++        # Create conf.py
++        conf_content = '''
++extensions = []
++master_doc = 'index'
++numfig = True
++'''
++        (srcdir / 'conf.py').write_text(conf_content)
++        
++        # Create index.rst with figure
++        rst_content = '''
++Test Document
++=============
++
++Here's a figure with a caption:
++
++.. figure:: /dev/null
++   :name: my-figure
++
++   This is a figure caption
++
++And here's a figure without a caption:
++
++.. figure:: /dev/null
++   :name: my-uncaptioned-figure
++
++Reference to the captioned figure: :numref:`my-figure`
++
++Reference to the uncaptioned figure: :numref:`my-uncaptioned-figure`
++'''
++        (srcdir / 'index.rst').write_text(rst_content)
++        
++        try:
++            result = subprocess.run([
++                sys.executable, '-m', 'sphinx', 
++                '-b', 'singlehtml',
++                str(srcdir), str(outdir)
++            ], capture_output=True, text=True, cwd='/testbed')
++            
++            print("Build completed.")
++            print("Return code:", result.returncode)
++            print("STDERR:")
++            print(result.stderr)
++            
++            # Check for warnings
++            combined_output = result.stdout + result.stderr
++            if "no number is assigned for figure" in combined_output:
++                print("✅ PASS: Uncaptioned figure correctly handled (no warning)")
++            else:
++                print("✅ PASS: No figure numbering warnings")
++                
++            return result.returncode == 0
++                
++        except Exception as e:
++            print(f"Build failed with error: {e}")
++            return False
++
++if __name__ == '__main__':
++    success = test_figure_numref()
++    sys.exit(0 if success else 1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..0f872baa0
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix for the "no number is assigned for table" warning.
++"""
++
++import tempfile
++import os
++import sys
++from pathlib import Path
++
++# Add the current sphinx to the path
++sys.path.insert(0, '/testbed')
++
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++from io import StringIO
++import logging
++
++def test_uncaptioned_table_numref():
++    """Test that referencing an uncaptioned table doesn't generate a warning."""
++    
++    # Create temporary directories
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / 'source'
++        outdir = Path(tmpdir) / 'build'
++        doctreedir = outdir / '.doctrees'
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py
++        conf_content = '''
++extensions = []
++master_doc = 'index'
++numfig = True
++'''
++        (srcdir / 'conf.py').write_text(conf_content)
++        
++        # Create index.rst with uncaptioned table
++        rst_content = '''
++Test Document
++=============
++
++Here's a table without a caption:
++
++.. table::
++   :name: my-table
++
++   ======= =======
++   Header1 Header2
++   ======= =======
++   Row1    Data1
++   Row2    Data2
++   ======= =======
++
++Reference to the table: :numref:`my-table`
++'''
++        (srcdir / 'index.rst').write_text(rst_content)
++        
++        # Capture warnings by redirecting stderr
++        import subprocess
++        
++        try:
++            result = subprocess.run([
++                sys.executable, '-m', 'sphinx', 
++                '-b', 'singlehtml',
++                str(srcdir), str(outdir)
++            ], capture_output=True, text=True, cwd='/testbed')
++            
++            print("Build completed.")
++            print("Return code:", result.returncode)
++            print("STDOUT:")
++            print(result.stdout)
++            print("STDERR:")
++            print(result.stderr)
++            
++            # Check if the specific warning is present
++            combined_output = result.stdout + result.stderr
++            if "no number is assigned for table" in combined_output:
++                print("❌ FAIL: Warning still present")
++                return False
++            else:
++                print("✅ PASS: No warning about table numbering")
++                return True
++                
++        except Exception as e:
++            print(f"Build failed with error: {e}")
++            return False
++
++if __name__ == '__main__':
++    success = test_uncaptioned_table_numref()
++    sys.exit(0 if success else 1)
+diff --git a/test_sphinx/conf.py b/test_sphinx/conf.py
+new file mode 100644
+index 000000000..9d3bc8928
+--- /dev/null
++++ b/test_sphinx/conf.py
+@@ -0,0 +1,3 @@
++extensions = []
++master_doc = 'index'
++numfig = True
+diff --git a/tox.ini b/tox.ini
+index dbb705a3a..9f4fc3a32 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

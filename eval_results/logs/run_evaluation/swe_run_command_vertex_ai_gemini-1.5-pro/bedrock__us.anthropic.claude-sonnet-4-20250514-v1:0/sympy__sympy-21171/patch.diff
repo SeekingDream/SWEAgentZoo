@@ -1,0 +1,211 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..a3c05ca4bd
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,50 @@
++"""
++Final verification that the original issue is resolved.
++This reproduces the exact scenario from the PR description.
++"""
++from sympy import *
++from sympy.physics.continuum_mechanics import Beam
++
++print("=== Reproducing Original Issue ===")
++
++# Young's modulus
++E = symbols("E")
++# length of the beam
++L = symbols("L")
++# concentrated load at the end tip of the beam
++F = symbols("F")
++# square cross section
++B, H = symbols("B, H")
++I = B * H**3 / 12
++# numerical values (material: steel)
++d = {B: 1e-02, H: 1e-02, E: 210e09, L: 0.2, F: 100}
++
++b2 = Beam(L, E, I)
++b2.apply_load(-F, L / 2, -1)
++b2.apply_support(0, "fixed")
++R0, M0 = symbols("R_0, M_0")
++b2.solve_for_reaction_loads(R0, M0)
++
++print("Beam setup complete.")
++
++# This was the failing operation
++try:
++    shear_force_result = b2.shear_force()
++    print("✓ b2.shear_force() executed successfully")
++    
++    # The error occurred during LaTeX printing (e.g., in Jupyter display)
++    latex_output = latex(shear_force_result)
++    print("✓ LaTeX conversion successful")
++    print(f"✓ LaTeX output length: {len(latex_output)} characters")
++    
++    # Test that the LaTeX contains SingularityFunction representations
++    if "langle" in latex_output and "rangle" in latex_output:
++        print("✓ LaTeX output contains proper SingularityFunction formatting")
++    
++    print("\n=== SUCCESS: Original issue is resolved! ===")
++    
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++    print("\n=== FAILURE: Issue not resolved ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..90b07f10f3
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++from sympy import *
++from sympy.physics.continuum_mechanics import Beam
++
++# Young's modulus
++E = symbols("E")
++# length of the beam
++L = symbols("L")
++# concentrated load at the end tip of the beam
++F = symbols("F")
++# square cross section
++B, H = symbols("B, H")
++I = B * H**3 / 12
++# numerical values (material: steel)
++d = {B: 1e-02, H: 1e-02, E: 210e09, L: 0.2, F: 100}
++
++b2 = Beam(L, E, I)
++b2.apply_load(-F, L / 2, -1)
++b2.apply_support(0, "fixed")
++R0, M0 = symbols("R_0, M_0")
++b2.solve_for_reaction_loads(R0, M0)
++
++# This should trigger the error
++try:
++    result = b2.shear_force()
++    print("Shear force result:", result)
++    # Try to trigger LaTeX printing
++    from sympy import latex
++    latex_result = latex(result)
++    print("LaTeX conversion successful")
++except Exception as e:
++    print("Error occurred:", str(e))
++    import traceback
++    traceback.print_exc()
+diff --git a/sympy/printing/latex.py b/sympy/printing/latex.py
+index 43f9e6ad8d..b97d53582a 100644
+--- a/sympy/printing/latex.py
++++ b/sympy/printing/latex.py
+@@ -1968,10 +1968,12 @@ def _print_DiracDelta(self, expr, exp=None):
+             tex = r"\left(%s\right)^{%s}" % (tex, exp)
+         return tex
+ 
+-    def _print_SingularityFunction(self, expr):
++    def _print_SingularityFunction(self, expr, exp=None):
+         shift = self._print(expr.args[0] - expr.args[1])
+         power = self._print(expr.args[2])
+         tex = r"{\left\langle %s \right\rangle}^{%s}" % (shift, power)
++        if exp is not None:
++            tex = r"\left(%s\right)^{%s}" % (tex, exp)
+         return tex
+ 
+     def _print_Heaviside(self, expr, exp=None):
+diff --git a/test_singularity_function_latex.py b/test_singularity_function_latex.py
+new file mode 100644
+index 0000000000..2bf7d40e20
+--- /dev/null
++++ b/test_singularity_function_latex.py
+@@ -0,0 +1,55 @@
++from sympy import *
++from sympy.printing.latex import latex
++
++# Test basic SingularityFunction LaTeX printing
++x, a, n = symbols('x a n')
++sf = SingularityFunction(x, a, n)
++
++print("Testing basic SingularityFunction:")
++print("Expression:", sf)
++print("LaTeX:", latex(sf))
++print()
++
++# Test SingularityFunction raised to a power
++sf_power = sf**2
++print("Testing SingularityFunction raised to power:")
++print("Expression:", sf_power)
++print("LaTeX:", latex(sf_power))
++print()
++
++# Test SingularityFunction raised to a symbolic power
++m = symbols('m')
++sf_symbolic_power = sf**m
++print("Testing SingularityFunction raised to symbolic power:")
++print("Expression:", sf_symbolic_power)
++print("LaTeX:", latex(sf_symbolic_power))
++print()
++
++# Test more complex expression with SingularityFunction powers
++complex_expr = 3*sf**2 + sf**(n+1) - 2*sf
++print("Testing complex expression with SingularityFunction powers:")
++print("Expression:", complex_expr)
++print("LaTeX:", latex(complex_expr))
++print()
++
++# Test the original beam mechanics case
++from sympy.physics.continuum_mechanics import Beam
++
++E = symbols("E")
++L = symbols("L")
++F = symbols("F")
++B, H = symbols("B, H")
++I = B * H**3 / 12
++
++b2 = Beam(L, E, I)
++b2.apply_load(-F, L / 2, -1)
++b2.apply_support(0, "fixed")
++R0, M0 = symbols("R_0, M_0")
++b2.solve_for_reaction_loads(R0, M0)
++
++print("Testing original beam mechanics case:")
++result = b2.shear_force()
++print("Shear force computed successfully")
++latex_result = latex(result)
++print("LaTeX conversion successful")
++print("LaTeX length:", len(latex_result))
+diff --git a/test_singularity_power_fix.py b/test_singularity_power_fix.py
+new file mode 100644
+index 0000000000..deee9168c3
+--- /dev/null
++++ b/test_singularity_power_fix.py
+@@ -0,0 +1,31 @@
++from sympy import symbols, latex, SingularityFunction
++
++def test_singularity_function_power():
++    """Test that SingularityFunction can be raised to powers and printed in LaTeX"""
++    x, a, n, m = symbols('x a n m')
++    
++    # Test basic case
++    sf = SingularityFunction(x, a, n)
++    basic_latex = latex(sf)
++    print(f"Basic: {basic_latex}")
++    
++    # Test power case (this was failing before the fix)
++    sf_power = sf**2
++    power_latex = latex(sf_power)
++    print(f"Power: {power_latex}")
++    
++    # Test symbolic power
++    sf_symbolic = sf**m
++    symbolic_latex = latex(sf_symbolic)
++    print(f"Symbolic power: {symbolic_latex}")
++    
++    # Verify the format is correct
++    assert r"{\left\langle" in basic_latex
++    assert r"\right\rangle}" in basic_latex
++    assert r"\left(" in power_latex and r"\right)^{2}" in power_latex
++    assert r"\left(" in symbolic_latex and r"\right)^{m}" in symbolic_latex
++    
++    print("All power tests passed!")
++
++if __name__ == "__main__":
++    test_singularity_function_power()

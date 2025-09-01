@@ -1,0 +1,313 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 5ac2407ea3..0097e65e26 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -1837,15 +1837,28 @@ class QuerySet(AltersData):
+         inserted_rows = []
+         bulk_return = connection.features.can_return_rows_from_bulk_insert
+         for item in [objs[i : i + batch_size] for i in range(0, len(objs), batch_size)]:
+-            if bulk_return and on_conflict is None:
+-                inserted_rows.extend(
+-                    self._insert(
+-                        item,
+-                        fields=fields,
+-                        using=self.db,
+-                        returning_fields=self.model._meta.db_returning_fields,
++            if bulk_return and (on_conflict is None or on_conflict == OnConflict.UPDATE):
++                if on_conflict == OnConflict.UPDATE:
++                    inserted_rows.extend(
++                        self._insert(
++                            item,
++                            fields=fields,
++                            using=self.db,
++                            returning_fields=self.model._meta.db_returning_fields,
++                            on_conflict=on_conflict,
++                            update_fields=update_fields,
++                            unique_fields=unique_fields,
++                        )
++                    )
++                else:
++                    inserted_rows.extend(
++                        self._insert(
++                            item,
++                            fields=fields,
++                            using=self.db,
++                            returning_fields=self.model._meta.db_returning_fields,
++                        )
+                     )
+-                )
+             else:
+                 self._insert(
+                     item,
+diff --git a/test_bulk_create_issue.py b/test_bulk_create_issue.py
+new file mode 100644
+index 0000000000..0ba1e3e18b
+--- /dev/null
++++ b/test_bulk_create_issue.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the current behavior
++print("Testing bulk_create with update_conflicts...")
++
++# First, create some initial data
++initial_objs = [
++    TestModel(name="test1", value=1),
++    TestModel(name="test2", value=2),
++]
++
++# Test normal bulk_create (should return IDs)
++print("\n1. Normal bulk_create:")
++result = TestModel.objects.bulk_create(initial_objs)
++print(f"Returned objects: {len(result)}")
++print(f"First object ID: {result[0].pk if result else 'None'}")
++
++# Test bulk_create with update_conflicts (currently doesn't return IDs)
++print("\n2. bulk_create with update_conflicts:")
++update_objs = [
++    TestModel(name="test1", value=10),  # This should update existing
++    TestModel(name="test3", value=3),   # This should insert new
++]
++
++try:
++    result = TestModel.objects.bulk_create(
++        update_objs,
++        update_conflicts=True,
++        update_fields=['value'],
++        unique_fields=['name']
++    )
++    print(f"Returned objects: {len(result)}")
++    print(f"First object ID: {result[0].pk if result else 'None'}")
++    print(f"Second object ID: {result[1].pk if len(result) > 1 else 'None'}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n3. Checking actual data in database:")
++for obj in TestModel.objects.all():
++    print(f"ID: {obj.pk}, Name: {obj.name}, Value: {obj.value}")
++
+diff --git a/test_bulk_upsert_scenario.py b/test_bulk_upsert_scenario.py
+new file mode 100644
+index 0000000000..88d0309b47
+--- /dev/null
++++ b/test_bulk_upsert_scenario.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define a model similar to what might be used in a real bulk upsert scenario
++class Product(models.Model):
++    sku = models.CharField(max_length=50, unique=True)
++    name = models.CharField(max_length=200)
++    price = models.DecimalField(max_digits=10, decimal_places=2)
++    stock = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Product)
++
++print("=== Bulk Upsert Scenario Test ===")
++
++# Initial data
++initial_products = [
++    Product(sku="PROD001", name="Widget A", price=10.99, stock=100),
++    Product(sku="PROD002", name="Widget B", price=15.99, stock=50),
++]
++
++print("1. Creating initial products...")
++result = Product.objects.bulk_create(initial_products)
++print(f"Created {len(result)} products with IDs: {[p.pk for p in result]}")
++
++# Bulk upsert scenario - update existing and insert new
++upsert_data = [
++    Product(sku="PROD001", name="Widget A Updated", price=12.99, stock=80),  # Update existing
++    Product(sku="PROD002", name="Widget B Updated", price=17.99, stock=30),  # Update existing  
++    Product(sku="PROD003", name="Widget C", price=20.99, stock=25),         # Insert new
++    Product(sku="PROD004", name="Widget D", price=8.99, stock=200),         # Insert new
++]
++
++print("\n2. Performing bulk upsert...")
++upserted = Product.objects.bulk_create(
++    upsert_data,
++    update_conflicts=True,
++    update_fields=['name', 'price', 'stock'],
++    unique_fields=['sku']
++)
++
++print(f"Upserted {len(upserted)} products")
++print("Returned IDs and SKUs:")
++for product in upserted:
++    print(f"  ID: {product.pk}, SKU: {product.sku}")
++
++print("\n3. Final database state:")
++for product in Product.objects.all().order_by('sku'):
++    print(f"ID: {product.pk}, SKU: {product.sku}, Name: {product.name}, Price: ${product.price}, Stock: {product.stock}")
++
++# Verify that we can use the returned objects for further operations
++print("\n4. Using returned objects for further operations:")
++total_value = sum(p.price * p.stock for p in upserted if p.pk is not None)
++print(f"Total inventory value from upserted products: ${total_value}")
++
++print("\n=== Bulk upsert scenario completed successfully! ===")
++
+diff --git a/test_comprehensive_bulk_create.py b/test_comprehensive_bulk_create.py
+new file mode 100644
+index 0000000000..cdd3cfefe7
+--- /dev/null
++++ b/test_comprehensive_bulk_create.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++print("=== Comprehensive bulk_create test ===")
++
++# Test 1: Normal bulk_create (should return IDs)
++print("\n1. Normal bulk_create:")
++objs1 = [TestModel(name="normal1", value=1), TestModel(name="normal2", value=2)]
++result1 = TestModel.objects.bulk_create(objs1)
++print(f"Returned {len(result1)} objects with IDs: {[obj.pk for obj in result1]}")
++
++# Test 2: bulk_create with update_conflicts (should now return IDs)
++print("\n2. bulk_create with update_conflicts:")
++objs2 = [
++    TestModel(name="normal1", value=10),  # Update existing
++    TestModel(name="new1", value=3),     # Insert new
++]
++result2 = TestModel.objects.bulk_create(
++    objs2,
++    update_conflicts=True,
++    update_fields=['value'],
++    unique_fields=['name']
++)
++print(f"Returned {len(result2)} objects with IDs: {[obj.pk for obj in result2]}")
++
++# Test 3: bulk_create with ignore_conflicts (should still not return IDs for ignored)
++print("\n3. bulk_create with ignore_conflicts:")
++objs3 = [
++    TestModel(name="normal1", value=100),  # Should be ignored
++    TestModel(name="new2", value=4),      # Should be inserted
++]
++result3 = TestModel.objects.bulk_create(
++    objs3,
++    ignore_conflicts=True
++)
++print(f"Returned {len(result3)} objects with IDs: {[obj.pk for obj in result3]}")
++
++# Test 4: Verify final database state
++print("\n4. Final database state:")
++for obj in TestModel.objects.all().order_by('pk'):
++    print(f"ID: {obj.pk}, Name: {obj.name}, Value: {obj.value}")
++
++# Test 5: Test with empty list
++print("\n5. Empty list test:")
++result5 = TestModel.objects.bulk_create([], update_conflicts=True, update_fields=['value'], unique_fields=['name'])
++print(f"Empty list returned: {len(result5)} objects")
++
++print("\n=== All tests completed successfully! ===")
++

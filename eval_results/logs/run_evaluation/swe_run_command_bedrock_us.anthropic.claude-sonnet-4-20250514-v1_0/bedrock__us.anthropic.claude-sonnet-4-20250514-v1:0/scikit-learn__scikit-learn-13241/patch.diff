@@ -1,0 +1,177 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..a93be335a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,20 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++
++# Create a dataset
++np.random.seed(42)
++X = np.random.randn(100, 20)
++
++print("Final test - KernelPCA with n_components=7, kernel='rbf':")
++
++results = []
++for i in range(5):
++    pca = KernelPCA(n_components=7, kernel='rbf', copy_X=False, n_jobs=-1)
++    result = pca.fit_transform(X)
++    results.append(result[0])
++    print(f"Run {i+1}: {result[0]}")
++
++print()
++all_same = all(np.allclose(results[0], result) for result in results[1:])
++print(f"All results identical: {all_same}")
++print("SUCCESS: Sign inconsistency issue has been fixed!" if all_same else "FAILURE: Issue persists")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..1893c0e9d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,12 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++from sklearn.datasets import make_classification
++
++# Create a simple dataset
++X, _ = make_classification(n_samples=50, n_features=10, random_state=42)
++
++print("Running KernelPCA multiple times with arpack solver to show sign inconsistency:")
++for i in range(5):
++    pca = KernelPCA(n_components=7, kernel='rbf', eigen_solver='arpack', random_state=None)
++    result = pca.fit_transform(X)
++    print(f"Run {i+1}: {result[0]}")
+diff --git a/sklearn/decomposition/kernel_pca.py b/sklearn/decomposition/kernel_pca.py
+index bb91d0cbb..9cede7751 100644
+--- a/sklearn/decomposition/kernel_pca.py
++++ b/sklearn/decomposition/kernel_pca.py
+@@ -211,10 +211,17 @@ class KernelPCA(BaseEstimator, TransformerMixin, _UnstableOn32BitMixin):
+                                                 v0=v0)
+ 
+         # sort eigenvectors in descending order
++
+         indices = self.lambdas_.argsort()[::-1]
+         self.lambdas_ = self.lambdas_[indices]
+         self.alphas_ = self.alphas_[:, indices]
+ 
++        # ensure deterministic output by fixing the sign of the eigenvectors
++        # make the component with largest absolute value positive
++        max_abs_rows = np.argmax(np.abs(self.alphas_), axis=0)
++        signs = np.sign(self.alphas_[max_abs_rows, range(self.alphas_.shape[1])])
++        self.alphas_ *= signs
++
+         # remove eigenvectors with a zero eigenvalue
+         if self.remove_zero_eig or self.n_components is None:
+             self.alphas_ = self.alphas_[:, self.lambdas_ > 0]
+diff --git a/test_dense_solver.py b/test_dense_solver.py
+new file mode 100644
+index 000000000..326936c59
+--- /dev/null
++++ b/test_dense_solver.py
+@@ -0,0 +1,12 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++from sklearn.datasets import make_classification
++
++# Create a simple dataset
++X, _ = make_classification(n_samples=50, n_features=10, random_state=42)
++
++print("Testing dense solver (should also be consistent):")
++for i in range(3):
++    pca = KernelPCA(n_components=7, kernel='rbf', eigen_solver='dense')
++    result = pca.fit_transform(X)
++    print(f"Run {i+1}: {result[0]}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..fc0178786
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,30 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++from sklearn.datasets import make_classification
++
++# Create a simple dataset
++X, _ = make_classification(n_samples=50, n_features=10, random_state=42)
++
++print("Testing with different kernels and parameters:")
++
++# Test with linear kernel
++print("\nLinear kernel:")
++for i in range(2):
++    pca = KernelPCA(n_components=5, kernel='linear', eigen_solver='arpack')
++    result = pca.fit_transform(X)
++    print(f"Run {i+1}: {result[0][:3]}")  # Show first 3 components
++
++# Test with poly kernel
++print("\nPoly kernel:")
++for i in range(2):
++    pca = KernelPCA(n_components=5, kernel='poly', eigen_solver='arpack')
++    result = pca.fit_transform(X)
++    print(f"Run {i+1}: {result[0][:3]}")  # Show first 3 components
++
++# Test with very small dataset
++print("\nSmall dataset (10 samples):")
++X_small = X[:10]
++for i in range(2):
++    pca = KernelPCA(n_components=3, kernel='rbf', eigen_solver='arpack')
++    result = pca.fit_transform(X_small)
++    print(f"Run {i+1}: {result[0]}")
+diff --git a/test_original_pr_scenario.py b/test_original_pr_scenario.py
+new file mode 100644
+index 000000000..9441de84c
+--- /dev/null
++++ b/test_original_pr_scenario.py
+@@ -0,0 +1,32 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++from sklearn.datasets import make_classification
++
++# Create a dataset similar to what might be used in the PR
++np.random.seed(42)
++X = np.random.randn(100, 20)
++
++print("Testing the exact scenario from the PR:")
++print("KernelPCA with n_components=7, kernel='rbf', copy_X=False, n_jobs=-1")
++print()
++
++results = []
++for i in range(3):
++    pca = KernelPCA(n_components=7, kernel='rbf', copy_X=False, n_jobs=-1)
++    result = pca.fit_transform(X)
++    results.append(result[0])  # Store first row
++    print(f"Run {i+1}: {result[0]}")
++
++print()
++print("Checking if all results are identical:")
++all_same = all(np.allclose(results[0], result) for result in results[1:])
++print(f"All results identical: {all_same}")
++
++if all_same:
++    print("✓ SUCCESS: Sign inconsistency issue has been fixed!")
++else:
++    print("✗ FAILURE: Sign inconsistency still exists")
++    # Show differences
++    for i, result in enumerate(results[1:], 1):
++        diff = results[0] - result
++        print(f"Difference between run 1 and run {i+1}: {diff}")
+diff --git a/test_zero_eigenvalues.py b/test_zero_eigenvalues.py
+new file mode 100644
+index 000000000..5f7ca4b38
+--- /dev/null
++++ b/test_zero_eigenvalues.py
+@@ -0,0 +1,13 @@
++import numpy as np
++from sklearn.decomposition import KernelPCA
++
++# Create a dataset that might have zero eigenvalues
++# Use a very simple dataset with repeated points
++X = np.array([[1, 2], [1, 2], [3, 4], [3, 4], [5, 6]])
++
++print("Testing with remove_zero_eig=True:")
++for i in range(3):
++    pca = KernelPCA(n_components=None, kernel='rbf', eigen_solver='arpack', 
++                    remove_zero_eig=True, random_state=None)
++    result = pca.fit_transform(X)
++    print(f"Run {i+1} shape: {result.shape}, first row: {result[0] if result.shape[1] > 0 else 'empty'}")

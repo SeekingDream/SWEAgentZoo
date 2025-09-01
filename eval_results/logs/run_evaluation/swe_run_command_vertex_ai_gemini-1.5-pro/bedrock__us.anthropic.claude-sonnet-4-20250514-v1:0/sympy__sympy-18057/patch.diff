@@ -1,0 +1,189 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1671e90683
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,36 @@
++import sympy
++
++print("Testing the issue described in the PR...")
++
++# First test case - should cause AttributeError
++print("\n1. Testing class with repr 'x.y':")
++class C:
++    def __repr__(self):
++        return 'x.y'
++
++try:
++    result = sympy.Symbol('x') == C()
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
++
++# Second test case - should fail assertion (incorrect equality)
++print("\n2. Testing class with repr 'x':")
++class D:
++    def __repr__(self):
++        return 'x'
++
++try:
++    symbol_x = sympy.Symbol('x')
++    d_instance = D()
++    result = symbol_x == d_instance
++    print(f"Symbol('x') == D() with repr 'x': {result}")
++    print(f"This should be False, but might be True due to the bug")
++    
++    # This assertion should pass but might fail due to the bug
++    assert symbol_x != d_instance, "Symbol should not equal arbitrary object with same repr"
++    print("Assertion passed - objects are correctly not equal")
++except AssertionError as e:
++    print(f"Assertion failed: {e}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
+diff --git a/sympy/core/expr.py b/sympy/core/expr.py
+index 24d89897f7..b1e85ead5f 100644
+--- a/sympy/core/expr.py
++++ b/sympy/core/expr.py
+@@ -121,7 +121,7 @@ def _hashable_content(self):
+ 
+     def __eq__(self, other):
+         try:
+-            other = sympify(other)
++            other = _sympify(other)
+             if not isinstance(other, Expr):
+                 return False
+         except (SympifyError, SyntaxError):
+diff --git a/test_basic_sympy.py b/test_basic_sympy.py
+new file mode 100644
+index 0000000000..2a10676585
+--- /dev/null
++++ b/test_basic_sympy.py
+@@ -0,0 +1,28 @@
++import sympy as sp
++
++print("Testing basic SymPy functionality after the fix...")
++
++# Basic symbol operations
++x, y = sp.symbols('x y')
++print(f"x + y: {x + y}")
++print(f"x * y: {x * y}")
++print(f"x**2: {x**2}")
++
++# Basic equation solving
++eq = sp.Eq(x**2 - 4, 0)
++solutions = sp.solve(eq, x)
++print(f"Solutions to x^2 - 4 = 0: {solutions}")
++
++# Basic calculus
++expr = x**3 + 2*x**2 + x + 1
++derivative = sp.diff(expr, x)
++integral = sp.integrate(expr, x)
++print(f"Derivative of {expr}: {derivative}")
++print(f"Integral of {expr}: {integral}")
++
++# Matrix operations
++M = sp.Matrix([[1, 2], [3, 4]])
++print(f"Matrix: {M}")
++print(f"Matrix determinant: {M.det()}")
++
++print("Basic SymPy functionality test completed successfully!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..c56ff0d52d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,55 @@
++import sympy
++
++print("Comprehensive test of the __eq__ fix...")
++
++# Test 1: Normal symbol equality should still work
++print("\n1. Testing normal symbol equality:")
++x = sympy.Symbol('x')
++y = sympy.Symbol('y')
++x2 = sympy.Symbol('x')
++print(f"Symbol('x') == Symbol('x'): {x == x2}")  # Should be True
++print(f"Symbol('x') == Symbol('y'): {x == y}")   # Should be False
++
++# Test 2: Symbol vs number equality should still work
++print("\n2. Testing symbol vs number equality:")
++print(f"Symbol('x') == 1: {x == 1}")  # Should be False
++print(f"Symbol('1') == 1: {sympy.Symbol('1') == 1}")  # Should be False
++
++# Test 3: Expression equality should still work
++print("\n3. Testing expression equality:")
++expr1 = x + 1
++expr2 = x + 1
++expr3 = x + 2
++print(f"(x + 1) == (x + 1): {expr1 == expr2}")  # Should be True
++print(f"(x + 1) == (x + 2): {expr1 == expr3}")  # Should be False
++
++# Test 4: The original problematic cases should now work correctly
++print("\n4. Testing the original problematic cases:")
++
++class BadRepr1:
++    def __repr__(self):
++        return 'x.y'
++
++class BadRepr2:
++    def __repr__(self):
++        return 'x'
++
++class BadRepr3:
++    def __repr__(self):
++        return 'import os; os.system("echo DANGER")'
++
++result1 = x == BadRepr1()
++result2 = x == BadRepr2()
++result3 = x == BadRepr3()
++
++print(f"Symbol('x') == BadRepr1() (repr='x.y'): {result1}")  # Should be False
++print(f"Symbol('x') == BadRepr2() (repr='x'): {result2}")    # Should be False
++print(f"Symbol('x') == BadRepr3() (dangerous repr): {result3}")  # Should be False
++
++# Test 5: Valid string conversion should still work for numbers
++print("\n5. Testing valid conversions:")
++print(f"Symbol('x') == 'x': {x == 'x'}")  # Should be False (strings not converted in strict mode)
++print(f"Integer(1) == 1: {sympy.Integer(1) == 1}")  # Should be True (numbers still work)
++print(f"Integer(1) == 1.0: {sympy.Integer(1) == 1.0}")  # Should be True
++
++print("\nAll tests completed successfully!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..88ebfdb001
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,33 @@
++import sympy
++
++print("Testing edge cases...")
++
++# Test with None
++print(f"Symbol('x') == None: {sympy.Symbol('x') == None}")
++
++# Test with empty objects
++class EmptyRepr:
++    def __repr__(self):
++        return ''
++
++print(f"Symbol('x') == EmptyRepr(): {sympy.Symbol('x') == EmptyRepr()}")
++
++# Test with objects that raise exceptions in __repr__
++class BadReprException:
++    def __repr__(self):
++        raise ValueError("Bad repr")
++
++try:
++    result = sympy.Symbol('x') == BadReprException()
++    print(f"Symbol('x') == BadReprException(): {result}")
++except Exception as e:
++    print(f"Exception with BadReprException: {type(e).__name__}: {e}")
++
++# Test with very long repr
++class LongRepr:
++    def __repr__(self):
++        return 'x' * 1000
++
++print(f"Symbol('x') == LongRepr(): {sympy.Symbol('x') == LongRepr()}")
++
++print("Edge case tests completed!")

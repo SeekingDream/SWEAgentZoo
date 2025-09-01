@@ -1,0 +1,197 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..800d56030
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,27 @@
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++
++print(f"Python version: {sys.version}")
++print(f"Sklearn version: {sklearn.__version__}")
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++print("Testing LogisticRegressionCV with refit=False...")
++try:
++    model = LogisticRegressionCV(
++        cv=5,
++        solver='saga',
++        tol=1e-2,
++        refit=False
++    ).fit(X, y)
++    print("SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/sklearn/linear_model/logistic.py b/sklearn/linear_model/logistic.py
+index 1999f1dae..fb93bed68 100644
+--- a/sklearn/linear_model/logistic.py
++++ b/sklearn/linear_model/logistic.py
+@@ -2170,7 +2170,7 @@ class LogisticRegressionCV(LogisticRegression, BaseEstimator,
+                 # Take the best scores across every fold and the average of
+                 # all coefficients corresponding to the best scores.
+                 best_indices = np.argmax(scores, axis=1)
+-                if self.multi_class == 'ovr':
++                if multi_class == 'ovr':
+                     w = np.mean([coefs_paths[i, best_indices[i], :]
+                                  for i in range(len(folds))], axis=0)
+                 else:
+@@ -2181,7 +2181,7 @@ class LogisticRegressionCV(LogisticRegression, BaseEstimator,
+                 self.C_.append(np.mean(self.Cs_[best_indices_C]))
+ 
+                 best_indices_l1 = best_indices // len(self.Cs_)
+-                self.l1_ratio_.append(np.mean(l1_ratios_[best_indices_l1]))
++                self.l1_ratio_.append(np.mean([l1_ratios_[i] for i in best_indices_l1]) if len(l1_ratios_) > 1 else l1_ratios_[0])
+ 
+             if multi_class == 'multinomial':
+                 self.C_ = np.tile(self.C_, n_classes)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..bdd8a1da6
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,35 @@
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++def test_scenario(description, **kwargs):
++    print(f"\nTesting: {description}")
++    try:
++        np.random.seed(42)
++        X = np.random.normal(size=(100, 3))
++        beta = np.random.normal(size=3)
++        intercept = np.random.normal(size=None)
++        
++        if 'multiclass' in description.lower():
++            # Create 3-class problem
++            y = np.random.choice([0, 1, 2], size=100)
++        else:
++            # Binary classification
++            y = np.sign(intercept + X @ beta)
++        
++        model = LogisticRegressionCV(cv=3, refit=False, **kwargs)
++        model.fit(X, y)
++        print(f"  SUCCESS - C_: {model.C_}, l1_ratio_: {model.l1_ratio_}")
++        return True
++    except Exception as e:
++        print(f"  FAILED - {type(e).__name__}: {e}")
++        return False
++
++# Test different scenarios
++results = []
++results.append(test_scenario("Binary with saga solver", solver='saga', tol=1e-2))
++results.append(test_scenario("Binary with liblinear solver", solver='liblinear', tol=1e-2))
++results.append(test_scenario("Multiclass with saga solver", solver='saga', tol=1e-2))
++results.append(test_scenario("Binary with elasticnet penalty", solver='saga', penalty='elasticnet', l1_ratios=[0.1, 0.5, 0.9], tol=1e-2))
++results.append(test_scenario("Multiclass with elasticnet penalty", solver='saga', penalty='elasticnet', l1_ratios=[0.1, 0.5, 0.9], tol=1e-2))
++
++print(f"\n\nSummary: {sum(results)}/{len(results)} tests passed")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..875c832e2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,52 @@
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++def test_refit_true():
++    """Test that refit=True still works (regression test)"""
++    print("Testing refit=True (should still work)...")
++    try:
++        np.random.seed(42)
++        X = np.random.normal(size=(100, 3))
++        beta = np.random.normal(size=3)
++        intercept = np.random.normal(size=None)
++        y = np.sign(intercept + X @ beta)
++        
++        model = LogisticRegressionCV(cv=3, refit=True, solver='saga', tol=1e-2)
++        model.fit(X, y)
++        print(f"  SUCCESS - C_: {model.C_}, coef_ shape: {model.coef_.shape}")
++        return True
++    except Exception as e:
++        print(f"  FAILED - {type(e).__name__}: {e}")
++        return False
++
++def test_different_multi_class_settings():
++    """Test different multi_class parameter values"""
++    print("\nTesting different multi_class settings...")
++    results = []
++    
++    for multi_class in ['auto', 'ovr', 'multinomial']:
++        try:
++            np.random.seed(42)
++            X = np.random.normal(size=(100, 3))
++            y = np.random.choice([0, 1, 2], size=100)
++            
++            # Skip multinomial with liblinear (not supported)
++            solver = 'saga' if multi_class == 'multinomial' else 'liblinear'
++            
++            model = LogisticRegressionCV(cv=3, refit=False, multi_class=multi_class, 
++                                       solver=solver, tol=1e-2)
++            model.fit(X, y)
++            print(f"  SUCCESS - multi_class={multi_class}, solver={solver}")
++            results.append(True)
++        except Exception as e:
++            print(f"  FAILED - multi_class={multi_class}: {type(e).__name__}: {e}")
++            results.append(False)
++    
++    return results
++
++# Run tests
++results = []
++results.append(test_refit_true())
++results.extend(test_different_multi_class_settings())
++
++print(f"\nEdge case tests: {sum(results)}/{len(results)} passed")
+diff --git a/test_original_pr.py b/test_original_pr.py
+new file mode 100644
+index 000000000..f38849d2b
+--- /dev/null
++++ b/test_original_pr.py
+@@ -0,0 +1,37 @@
++"""
++Test the exact code from the PR description to ensure it's fixed
++"""
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++
++print("Testing the exact code from the PR description...")
++print(f"Python version: {sys.version}")
++print(f"Sklearn version: {sklearn.__version__}")
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++try:
++    model = LogisticRegressionCV(
++        cv=5,
++        solver='saga', # same error with 'liblinear'
++        tol=1e-2,
++        refit=False
++    ).fit(X, y)
++    
++    print("SUCCESS: No error thrown!")
++    print(f"Model fitted successfully:")
++    print(f"  - C_: {model.C_}")
++    print(f"  - l1_ratio_: {model.l1_ratio_}")
++    print(f"  - coef_ shape: {model.coef_.shape}")
++    print(f"  - intercept_ shape: {model.intercept_.shape}")
++    
++except Exception as e:
++    print(f"FAILED: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()

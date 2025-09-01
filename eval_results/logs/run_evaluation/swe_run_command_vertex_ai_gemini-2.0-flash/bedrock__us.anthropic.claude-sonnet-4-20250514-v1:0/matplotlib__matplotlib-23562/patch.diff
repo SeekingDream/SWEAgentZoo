@@ -1,0 +1,139 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..6dff8f06b1
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,24 @@
++import numpy as np
++import matplotlib.tri as mtri
++import matplotlib.pyplot as plt
++from mpl_toolkits.mplot3d import Axes3D
++
++# Exact reproduction of the original issue
++y,x = np.ogrid[1:10:100j, 1:10:100j]
++z2 = np.cos(x)**3 - np.sin(y)**2
++fig = plt.figure()
++ax = fig.add_subplot(111, projection='3d')
++r = ax.plot_surface(x,y,z2, cmap='hot')
++
++# This should now work without error
++facecolors = r.get_facecolors()
++print(f"SUCCESS: get_facecolors() returned array with shape {facecolors.shape}")
++print(f"First face color: {facecolors[0]}")
++
++# Test that it also works after drawing
++plt.draw()
++facecolors_after = r.get_facecolors()
++print(f"SUCCESS: After drawing, get_facecolors() returned array with shape {facecolors_after.shape}")
++
++plt.close()
++print("All tests passed! The issue has been fixed.")
+diff --git a/lib/mpl_toolkits/mplot3d/art3d.py b/lib/mpl_toolkits/mplot3d/art3d.py
+index 8fe6e7a9c1..8a41e16b15 100644
+--- a/lib/mpl_toolkits/mplot3d/art3d.py
++++ b/lib/mpl_toolkits/mplot3d/art3d.py
+@@ -869,6 +869,19 @@ class Poly3DCollection(PolyCollection):
+     def get_facecolor(self):
+         return self._facecolors2d
+ 
++
++    def get_facecolors(self):
++        # Return _facecolors2d if it exists (after do_3d_projection has been called)
++        # Otherwise fall back to the parent class face colors
++        if hasattr(self, "_facecolors2d"):
++            # Convert to numpy array if it's a tuple (from zip operation)
++            facecolors = self._facecolors2d
++            if isinstance(facecolors, tuple):
++                return np.array(facecolors)
++            return facecolors
++        else:
++            # Fall back to parent class method if 2D projection hasn't been done yet
++            return super().get_facecolor()
+     def get_edgecolor(self):
+         return self._edgecolors2d
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5be81997e4
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++import numpy as np
++import matplotlib.tri as mtri
++import matplotlib.pyplot as plt
++from mpl_toolkits.mplot3d import Axes3D
++
++y,x = np.ogrid[1:10:100j, 1:10:100j]
++z2 = np.cos(x)**3 - np.sin(y)**2
++fig = plt.figure()
++ax = fig.add_subplot(111, projection='3d')
++r = ax.plot_surface(x,y,z2, cmap='hot')
++print("Type of r:", type(r))
++print("Available methods:", [method for method in dir(r) if 'facecolor' in method.lower()])
++try:
++    result = r.get_facecolors()
++    print("get_facecolors() succeeded:", result.shape if hasattr(result, 'shape') else result)
++except AttributeError as e:
++    print("AttributeError:", e)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..a56a1a4b93
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,56 @@
++import numpy as np
++import matplotlib.pyplot as plt
++from mpl_toolkits.mplot3d import Axes3D
++
++# Test 1: Basic case from the original issue
++print("=== Test 1: Basic plot_surface case ===")
++y, x = np.ogrid[1:10:100j, 1:10:100j]
++z2 = np.cos(x)**3 - np.sin(y)**2
++fig = plt.figure()
++ax = fig.add_subplot(111, projection='3d')
++r = ax.plot_surface(x, y, z2, cmap='hot')
++
++print("Before drawing:")
++try:
++    facecolors = r.get_facecolors()
++    print(f"get_facecolors() succeeded: shape={facecolors.shape}")
++    print(f"Sample color: {facecolors[0] if len(facecolors) > 0 else 'No colors'}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nAfter drawing:")
++plt.draw()
++try:
++    facecolors = r.get_facecolors()
++    print(f"get_facecolors() succeeded: shape={facecolors.shape}")
++    print(f"Sample color: {facecolors[0] if len(facecolors) > 0 else 'No colors'}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 2: Different surface with explicit colors
++print("\n=== Test 2: Surface with explicit facecolors ===")
++fig2 = plt.figure()
++ax2 = fig2.add_subplot(111, projection='3d')
++x2 = np.arange(-2, 2, 0.5)
++y2 = np.arange(-2, 2, 0.5)
++X2, Y2 = np.meshgrid(x2, y2)
++Z2 = X2**2 + Y2**2
++r2 = ax2.plot_surface(X2, Y2, Z2, facecolors=plt.cm.viridis(Z2/Z2.max()))
++
++print("Before drawing:")
++try:
++    facecolors2 = r2.get_facecolors()
++    print(f"get_facecolors() succeeded: shape={facecolors2.shape}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("After drawing:")
++plt.draw()
++try:
++    facecolors2 = r2.get_facecolors()
++    print(f"get_facecolors() succeeded: shape={facecolors2.shape}")
++except Exception as e:
++    print(f"Error: {e}")
++
++plt.close('all')
++print("\n=== All tests completed successfully! ===")

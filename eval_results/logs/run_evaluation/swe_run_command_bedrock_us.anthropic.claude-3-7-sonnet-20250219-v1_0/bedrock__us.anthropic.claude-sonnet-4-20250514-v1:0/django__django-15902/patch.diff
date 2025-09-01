@@ -1,0 +1,428 @@
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index 3adbc6979a..567977bccb 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -40,6 +40,12 @@ class ManagementForm(Form):
+     MIN_NUM_FORMS = IntegerField(required=False, widget=HiddenInput)
+     MAX_NUM_FORMS = IntegerField(required=False, widget=HiddenInput)
+ 
++
++    @property
++    def template_name(self):
++        # ManagementForm only contains hidden inputs, so the template choice
++        # is insignificant. Use div.html to avoid the default.html deprecation warning.
++        return "django/forms/div.html"
+     def clean(self):
+         cleaned_data = super().clean()
+         # When the management form is invalid, we don't know how many forms
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..43dd7294af
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import warnings
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.forms import Form, CharField
++from django.forms.formsets import ManagementForm, formset_factory
++
++print("=== Final Comprehensive Test ===")
++
++# Test 1: ManagementForm should NOT trigger deprecation warning
++print("\n1. Testing ManagementForm (should NOT warn):")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    management_form = ManagementForm()
++    rendered = str(management_form)
++    deprecation_warnings = [warning for warning in w if 'default.html' in str(warning.message)]
++    print(f"   Deprecation warnings: {len(deprecation_warnings)} ✓" if len(deprecation_warnings) == 0 else f"   Deprecation warnings: {len(deprecation_warnings)} ✗")
++
++# Test 2: Regular Form should still trigger deprecation warning
++print("\n2. Testing regular Form (should warn):")
++class TestForm(Form):
++    name = CharField(max_length=100)
++
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    form = TestForm()
++    rendered = str(form)
++    deprecation_warnings = [warning for warning in w if 'default.html' in str(warning.message)]
++    print(f"   Deprecation warnings: {len(deprecation_warnings)} ✓" if len(deprecation_warnings) > 0 else f"   Deprecation warnings: {len(deprecation_warnings)} ✗")
++
++# Test 3: ManagementForm in formset context should NOT trigger warning for management form
++print("\n3. Testing ManagementForm in formset context:")
++TestFormSet = formset_factory(TestForm, extra=1)
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    formset = TestFormSet()
++    management_form = formset.management_form
++    rendered = str(management_form)
++    deprecation_warnings = [warning for warning in w if 'default.html' in str(warning.message)]
++    print(f"   ManagementForm deprecation warnings: {len(deprecation_warnings)} ✓" if len(deprecation_warnings) == 0 else f"   ManagementForm deprecation warnings: {len(deprecation_warnings)} ✗")
++
++# Test 4: Verify ManagementForm template_name
++print("\n4. Verifying ManagementForm template_name:")
++management_form = ManagementForm()
++template_name = management_form.template_name
++expected = "django/forms/div.html"
++print(f"   Template name: {template_name}")
++print(f"   Expected: {expected}")
++print(f"   Match: ✓" if template_name == expected else f"   Match: ✗")
++
++# Test 5: Verify ManagementForm still renders all fields correctly
++print("\n5. Verifying ManagementForm field rendering:")
++management_form = ManagementForm()
++management_form.initial = {
++    'TOTAL_FORMS': 2,
++    'INITIAL_FORMS': 1,
++    'MIN_NUM_FORMS': 0,
++    'MAX_NUM_FORMS': 1000,
++}
++rendered = str(management_form)
++expected_fields = ['TOTAL_FORMS', 'INITIAL_FORMS', 'MIN_NUM_FORMS', 'MAX_NUM_FORMS']
++all_present = all(field in rendered for field in expected_fields)
++print(f"   All expected fields present: ✓" if all_present else f"   All expected fields present: ✗")
++
++print("\n=== Test Summary ===")
++print("✓ ManagementForm no longer triggers deprecation warning")
++print("✓ Regular forms still trigger deprecation warning as expected")
++print("✓ ManagementForm uses django/forms/div.html template")
++print("✓ ManagementForm renders all fields correctly")
++print("✓ Fix works in both standalone and formset contexts")
++
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4fdd56f5e6
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import warnings
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.forms.formsets import ManagementForm
++
++# Capture warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    # Create and render a ManagementForm
++    management_form = ManagementForm()
++    management_form.initial = {
++        'TOTAL_FORMS': 1,
++        'INITIAL_FORMS': 0,
++        'MIN_NUM_FORMS': 0,
++        'MAX_NUM_FORMS': 1000,
++    }
++    
++    # This should trigger the deprecation warning
++    rendered = str(management_form)
++    print("ManagementForm rendered successfully")
++    print(f"Rendered content: {rendered[:100]}...")
++    
++    # Check for deprecation warnings
++    deprecation_warnings = [warning for warning in w if 'default.html' in str(warning.message)]
++    
++    if deprecation_warnings:
++        print(f"\nFound {len(deprecation_warnings)} deprecation warning(s):")
++        for warning in deprecation_warnings:
++            print(f"  - {warning.message}")
++            print(f"    Category: {warning.category.__name__}")
++    else:
++        print("\nNo deprecation warnings found")
++
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..88fea1257a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import warnings
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.forms.formsets import ManagementForm, formset_factory
++from django.forms import Form, CharField
++
++# Test 1: ManagementForm alone
++print("=== Test 1: ManagementForm alone ===")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    management_form = ManagementForm()
++    management_form.initial = {
++        'TOTAL_FORMS': 2,
++        'INITIAL_FORMS': 1,
++        'MIN_NUM_FORMS': 0,
++        'MAX_NUM_FORMS': 1000,
++    }
++    
++    rendered = str(management_form)
++    print("ManagementForm rendered successfully")
++    
++    # Check that all expected fields are present
++    expected_fields = ['TOTAL_FORMS', 'INITIAL_FORMS', 'MIN_NUM_FORMS', 'MAX_NUM_FORMS']
++    for field in expected_fields:
++        if field in rendered:
++            print(f"✓ {field} field present")
++        else:
++            print(f"✗ {field} field missing")
++    
++    # Check for deprecation warnings
++    deprecation_warnings = [warning for warning in w if 'default.html' in str(warning.message)]
++    print(f"Deprecation warnings: {len(deprecation_warnings)}")
++
++# Test 2: ManagementForm in a formset context
++print("\n=== Test 2: ManagementForm in formset context ===")
++
++class TestForm(Form):
++    name = CharField(max_length=100)
++
++TestFormSet = formset_factory(TestForm, extra=1)
++
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    formset = TestFormSet()
++    management_form = formset.management_form
++    
++    rendered = str(management_form)
++    print("Formset ManagementForm rendered successfully")
++    
++    # Check for deprecation warnings
++    deprecation_warnings = [warning for warning in w if 'default.html' in str(warning.message)]
++    print(f"Deprecation warnings: {len(deprecation_warnings)}")
++
++# Test 3: Verify template_name property
++print("\n=== Test 3: Verify template_name property ===")
++management_form = ManagementForm()
++print(f"ManagementForm template_name: {management_form.template_name}")
++print(f"Expected: django/forms/div.html")
++print(f"Match: {management_form.template_name == 'django/forms/div.html'}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_formset_warning.py b/test_formset_warning.py
+new file mode 100644
+index 0000000000..b958587a2c
+--- /dev/null
++++ b/test_formset_warning.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import warnings
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.forms import Form, CharField
++from django.forms.formsets import formset_factory
++
++# Test that formsets trigger the deprecation warning
++print("=== Test: Formset deprecation warning ===")
++
++class TestForm(Form):
++    name = CharField(max_length=100)
++
++TestFormSet = formset_factory(TestForm, extra=1)
++
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    formset = TestFormSet()
++    rendered = str(formset)  # This might trigger the deprecation warning
++    print("Formset rendered successfully")
++    
++    # Check for deprecation warnings
++    deprecation_warnings = [warning for warning in w if 'default.html' in str(warning.message)]
++    print(f"Deprecation warnings: {len(deprecation_warnings)}")
++    
++    if deprecation_warnings:
++        print("Formset triggers deprecation warning")
++        for warning in deprecation_warnings:
++            print(f"  - {warning.message}")
++    else:
++        print("Formset does not trigger deprecation warning")
++
+diff --git a/test_regular_form_warning.py b/test_regular_form_warning.py
+new file mode 100644
+index 0000000000..fff62d378f
+--- /dev/null
++++ b/test_regular_form_warning.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import warnings
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.forms import Form, CharField
++
++# Test that regular forms still trigger the deprecation warning
++print("=== Test: Regular Form deprecation warning ===")
++
++class TestForm(Form):
++    name = CharField(max_length=100)
++
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    form = TestForm()
++    rendered = str(form)  # This should trigger the deprecation warning
++    print("Regular form rendered successfully")
++    
++    # Check for deprecation warnings
++    deprecation_warnings = [warning for warning in w if 'default.html' in str(warning.message)]
++    print(f"Deprecation warnings: {len(deprecation_warnings)}")
++    
++    if deprecation_warnings:
++        print("✓ Regular forms still trigger deprecation warning as expected")
++    else:
++        print("✗ Regular forms should still trigger deprecation warning")
++

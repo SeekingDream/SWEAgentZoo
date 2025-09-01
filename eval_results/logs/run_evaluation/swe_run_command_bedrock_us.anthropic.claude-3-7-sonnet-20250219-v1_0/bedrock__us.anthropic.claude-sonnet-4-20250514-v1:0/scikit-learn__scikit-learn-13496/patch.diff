@@ -1,0 +1,225 @@
+diff --git a/sklearn/ensemble/iforest.py b/sklearn/ensemble/iforest.py
+index 8a1bd3625..f42c80532 100644
+--- a/sklearn/ensemble/iforest.py
++++ b/sklearn/ensemble/iforest.py
+@@ -120,6 +120,11 @@ class IsolationForest(BaseBagging, OutlierMixin):
+     verbose : int, optional (default=0)
+         Controls the verbosity of the tree building process.
+ 
++    warm_start : bool, optional (default=False)
++        When set to ``True``, reuse the solution of the previous call to fit
++        and add more estimators to the ensemble, otherwise, just fit a whole
++        new forest. See :term:`the Glossary <warm_start>`.
++
+ 
+     Attributes
+     ----------
+@@ -173,7 +178,8 @@ class IsolationForest(BaseBagging, OutlierMixin):
+                  n_jobs=None,
+                  behaviour='old',
+                  random_state=None,
+-                 verbose=0):
++                 verbose=0,
++                 warm_start=False):
+         super().__init__(
+             base_estimator=ExtraTreeRegressor(
+                 max_features=1,
+@@ -187,7 +193,8 @@ class IsolationForest(BaseBagging, OutlierMixin):
+             max_features=max_features,
+             n_jobs=n_jobs,
+             random_state=random_state,
+-            verbose=verbose)
++            verbose=verbose,
++            warm_start=warm_start)
+ 
+         self.behaviour = behaviour
+         self.contamination = contamination
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 000000000..05de2c201
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,27 @@
++# Final verification test
++from sklearn.ensemble import IsolationForest
++import numpy as np
++
++# Test basic functionality
++X = np.random.randn(50, 3)
++
++# Test 1: Default behavior
++clf1 = IsolationForest(n_estimators=5, random_state=42)
++print(f"Default warm_start: {clf1.warm_start}")
++clf1.fit(X)
++scores1 = clf1.decision_function(X)
++print(f"Decision function works: {len(scores1) == len(X)}")
++
++# Test 2: With warm_start=True
++clf2 = IsolationForest(n_estimators=5, random_state=42, warm_start=True)
++print(f"Explicit warm_start: {clf2.warm_start}")
++clf2.fit(X)
++clf2.n_estimators = 8
++clf2.fit(X)
++scores2 = clf2.decision_function(X)
++print(f"Warm start functionality works: {len(clf2.estimators_) == 8}")
++
++# Test 3: Verify it's properly integrated
++print(f"IsolationForest has warm_start attribute: {hasattr(IsolationForest(), 'warm_start')}")
++
++print("All final verification tests passed!")
+diff --git a/test_warm_start.py b/test_warm_start.py
+new file mode 100644
+index 000000000..702822f6a
+--- /dev/null
++++ b/test_warm_start.py
+@@ -0,0 +1,23 @@
++import numpy as np
++from sklearn.ensemble import IsolationForest
++
++# Test current behavior - warm_start should be inherited but not exposed
++X = np.random.randn(100, 4)
++
++# Test 1: Check if warm_start attribute exists after initialization
++clf = IsolationForest(n_estimators=10, random_state=42)
++print("Has warm_start attribute:", hasattr(clf, 'warm_start'))
++if hasattr(clf, 'warm_start'):
++    print("Default warm_start value:", clf.warm_start)
++
++# Test 2: Try to set warm_start manually and see if it works
++clf.warm_start = True
++clf.fit(X)
++print("Number of estimators after first fit:", len(clf.estimators_))
++
++# Increase n_estimators and fit again
++clf.n_estimators = 15
++clf.fit(X)
++print("Number of estimators after second fit:", len(clf.estimators_))
++
++print("Test completed successfully!")
+diff --git a/test_warm_start_comprehensive.py b/test_warm_start_comprehensive.py
+new file mode 100644
+index 000000000..a80ebe0f3
+--- /dev/null
++++ b/test_warm_start_comprehensive.py
+@@ -0,0 +1,73 @@
++import numpy as np
++from sklearn.ensemble import IsolationForest
++
++# Comprehensive test for warm_start functionality
++X = np.random.randn(100, 4)
++
++print("=== Comprehensive warm_start tests ===")
++
++# Test 1: Verify that warm_start=True reuses estimators
++print("\n1. Testing that warm_start=True reuses existing estimators")
++clf = IsolationForest(n_estimators=5, random_state=42, warm_start=True)
++clf.fit(X)
++first_estimators = clf.estimators_.copy()
++print(f"First fit: {len(first_estimators)} estimators")
++
++# Increase n_estimators and fit again
++clf.n_estimators = 8
++clf.fit(X)
++print(f"Second fit: {len(clf.estimators_)} estimators")
++
++# Check if the first 5 estimators are the same (reused)
++estimators_reused = all(
++    first_est is second_est 
++    for first_est, second_est in zip(first_estimators, clf.estimators_[:5])
++)
++print(f"First 5 estimators reused: {estimators_reused}")
++
++# Test 2: Verify that warm_start=False creates new estimators
++print("\n2. Testing that warm_start=False creates new estimators")
++clf2 = IsolationForest(n_estimators=5, random_state=42, warm_start=False)
++clf2.fit(X)
++first_estimators_2 = clf2.estimators_.copy()
++print(f"First fit: {len(first_estimators_2)} estimators")
++
++clf2.n_estimators = 8
++clf2.fit(X)
++print(f"Second fit: {len(clf2.estimators_)} estimators")
++
++# Check if estimators are different (not reused)
++estimators_different = not any(
++    first_est is second_est 
++    for first_est in first_estimators_2 
++    for second_est in clf2.estimators_
++)
++print(f"All estimators are new: {estimators_different}")
++
++# Test 3: Test decreasing n_estimators with warm_start=True
++print("\n3. Testing decreasing n_estimators with warm_start=True")
++clf3 = IsolationForest(n_estimators=10, random_state=42, warm_start=True)
++clf3.fit(X)
++print(f"Initial fit: {len(clf3.estimators_)} estimators")
++
++try:
++    clf3.n_estimators = 5  # Decrease
++    clf3.fit(X)
++    print("ERROR: Should have raised ValueError")
++except ValueError as e:
++    print(f"Correctly raised ValueError: {str(e)[:50]}...")
++
++# Test 4: Test same n_estimators with warm_start=True
++print("\n4. Testing same n_estimators with warm_start=True")
++clf4 = IsolationForest(n_estimators=5, random_state=42, warm_start=True)
++clf4.fit(X)
++print(f"First fit: {len(clf4.estimators_)} estimators")
++
++import warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    clf4.fit(X)  # Same n_estimators
++    warm_start_warning = any("Warm-start fitting without increasing n_estimators" in str(warning.message) for warning in w)
++    print(f"Warning about no new trees: {warm_start_warning}")
++
++print("\nAll comprehensive tests completed!")
+diff --git a/test_warm_start_updated.py b/test_warm_start_updated.py
+new file mode 100644
+index 000000000..5517d2ba5
+--- /dev/null
++++ b/test_warm_start_updated.py
+@@ -0,0 +1,42 @@
++import numpy as np
++from sklearn.ensemble import IsolationForest
++
++# Test the updated IsolationForest with warm_start parameter
++X = np.random.randn(100, 4)
++
++print("=== Testing IsolationForest with warm_start parameter ===")
++
++# Test 1: Check if warm_start can be set in constructor
++print("\n1. Testing constructor with warm_start=True")
++clf = IsolationForest(n_estimators=10, random_state=42, warm_start=True)
++print("warm_start value:", clf.warm_start)
++
++# Test 2: Test warm_start functionality
++print("\n2. Testing warm_start functionality")
++clf.fit(X)
++print("Number of estimators after first fit:", len(clf.estimators_))
++
++# Increase n_estimators and fit again
++clf.n_estimators = 15
++clf.fit(X)
++print("Number of estimators after second fit:", len(clf.estimators_))
++
++# Test 3: Test default behavior (warm_start=False)
++print("\n3. Testing default behavior (warm_start=False)")
++clf2 = IsolationForest(n_estimators=10, random_state=42)
++print("Default warm_start value:", clf2.warm_start)
++clf2.fit(X)
++print("Number of estimators after first fit:", len(clf2.estimators_))
++
++clf2.n_estimators = 15
++clf2.fit(X)
++print("Number of estimators after second fit (should be 15, not 25):", len(clf2.estimators_))
++
++# Test 4: Check that the parameter is properly documented
++print("\n4. Checking constructor signature")
++import inspect
++sig = inspect.signature(IsolationForest.__init__)
++print("Constructor parameters:", list(sig.parameters.keys()))
++print("warm_start parameter present:", 'warm_start' in sig.parameters)
++
++print("\nAll tests completed successfully!")

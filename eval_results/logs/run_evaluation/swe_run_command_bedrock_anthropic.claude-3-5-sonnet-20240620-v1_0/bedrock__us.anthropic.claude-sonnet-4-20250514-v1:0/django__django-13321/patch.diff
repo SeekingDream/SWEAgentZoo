@@ -1,0 +1,354 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..21335999b8
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import django
++from django.conf import settings
++import base64
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-secret-key-for-reproduction',
++        SESSION_SERIALIZER='django.contrib.sessions.serializers.JSONSerializer',
++        DEFAULT_HASHING_ALGORITHM='sha256',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sessions.backends.base import SessionBase
++
++class TestSessionStore(SessionBase):
++    def exists(self, session_key):
++        return False
++    def create(self):
++        pass
++    def save(self, must_create=False):
++        pass
++    def delete(self, session_key=None):
++        pass
++    def load(self):
++        return {}
++
++def test_various_invalid_session_data():
++    store = TestSessionStore()
++    
++    test_cases = [
++        ("Invalid base64 padding", "invalid_base64_data_with_bad_padding"),
++        ("Empty string", ""),
++        ("Random garbage", "!@#$%^&*()"),
++        ("Valid base64 but invalid content", base64.b64encode(b"invalid_content").decode('ascii')),
++        ("Valid base64 but no colon separator", base64.b64encode(b"no_colon_here").decode('ascii')),
++    ]
++    
++    all_passed = True
++    
++    for description, invalid_data in test_cases:
++        print(f"Testing: {description}")
++        try:
++            result = store.decode(invalid_data)
++            print(f"  SUCCESS: Decoded result: {result}")
++            if result != {}:
++                print(f"  WARNING: Expected empty dict, got: {result}")
++        except Exception as e:
++            print(f"  ERROR: {type(e).__name__}: {e}")
++            all_passed = False
++        print()
++    
++    return all_passed
++
++def test_valid_session_data():
++    """Test that valid session data still works correctly"""
++    store = TestSessionStore()
++    
++    # Create a valid legacy encoded session
++    test_data = {'user_id': 123, 'username': 'testuser'}
++    encoded = store._legacy_encode(test_data)
++    
++    print("Testing valid session data:")
++    print(f"  Original data: {test_data}")
++    print(f"  Encoded: {encoded[:50]}...")
++    
++    try:
++        decoded = store.decode(encoded)
++        print(f"  Decoded: {decoded}")
++        
++        if decoded == test_data:
++            print("  SUCCESS: Valid data decoded correctly")
++            return True
++        else:
++            print(f"  ERROR: Decoded data doesn't match original")
++            return False
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("=== Testing Invalid Session Data ===")
++    invalid_tests_passed = test_various_invalid_session_data()
++    
++    print("=== Testing Valid Session Data ===")
++    valid_tests_passed = test_valid_session_data()
++    
++    if invalid_tests_passed and valid_tests_passed:
++        print("\n✅ All tests passed!")
++    else:
++        print("\n❌ Some tests failed!")
++        sys.exit(1)
+diff --git a/django/contrib/sessions/backends/base.py b/django/contrib/sessions/backends/base.py
+index 187e14b1b7..cbdacd2c16 100644
+--- a/django/contrib/sessions/backends/base.py
++++ b/django/contrib/sessions/backends/base.py
+@@ -132,8 +132,8 @@ class SessionBase:
+ 
+     def _legacy_decode(self, session_data):
+         # RemovedInDjango40Warning: pre-Django 3.1 format will be invalid.
+-        encoded_data = base64.b64decode(session_data.encode('ascii'))
+         try:
++            encoded_data = base64.b64decode(session_data.encode('ascii'))
+             # could produce ValueError if there is no ':'
+             hash, serialized = encoded_data.split(b':', 1)
+             expected_hash = self._hash(serialized)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..5e148f1bae
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import django
++from django.conf import settings
++import base64
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-secret-key-for-reproduction',
++        SESSION_SERIALIZER='django.contrib.sessions.serializers.JSONSerializer',
++        DEFAULT_HASHING_ALGORITHM='sha256',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sessions.backends.base import SessionBase
++
++class TestSessionStore(SessionBase):
++    def exists(self, session_key):
++        return False
++    def create(self):
++        pass
++    def save(self, must_create=False):
++        pass
++    def delete(self, session_key=None):
++        pass
++    def load(self):
++        return {}
++
++def run_tests():
++    store = TestSessionStore()
++    
++    # Test 1: Invalid base64 padding (the original issue)
++    print("Test 1: Invalid base64 padding")
++    try:
++        result = store.decode("invalid_base64_data_with_bad_padding")
++        print(f"  Result: {result}")
++        assert result == {}, "Should return empty dict"
++        print("  PASS")
++    except Exception as e:
++        print(f"  FAIL: {e}")
++        return False
++    
++    # Test 2: Valid session data still works
++    print("Test 2: Valid session data")
++    try:
++        test_data = {'user_id': 123, 'username': 'testuser'}
++        encoded = store._legacy_encode(test_data)
++        decoded = store.decode(encoded)
++        print(f"  Original: {test_data}")
++        print(f"  Decoded: {decoded}")
++        assert decoded == test_data, "Should decode correctly"
++        print("  PASS")
++    except Exception as e:
++        print(f"  FAIL: {e}")
++        return False
++    
++    # Test 3: Empty string
++    print("Test 3: Empty string")
++    try:
++        result = store.decode("")
++        print(f"  Result: {result}")
++        assert result == {}, "Should return empty dict"
++        print("  PASS")
++    except Exception as e:
++        print(f"  FAIL: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    if run_tests():
++        print("\nAll tests passed! The fix works correctly.")
++    else:
++        print("\nSome tests failed!")
++        sys.exit(1)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..f3c11775d0
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-secret-key-for-reproduction',
++        SESSION_SERIALIZER='django.contrib.sessions.serializers.JSONSerializer',
++        DEFAULT_HASHING_ALGORITHM='sha256',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sessions.backends.base import SessionBase
++
++class TestSessionStore(SessionBase):
++    def exists(self, session_key):
++        return False
++    def create(self):
++        pass
++    def save(self, must_create=False):
++        pass
++    def delete(self, session_key=None):
++        pass
++    def load(self):
++        return {}
++
++def test_invalid_session_data():
++    store = TestSessionStore()
++    
++    # Test case 1: Invalid base64 padding (this should crash currently)
++    invalid_session_data = "invalid_base64_data_with_bad_padding"
++    
++    print("Testing invalid session data with bad base64 padding...")
++    try:
++        result = store.decode(invalid_session_data)
++        print(f"SUCCESS: Decoded result: {result}")
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_invalid_session_data()
++    if success:
++        print("All tests passed!")
++    else:
++        print("Test failed!")
++        sys.exit(1)
+diff --git a/test_modern_signing.py b/test_modern_signing.py
+new file mode 100644
+index 0000000000..5219fdd215
+--- /dev/null
++++ b/test_modern_signing.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-secret-key-for-reproduction',
++        SESSION_SERIALIZER='django.contrib.sessions.serializers.JSONSerializer',
++        DEFAULT_HASHING_ALGORITHM='sha256',  # Modern algorithm
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sessions.backends.base import SessionBase
++
++class TestSessionStore(SessionBase):
++    def exists(self, session_key):
++        return False
++    def create(self):
++        pass
++    def save(self, must_create=False):
++        pass
++    def delete(self, session_key=None):
++        pass
++    def load(self):
++        return {}
++
++def test_modern_signing():
++    store = TestSessionStore()
++    
++    # Test modern signing format
++    print("Testing modern signing format:")
++    test_data = {'user_id': 456, 'is_authenticated': True}
++    
++    # Encode using modern format
++    encoded = store.encode(test_data)
++    print(f"  Encoded (modern): {encoded[:50]}...")
++    
++    # Decode should work
++    decoded = store.decode(encoded)
++    print(f"  Original: {test_data}")
++    print(f"  Decoded: {decoded}")
++    
++    if decoded == test_data:
++        print("  PASS: Modern signing works")
++        return True
++    else:
++        print("  FAIL: Modern signing broken")
++        return False
++
++def test_invalid_modern_format():
++    store = TestSessionStore()
++    
++    # Test invalid data that would fail in signing.loads() but should fallback to legacy
++    print("Testing invalid modern format (should fallback to legacy):")
++    
++    try:
++        result = store.decode("invalid_modern_signature_data")
++        print(f"  Result: {result}")
++        if result == {}:
++            print("  PASS: Invalid modern data handled gracefully")
++            return True
++        else:
++            print("  FAIL: Should return empty dict")
++            return False
++    except Exception as e:
++        print(f"  FAIL: Should not raise exception: {e}")
++        return False
++
++if __name__ == "__main__":
++    test1 = test_modern_signing()
++    test2 = test_invalid_modern_format()
++    
++    if test1 and test2:
++        print("\nAll modern signing tests passed!")
++    else:
++        print("\nSome tests failed!")
++        sys.exit(1)

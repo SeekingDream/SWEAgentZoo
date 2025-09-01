@@ -1,0 +1,194 @@
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index 20d8922799..5b96be4317 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -35,6 +35,10 @@ class ReadOnlyPasswordHashWidget(forms.Widget):
+     read_only = True
+ 
+     def get_context(self, name, value, attrs):
++        # Remove id attribute since this widget renders as a div which is not labelable
++        if attrs and "id" in attrs:
++            attrs = attrs.copy()
++            del attrs["id"]
+         context = super().get_context(name, value, attrs)
+         summary = []
+         if not value or value.startswith(UNUSABLE_PASSWORD_PREFIX):
+@@ -50,6 +54,11 @@ class ReadOnlyPasswordHashWidget(forms.Widget):
+         context['summary'] = summary
+         return context
+ 
++    def id_for_label(self, id_):
++        # Return None to prevent label from having a for attribute
++        # since this widget renders as a div which is not labelable
++        return None
++
+ 
+ class ReadOnlyPasswordHashField(forms.Field):
+     widget = ReadOnlyPasswordHashWidget
+@@ -60,6 +69,7 @@ class ReadOnlyPasswordHashField(forms.Field):
+         super().__init__(*args, **kwargs)
+ 
+ 
++
+ class UsernameField(forms.CharField):
+     def to_python(self, value):
+         return unicodedata.normalize('NFKC', super().to_python(value))
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8864a340f9
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import ReadOnlyPasswordHashWidget, ReadOnlyPasswordHashField
++from django.forms import Form
++from django.contrib.auth.hashers import make_password
++
++# Test 1: Widget with no password
++class TestForm1(Form):
++    password = ReadOnlyPasswordHashField()
++
++form1 = TestForm1()
++widget_html1 = form1['password'].as_widget()
++label_html1 = form1['password'].label_tag()
++
++print("=== Test 1: No password ===")
++print("Widget HTML:")
++print(widget_html1)
++print("Label HTML:")
++print(label_html1)
++print("Has 'for' attribute:", 'for=' in label_html1)
++print("Widget has 'id' attribute:", 'id=' in widget_html1)
++print()
++
++# Test 2: Widget with a password hash
++class TestForm2(Form):
++    password = ReadOnlyPasswordHashField()
++
++form2 = TestForm2(initial={'password': make_password('testpassword')})
++widget_html2 = form2['password'].as_widget()
++label_html2 = form2['password'].label_tag()
++
++print("=== Test 2: With password hash ===")
++print("Widget HTML:")
++print(widget_html2)
++print("Label HTML:")
++print(label_html2)
++print("Has 'for' attribute:", 'for=' in label_html2)
++print("Widget has 'id' attribute:", 'id=' in widget_html2)
++print()
++
++# Test 3: Direct widget usage
++widget = ReadOnlyPasswordHashWidget()
++direct_html = widget.render('test_field', None, attrs={'id': 'test_id'})
++print("=== Test 3: Direct widget render ===")
++print("Direct widget HTML:")
++print(direct_html)
++print("Widget has 'id' attribute:", 'id=' in direct_html)
++
++# Summary
++all_tests_pass = (
++    'for=' not in label_html1 and 'id=' not in widget_html1 and
++    'for=' not in label_html2 and 'id=' not in widget_html2 and
++    'id=' not in direct_html
++)
++
++print(f"\n=== SUMMARY ===")
++print(f"All tests pass: {all_tests_pass}")
++if all_tests_pass:
++    print("✓ Labels no longer have 'for' attributes")
++    print("✓ Widgets no longer have 'id' attributes")
++    print("✓ Issue is resolved!")
++else:
++    print("✗ Some tests failed")
+diff --git a/test_widget_issue.py b/test_widget_issue.py
+new file mode 100644
+index 0000000000..15abbcb356
+--- /dev/null
++++ b/test_widget_issue.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import ReadOnlyPasswordHashWidget
++from django.forms import Form, CharField
++
++# Create a simple form with the ReadOnlyPasswordHashWidget
++class TestForm(Form):
++    password = CharField(widget=ReadOnlyPasswordHashWidget())
++
++# Test the widget rendering
++form = TestForm()
++widget_html = form['password'].as_widget()
++label_html = form['password'].label_tag()
++
++print("Widget HTML:")
++print(widget_html)
++print("\nLabel HTML:")
++print(label_html)
++
++# Check if the label has a 'for' attribute
++if 'for=' in label_html:
++    print("\n*** ISSUE FOUND: Label has 'for' attribute pointing to non-labelable element ***")
++else:
++    print("\n*** No issue found ***")

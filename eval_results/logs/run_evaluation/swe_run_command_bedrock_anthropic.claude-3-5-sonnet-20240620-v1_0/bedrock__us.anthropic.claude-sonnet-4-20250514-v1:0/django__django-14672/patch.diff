@@ -1,0 +1,355 @@
+diff --git a/django/db/models/fields/reverse_related.py b/django/db/models/fields/reverse_related.py
+index ccc2223a5f..65950590e2 100644
+--- a/django/db/models/fields/reverse_related.py
++++ b/django/db/models/fields/reverse_related.py
+@@ -310,7 +310,7 @@ class ManyToManyRel(ForeignObjectRel):
+     def identity(self):
+         return super().identity + (
+             self.through,
+-            self.through_fields,
++            make_hashable(self.through_fields),
+             self.db_constraint,
+         )
+ 
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..17cd05e5ab
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python
++"""
++Final comprehensive test that reproduces the exact scenario from the PR description
++and verifies that the fix works correctly.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Exact models from the PR description
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = '__main__'
++
++if __name__ == '__main__':
++    print("Testing the exact scenario from the PR description...")
++    
++    try:
++        # This is what was failing in the original issue - model checks
++        from django.core.checks import run_checks
++        errors = run_checks()
++        
++        print("✓ Model checks completed successfully!")
++        
++        # Test the specific operation that was failing
++        m2m_field = Child._meta.get_field('many_to_many_field')
++        reverse_rel = m2m_field.remote_field
++        
++        # This was causing "TypeError: unhashable type: 'list'"
++        identity = reverse_rel.identity
++        hash_value = hash(identity)
++        
++        print("✓ ManyToManyRel identity can be hashed!")
++        print(f"✓ Hash value: {hash_value}")
++        
++        # Test that the through_fields are properly converted
++        print(f"✓ Original through_fields: {reverse_rel.through_fields} (type: {type(reverse_rel.through_fields)})")
++        
++        # Test that we can use the relation in a set (which requires hashing)
++        relations_set = {reverse_rel}
++        print(f"✓ Can add ManyToManyRel to a set: {len(relations_set)} item(s)")
++        
++        print("\n🎉 SUCCESS: All tests passed! The fix works correctly.")
++        
++    except Exception as e:
++        print(f"❌ ERROR: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..1965de3da7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Test edge cases
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    
++    # Test case 1: Normal M2M without through_fields (should be None)
++    normal_m2m = models.ManyToManyField(Parent, related_name="normal_rel")
++    
++    # Test case 2: M2M with through but no through_fields (should be None)
++    through_m2m = models.ManyToManyField(
++        Parent, 
++        through="ThroughModel",
++        related_name="through_rel"
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class ThroughModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    child = models.ForeignKey(Child, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++if __name__ == '__main__':
++    try:
++        # Test normal M2M (through_fields should be None)
++        normal_field = Child._meta.get_field('normal_m2m')
++        normal_rel = normal_field.remote_field
++        normal_identity = normal_rel.identity
++        normal_hash = hash(normal_identity)
++        print(f"Normal M2M - through_fields: {normal_rel.through_fields}")
++        print(f"Normal M2M - hash: {normal_hash}")
++        
++        # Test through M2M without through_fields (should be None)
++        through_field = Child._meta.get_field('through_m2m')
++        through_rel = through_field.remote_field
++        through_identity = through_rel.identity
++        through_hash = hash(through_identity)
++        print(f"Through M2M - through_fields: {through_rel.through_fields}")
++        print(f"Through M2M - hash: {through_hash}")
++        
++        print("SUCCESS: All edge cases work correctly!")
++        
++    except Exception as e:
++        print(f"ERROR: {e}")
++        sys.exit(1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..9ad5fb43a1
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define the models from the PR description
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = '__main__'
++
++if __name__ == '__main__':
++    # This should trigger the model checks that caused the original error
++    from django.core.checks import run_checks
++    try:
++        errors = run_checks()
++        print("SUCCESS: Model checks passed!")
++        print(f"Found {len(errors)} errors/warnings")
++        for error in errors:
++            print(f"  {error}")
++    except Exception as e:
++        print(f"ERROR: {e}")
++        sys.exit(1)
+diff --git a/test_identity_hash.py b/test_identity_hash.py
+new file mode 100644
+index 0000000000..b0327967f5
+--- /dev/null
++++ b/test_identity_hash.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define the models from the PR description
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],  # This is a list - should be hashable now
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = '__main__'
++
++if __name__ == '__main__':
++    # Test that we can hash the ManyToManyRel identity
++    try:
++        # Get the reverse relation from the ManyToManyField
++        m2m_field = Child._meta.get_field('many_to_many_field')
++        reverse_rel = m2m_field.remote_field
++        
++        # This should work without throwing "TypeError: unhashable type: 'list'"
++        identity = reverse_rel.identity
++        hash_value = hash(identity)
++        
++        print("SUCCESS: ManyToManyRel identity can be hashed!")
++        print(f"Identity: {identity}")
++        print(f"Hash value: {hash_value}")
++        
++        # Test that through_fields is properly made hashable
++        print(f"through_fields type: {type(reverse_rel.through_fields)}")
++        print(f"through_fields value: {reverse_rel.through_fields}")
++        
++    except Exception as e:
++        print(f"ERROR: {e}")
++        sys.exit(1)

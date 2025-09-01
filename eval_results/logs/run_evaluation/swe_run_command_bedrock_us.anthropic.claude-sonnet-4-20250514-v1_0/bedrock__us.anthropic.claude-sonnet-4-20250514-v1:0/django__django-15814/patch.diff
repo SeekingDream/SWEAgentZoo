@@ -1,0 +1,263 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 33cc636b22..5036335bec 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -748,7 +748,7 @@ class Query(BaseExpression):
+                     cur_model = source.related_model
+                 else:
+                     cur_model = source.remote_field.model
+-                opts = cur_model._meta
++                opts = cur_model._meta.concrete_model._meta
+                 # Even if we're "just passing through" this model, we must add
+                 # both the current model's pk and the related reference field
+                 # (if it's not a reverse relation) to the things we select.
+diff --git a/test_proxy_comprehensive.py b/test_proxy_comprehensive.py
+new file mode 100644
+index 0000000000..423410cb9f
+--- /dev/null
++++ b/test_proxy_comprehensive.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models
++class CustomModel(models.Model):
++    name = models.CharField(max_length=16)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyCustomModel(CustomModel):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class AnotherModel(models.Model):
++    custom = models.ForeignKey(
++        ProxyCustomModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    title = models.CharField(max_length=32, default="test")
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(CustomModel)
++    schema_editor.create_model(AnotherModel)
++
++# Create test data
++custom_obj = CustomModel.objects.create(name="TestCustom")
++proxy_obj = ProxyCustomModel.objects.get(id=custom_obj.id)  # Get the same object as proxy
++another_obj = AnotherModel.objects.create(custom=proxy_obj, title="TestAnother")
++
++print("Test data created successfully")
++
++# Test various query combinations
++test_cases = [
++    ("select_related + only with proxy", lambda: list(AnotherModel.objects.select_related("custom").only("custom__name").all())),
++    ("select_related + only with multiple fields", lambda: list(AnotherModel.objects.select_related("custom").only("custom__name", "title").all())),
++    ("only with proxy field", lambda: list(AnotherModel.objects.only("custom__name").all())),
++    ("select_related with proxy", lambda: list(AnotherModel.objects.select_related("custom").all())),
++]
++
++for test_name, test_func in test_cases:
++    try:
++        result = test_func()
++        print(f"✓ {test_name}: SUCCESS - {len(result)} objects returned")
++        if result and hasattr(result[0], 'custom') and result[0].custom:
++            print(f"  - Custom name: {result[0].custom.name}")
++    except Exception as e:
++        print(f"✗ {test_name}: FAILED - {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_proxy_issue.py b/test_proxy_issue.py
+new file mode 100644
+index 0000000000..ebb68702ab
+--- /dev/null
++++ b/test_proxy_issue.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++
++# Create a minimal test to reproduce the proxy model issue
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the PR
++class CustomModel(models.Model):
++    name = models.CharField(max_length=16)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyCustomModel(CustomModel):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class AnotherModel(models.Model):
++    custom = models.ForeignKey(
++        ProxyCustomModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.core.management import execute_from_command_line
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(CustomModel)
++    schema_editor.create_model(AnotherModel)
++
++# Try to reproduce the issue
++try:
++    print("Testing the problematic query...")
++    objs = list(AnotherModel.objects.select_related("custom").only("custom__name").all())
++    print("Query executed successfully!")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e).__name__}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_regular_models.py b/test_regular_models.py
+new file mode 100644
+index 0000000000..07d2b3796b
+--- /dev/null
++++ b/test_regular_models.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define regular (non-proxy) models to ensure we didn't break existing functionality
++class RegularModel(models.Model):
++    name = models.CharField(max_length=16)
++    
++    class Meta:
++        app_label = '__main__'
++
++class AnotherRegularModel(models.Model):
++    regular = models.ForeignKey(
++        RegularModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    title = models.CharField(max_length=32, default="test")
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(RegularModel)
++    schema_editor.create_model(AnotherRegularModel)
++
++# Create test data
++regular_obj = RegularModel.objects.create(name="TestRegular")
++another_obj = AnotherRegularModel.objects.create(regular=regular_obj, title="TestAnother")
++
++print("Regular model test data created successfully")
++
++# Test the same query patterns with regular models
++test_cases = [
++    ("select_related + only with regular model", lambda: list(AnotherRegularModel.objects.select_related("regular").only("regular__name").all())),
++    ("select_related + only with multiple fields", lambda: list(AnotherRegularModel.objects.select_related("regular").only("regular__name", "title").all())),
++    ("only with regular field", lambda: list(AnotherRegularModel.objects.only("regular__name").all())),
++    ("select_related with regular", lambda: list(AnotherRegularModel.objects.select_related("regular").all())),
++]
++
++for test_name, test_func in test_cases:
++    try:
++        result = test_func()
++        print(f"✓ {test_name}: SUCCESS - {len(result)} objects returned")
++        if result and hasattr(result[0], 'regular') and result[0].regular:
++            print(f"  - Regular name: {result[0].regular.name}")
++    except Exception as e:
++        print(f"✗ {test_name}: FAILED - {e}")
++
++print("\nRegular model tests completed!")

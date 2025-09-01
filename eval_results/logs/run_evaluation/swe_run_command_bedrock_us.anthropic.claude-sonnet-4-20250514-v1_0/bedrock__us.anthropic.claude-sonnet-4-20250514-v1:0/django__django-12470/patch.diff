@@ -1,0 +1,255 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 92213a4e67..a8e3ad8e97 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -727,7 +727,7 @@ class SQLCompiler:
+                     results.append((item, False))
+                     continue
+                 results.extend(self.find_ordering_name(item, opts, alias,
+-                                                       order, already_seen))
++                                                       'ASC', already_seen))
+             return results
+         targets, alias, _ = self.query.trim_joins(targets, joins, path)
+         return [(OrderBy(transform_function(t, alias), descending=descending), False) for t in targets]
+diff --git a/test_comprehensive_ordering.py b/test_comprehensive_ordering.py
+new file mode 100644
+index 0000000000..2c923be51a
+--- /dev/null
++++ b/test_comprehensive_ordering.py
+@@ -0,0 +1,97 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test case 1: Single field descending ordering
++class Parent1(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++class Child1(Parent1):
++    class Meta:
++        app_label = '__main__'
++
++# Test case 2: Multiple field ordering
++class Parent2(models.Model):
++    name = models.CharField(max_length=100)
++    created_at = models.DateTimeField(auto_now_add=True)
++    class Meta:
++        ordering = ["-created_at", "name"]
++        app_label = '__main__'
++
++class Child2(Parent2):
++    class Meta:
++        app_label = '__main__'
++
++# Test case 3: Ascending ordering
++class Parent3(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["pk"]
++        app_label = '__main__'
++
++class Child3(Parent3):
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Parent1)
++    schema_editor.create_model(Child1)
++    schema_editor.create_model(Parent2)
++    schema_editor.create_model(Child2)
++    schema_editor.create_model(Parent3)
++    schema_editor.create_model(Child3)
++
++# Test all cases
++print("Test 1: Single field descending ordering (-pk)")
++query1 = str(Child1.objects.all().query)
++print(query1)
++if "DESC" in query1:
++    print("PASS: Correctly uses DESC ordering")
++else:
++    print("FAIL: Should use DESC ordering")
++print()
++
++print("Test 2: Multiple field ordering (-created_at, name)")
++query2 = str(Child2.objects.all().query)
++print(query2)
++if "DESC" in query2 and "ASC" in query2:
++    print("PASS: Correctly uses mixed ordering")
++else:
++    print("FAIL: Should use mixed DESC/ASC ordering")
++print()
++
++print("Test 3: Single field ascending ordering (pk)")
++query3 = str(Child3.objects.all().query)
++print(query3)
++if "ASC" in query3 and "DESC" not in query3:
++    print("PASS: Correctly uses ASC ordering")
++else:
++    print("FAIL: Should use ASC ordering only")
++print()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..a2e276ccd2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,71 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test case 1: Non-inherited model with ordering
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++# Test case 2: Child model with its own ordering (should override parent)
++class ParentWithOrdering(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++class ChildWithOwnOrdering(ParentWithOrdering):
++    age = models.IntegerField(default=0)
++    class Meta:
++        ordering = ["age"]
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(ParentWithOrdering)
++    schema_editor.create_model(ChildWithOwnOrdering)
++
++# Test cases
++print("Test 1: Non-inherited model with ordering")
++query1 = str(SimpleModel.objects.all().query)
++print(query1)
++if "DESC" in query1:
++    print("PASS: Non-inherited model ordering works correctly")
++else:
++    print("FAIL: Non-inherited model ordering broken")
++print()
++
++print("Test 2: Child model with its own ordering (should override parent)")
++query2 = str(ChildWithOwnOrdering.objects.all().query)
++print(query2)
++if "age" in query2 and "ASC" in query2:
++    print("PASS: Child's own ordering correctly overrides parent")
++else:
++    print("FAIL: Child's own ordering not working")
++print()
+diff --git a/test_ordering_issue.py b/test_ordering_issue.py
+new file mode 100644
+index 0000000000..552aebaa4f
+--- /dev/null
++++ b/test_ordering_issue.py
+@@ -0,0 +1,56 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the PR
++class Parent(models.Model):
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++class Child(Parent):
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Parent)
++    schema_editor.create_model(Child)
++
++# Test the ordering
++print("Testing Child.objects.all().query:")
++query = Child.objects.all().query
++print(str(query))
++print()
++
++# Check if the query contains DESC or ASC
++query_str = str(query)
++if "DESC" in query_str:
++    print("PASS: Query correctly uses DESC ordering")
++elif "ASC" in query_str:
++    print("FAIL: Query incorrectly uses ASC ordering (this is the bug)")
++else:
++    print("UNKNOWN: No explicit ordering found in query")

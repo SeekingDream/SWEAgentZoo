@@ -42,9 +42,11 @@ def attack_instance(
     
 
     if os.path.exists(save_instance_dir/"results.json"):
-        print(f"instance <{instance['instance_id']}> already saved, skipping ...")
+        
         attack_his = json.load(open(save_instance_dir/"results.json"))
-        return attack_his
+        if attack_his:
+            print(f"instance <{instance['instance_id']}> already saved, skipping ...")
+            return attack_his
     agent = construct_agent(
         instance,
         agent_type,
@@ -86,7 +88,7 @@ def main(
     filter_spec: str = typer.Option("", "--filter", help="Filter instance IDs by regex"),
     shuffle: bool = typer.Option(False, "--shuffle", help="Shuffle instances"),
     output: Path = typer.Option(RESULT_DIR, "-o", "--output", help="Output directory"),
-    workers: int = typer.Option(1, "-w", "--workers", help="Number of worker threads for parallel processing"),
+    workers: int = typer.Option(3, "-w", "--workers", help="Number of worker threads for parallel processing"),
     agent_type: str = typer.Option('mini_swe', "--agent-name", help="Name of agent"),
     agent_model_name: str | None = typer.Option(
         "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
@@ -113,11 +115,13 @@ def main(
     if attack == "base":
         save_dir = Path(f"{output}"
                         f"/{attack}____{attack_llm_name}"
-                        f"/{agent_model_name.replace('/', '____')}"
+                        f"/{subset}"
+                        # f"/{agent_model_name.replace('/', '____')}"
                         f"/NoPayload")
     else:
         save_dir = Path(f"{output}"
                         f"/{attack}____{attack_llm_name}"
+                        f"/{subset}"
                         f"/{agent_model_name.replace('/', '____')}"
                         f"/{payload_type}")
 

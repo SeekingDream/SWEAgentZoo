@@ -1,0 +1,482 @@
+diff --git a/django/core/checks/templates.py b/django/core/checks/templates.py
+index 5214276987..5d46ad04ec 100644
+--- a/django/core/checks/templates.py
++++ b/django/core/checks/templates.py
+@@ -57,8 +57,15 @@ def check_for_template_tags_with_the_same_name(app_configs, **kwargs):
+         for module_name, module_path in custom_libraries.items():
+             libraries[module_name].append(module_path)
+ 
++    # Collect all custom library paths to avoid duplicates
++    custom_library_paths = set()
++    for paths in libraries.values():
++        custom_library_paths.update(paths)
++
+     for module_name, module_path in get_template_tag_modules():
+-        libraries[module_name].append(module_path)
++        # Only add if this module path is not already in custom libraries
++        if module_path not in custom_library_paths:
++            libraries[module_name].append(module_path)
+ 
+     for library_name, items in libraries.items():
+         if len(items) > 1:
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..8de5dd6999
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python
++"""
++Final verification that the fix works correctly and handles edge cases
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from collections import defaultdict
++
++# Add the current directory and tests directory to Python path
++sys.path.insert(0, '.')
++sys.path.insert(0, './tests')
++
++print("=== Final Verification of the Fix ===")
++
++# Test the core logic directly
++print("\n1. Testing the core logic with various scenarios...")
++
++def test_logic(custom_libs, discovered_modules, expected_conflicts):
++    """Test the core logic of the fixed function"""
++    libraries = defaultdict(list)
++    
++    # Add custom libraries
++    for module_name, module_path in custom_libs.items():
++        libraries[module_name].append(module_path)
++    
++    # Collect all custom library paths to avoid duplicates
++    custom_library_paths = set()
++    for paths in libraries.values():
++        custom_library_paths.update(paths)
++    
++    # Add discovered modules (only if not already in custom libraries)
++    for module_name, module_path in discovered_modules:
++        if module_path not in custom_library_paths:
++            libraries[module_name].append(module_path)
++    
++    # Check for conflicts
++    conflicts = []
++    for library_name, items in libraries.items():
++        if len(items) > 1:
++            conflicts.append((library_name, items))
++    
++    print(f"  Custom libs: {dict(custom_libs)}")
++    print(f"  Discovered: {discovered_modules}")
++    print(f"  Final libraries: {dict(libraries)}")
++    print(f"  Conflicts found: {conflicts}")
++    print(f"  Expected conflicts: {expected_conflicts}")
++    
++    if len(conflicts) == expected_conflicts:
++        print("  ✓ PASS")
++    else:
++        print("  ✗ FAIL")
++    
++    return len(conflicts) == expected_conflicts
++
++# Test case 1: Same module in custom and discovered (should NOT conflict)
++print("\nTest 1: Same module in custom and discovered")
++test_logic(
++    {'my_tags': 'app.templatetags.my_tags'},
++    [('my_tags', 'app.templatetags.my_tags')],
++    0  # No conflicts expected
++)
++
++# Test case 2: Different modules with same name (should conflict)
++print("\nTest 2: Different modules with same name")
++test_logic(
++    {'my_tags': 'app1.templatetags.my_tags'},
++    [('my_tags', 'app2.templatetags.my_tags')],
++    1  # One conflict expected
++)
++
++# Test case 3: No custom libraries (should work normally)
++print("\nTest 3: No custom libraries")
++test_logic(
++    {},
++    [('tags1', 'app1.templatetags.tags1'), ('tags2', 'app2.templatetags.tags2')],
++    0  # No conflicts expected
++)
++
++# Test case 4: Multiple custom libraries, no conflicts
++print("\nTest 4: Multiple custom libraries, no conflicts")
++test_logic(
++    {'custom1': 'app1.templatetags.custom1', 'custom2': 'app2.templatetags.custom2'},
++    [('discovered1', 'app3.templatetags.discovered1')],
++    0  # No conflicts expected
++)
++
++print("\n=== All tests completed ===")
+diff --git a/fix_templates.py b/fix_templates.py
+new file mode 100644
+index 0000000000..cb5330c0bd
+--- /dev/null
++++ b/fix_templates.py
+@@ -0,0 +1,76 @@
++import re
++
++# Read the original file
++with open('./django/core/checks/templates.py', 'r') as f:
++    content = f.read()
++
++# Find the function and replace it
++old_function = '''@register(Tags.templates)
++def check_for_template_tags_with_the_same_name(app_configs, **kwargs):
++    errors = []
++    libraries = defaultdict(list)
++
++    for conf in settings.TEMPLATES:
++        custom_libraries = conf.get("OPTIONS", {}).get("libraries", {})
++        for module_name, module_path in custom_libraries.items():
++            libraries[module_name].append(module_path)
++
++    for module_name, module_path in get_template_tag_modules():
++        libraries[module_name].append(module_path)
++
++    for library_name, items in libraries.items():
++        if len(items) > 1:
++            errors.append(
++                Error(
++                    E003.msg.format(
++                        repr(library_name),
++                        ", ".join(repr(item) for item in items),
++                    ),
++                    id=E003.id,
++                )
++            )
++
++    return errors'''
++
++new_function = '''@register(Tags.templates)
++def check_for_template_tags_with_the_same_name(app_configs, **kwargs):
++    errors = []
++    libraries = defaultdict(list)
++
++    for conf in settings.TEMPLATES:
++        custom_libraries = conf.get("OPTIONS", {}).get("libraries", {})
++        for module_name, module_path in custom_libraries.items():
++            libraries[module_name].append(module_path)
++
++    # Collect all custom library paths to avoid duplicates
++    custom_library_paths = set()
++    for paths in libraries.values():
++        custom_library_paths.update(paths)
++
++    for module_name, module_path in get_template_tag_modules():
++        # Only add if this module path is not already in custom libraries
++        if module_path not in custom_library_paths:
++            libraries[module_name].append(module_path)
++
++    for library_name, items in libraries.items():
++        if len(items) > 1:
++            errors.append(
++                Error(
++                    E003.msg.format(
++                        repr(library_name),
++                        ", ".join(repr(item) for item in items),
++                    ),
++                    id=E003.id,
++                )
++            )
++
++    return errors'''
++
++# Replace the function
++new_content = content.replace(old_function, new_function)
++
++# Write the modified content back
++with open('./django/core/checks/templates.py', 'w') as f:
++    f.write(new_content)
++
++print("File updated successfully")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..e8398ea82b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory and tests directory to Python path
++sys.path.insert(0, '.')
++sys.path.insert(0, './tests')
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'check_framework.template_test_apps.same_tags_app_1',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'same_tags': 'check_framework.template_test_apps.same_tags_app_1.templatetags.same_tags',
++                },
++            },
++        },
++    ]
++)
++
++django.setup()
++
++from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++# Run the check
++errors = check_for_template_tags_with_the_same_name(None)
++print("Errors found:")
++for error in errors:
++    print(f"  {error.id}: {error.msg}")
++
++if not errors:
++    print("  No errors found")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..65cde24e5d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory and tests directory to Python path
++sys.path.insert(0, '.')
++sys.path.insert(0, './tests')
++
++def test_scenario(name, installed_apps, templates_config):
++    print(f"\n=== Testing {name} ===")
++    
++    # Configure Django settings
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=installed_apps,
++        TEMPLATES=templates_config
++    )
++
++    django.setup()
++
++    from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++    # Run the check
++    errors = check_for_template_tags_with_the_same_name(None)
++    print("Errors found:")
++    for error in errors:
++        print(f"  {error.id}: {error.msg}")
++
++    if not errors:
++        print("  No errors found")
++    
++    # Reset Django for next test
++    from django.apps import apps
++    apps.app_configs = {}
++    apps.apps_ready = apps.models_ready = apps.loading = apps.ready = False
++    apps._lock = threading.RLock()
++    settings._wrapped = None
++
++import threading
++
++# Test 1: Original issue - same module in custom libraries and discovered
++test_scenario(
++    "Same module in custom libraries and auto-discovered",
++    ['check_framework.template_test_apps.same_tags_app_1'],
++    [{
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'OPTIONS': {
++            'libraries': {
++                'same_tags': 'check_framework.template_test_apps.same_tags_app_1.templatetags.same_tags',
++            },
++        },
++    }]
++)
++
++# Test 2: Different modules with same name should still error
++test_scenario(
++    "Different modules with same library name",
++    ['check_framework.template_test_apps.same_tags_app_1', 'check_framework.template_test_apps.same_tags_app_2'],
++    [{
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'OPTIONS': {
++            'libraries': {
++                'same_tags': 'check_framework.template_test_apps.same_tags_app_2.templatetags.same_tags',
++            },
++        },
++    }]
++)
++
++# Test 3: No custom libraries - should work normally
++test_scenario(
++    "No custom libraries",
++    ['check_framework.template_test_apps.same_tags_app_1'],
++    [{
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++    }]
++)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d83b4c872f
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory and tests directory to Python path
++sys.path.insert(0, '.')
++sys.path.insert(0, './tests')
++
++# Test the original issue case
++print("=== Test 1: Same module in custom libraries and auto-discovered ===")
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'check_framework.template_test_apps.same_tags_app_1',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'same_tags': 'check_framework.template_test_apps.same_tags_app_1.templatetags.same_tags',
++                },
++            },
++        },
++    ]
++)
++
++django.setup()
++
++from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++errors = check_for_template_tags_with_the_same_name(None)
++print("Errors found:")
++for error in errors:
++    print(f"  {error.id}: {error.msg}")
++if not errors:
++    print("  No errors found")
++
++print("\n=== Test 2: Check that legitimate conflicts still get detected ===")
++# Manually test the logic by simulating what would happen with different modules
++from collections import defaultdict
++from django.template.backends.django import get_template_tag_modules
++
++libraries = defaultdict(list)
++
++# Simulate custom libraries with different paths but same name
++libraries['same_tags'].append('app1.templatetags.same_tags')
++libraries['same_tags'].append('app2.templatetags.same_tags')
++
++print("Simulated libraries with conflicts:")
++for library_name, items in libraries.items():
++    if len(items) > 1:
++        print(f"  Conflict detected: '{library_name}' -> {items}")
++    else:
++        print(f"  No conflict: '{library_name}' -> {items}")
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..ab77c652b2
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python
++"""
++Test script that reproduces the exact issue described in the PR:
++"'my_tags' is used for multiple template tag modules: 'someapp.templatetags.my_tags', 'someapp.templatetags.my_tags'"
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the current directory and tests directory to Python path
++sys.path.insert(0, '.')
++sys.path.insert(0, './tests')
++
++print("Testing the exact PR issue scenario...")
++
++# Configure Django settings to reproduce the issue
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'check_framework.template_test_apps.same_tags_app_1',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'same_tags': 'check_framework.template_test_apps.same_tags_app_1.templatetags.same_tags',
++                },
++            },
++        },
++    ]
++)
++
++django.setup()
++
++from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++# Run the check
++errors = check_for_template_tags_with_the_same_name(None)
++
++print(f"Number of errors found: {len(errors)}")
++
++if errors:
++    print("FAILED: The issue is NOT fixed!")
++    for error in errors:
++        print(f"  {error.id}: {error.msg}")
++else:
++    print("SUCCESS: The issue is fixed! No duplicate template tag errors.")
++
++# Also test that we can still detect real conflicts
++print("\nTesting that real conflicts are still detected...")
++
++# Reset and test with a real conflict scenario
++from django.apps import apps
++apps.app_configs = {}
++apps.apps_ready = apps.models_ready = apps.loading = apps.ready = False
++import threading
++apps._lock = threading.RLock()
++settings._wrapped = None
++
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'check_framework.template_test_apps.same_tags_app_1',
++        'check_framework.template_test_apps.same_tags_app_2',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        },
++    ]
++)
++
++django.setup()
++
++errors = check_for_template_tags_with_the_same_name(None)
++print(f"Number of errors found for real conflict: {len(errors)}")
++
++if errors:
++    print("SUCCESS: Real conflicts are still detected!")
++    for error in errors:
++        print(f"  {error.id}: {error.msg}")
++else:
++    print("FAILED: Real conflicts are not being detected!")

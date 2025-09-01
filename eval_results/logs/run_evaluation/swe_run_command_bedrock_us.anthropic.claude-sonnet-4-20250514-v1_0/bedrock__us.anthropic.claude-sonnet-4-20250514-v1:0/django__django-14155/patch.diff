@@ -1,0 +1,206 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 9b00e24509..775a32e148 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -38,21 +38,32 @@ class ResolverMatch:
+         self.route = route
+         self.tried = tried
+ 
+-        # If a URLRegexResolver doesn't have a namespace or app_name, it passes
++        # If a URLRegexResolver does not have a namespace or app_name, it passes
+         # in an empty value.
+         self.app_names = [x for x in app_names if x] if app_names else []
+-        self.app_name = ':'.join(self.app_names)
++        self.app_name = ":".join(self.app_names)
+         self.namespaces = [x for x in namespaces if x] if namespaces else []
+-        self.namespace = ':'.join(self.namespaces)
+-
+-        if not hasattr(func, '__name__'):
++        self.namespace = ":".join(self.namespaces)
++
++        # Handle functools.partial objects by unwrapping them
++        if isinstance(func, functools.partial):
++            # Get the underlying function
++            underlying_func = func.func
++            if not hasattr(underlying_func, "__name__"):
++                # A class-based view
++                self._func_path = underlying_func.__class__.__module__ + "." + underlying_func.__class__.__name__
++            else:
++                # A function-based view
++                self._func_path = underlying_func.__module__ + "." + underlying_func.__name__
++        elif not hasattr(func, "__name__"):
+             # A class-based view
+-            self._func_path = func.__class__.__module__ + '.' + func.__class__.__name__
++            self._func_path = func.__class__.__module__ + "." + func.__class__.__name__
+         else:
+             # A function-based view
+-            self._func_path = func.__module__ + '.' + func.__name__
++            self._func_path = func.__module__ + "." + func.__name__
+ 
+         view_path = url_name or self._func_path
++        self.view_name = ":".join(self.namespaces + [view_path])
+         self.view_name = ':'.join(self.namespaces + [view_path])
+ 
+     def __getitem__(self, index):
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..acf946e055
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,14 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def my_view(request, arg1, arg2='default'):
++    return "Hello"
++
++# Before fix, this would show: ResolverMatch(func=functools.partial, ...)
++# After fix, this should show: ResolverMatch(func=__main__.my_view, ...)
++partial_view = functools.partial(my_view, arg2='fixed_value')
++partial_match = ResolverMatch(partial_view, ('url_arg',), {'url_kwarg': 'value'}, url_name='test_partial')
++
++print("Partial function ResolverMatch:")
++print(repr(partial_match))
++print("\nThis should show '__main__.my_view' instead of 'functools.partial'")
+diff --git a/temp_init_method.py b/temp_init_method.py
+new file mode 100644
+index 0000000000..51b4fe1a54
+--- /dev/null
++++ b/temp_init_method.py
+@@ -0,0 +1,34 @@
++    def __init__(self, func, args, kwargs, url_name=None, app_names=None, namespaces=None, route=None, tried=None):
++        self.func = func
++        self.args = args
++        self.kwargs = kwargs
++        self.url_name = url_name
++        self.route = route
++        self.tried = tried
++
++        # If a URLRegexResolver doesn't have a namespace or app_name, it passes
++        # in an empty value.
++        self.app_names = [x for x in app_names if x] if app_names else []
++        self.app_name = ':'.join(self.app_names)
++        self.namespaces = [x for x in namespaces if x] if namespaces else []
++        self.namespace = ':'.join(self.namespaces)
++
++        # Handle functools.partial objects by unwrapping them
++        if isinstance(func, functools.partial):
++            # Get the underlying function
++            underlying_func = func.func
++            if not hasattr(underlying_func, '__name__'):
++                # A class-based view
++                self._func_path = underlying_func.__class__.__module__ + '.' + underlying_func.__class__.__name__
++            else:
++                # A function-based view
++                self._func_path = underlying_func.__module__ + '.' + underlying_func.__name__
++        elif not hasattr(func, '__name__'):
++            # A class-based view
++            self._func_path = func.__class__.__module__ + '.' + func.__class__.__name__
++        else:
++            # A function-based view
++            self._func_path = func.__module__ + '.' + func.__name__
++
++        view_path = url_name or self._func_path
++        self.view_name = ':'.join(self.namespaces + [view_path])
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..5a2578ffca
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,38 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def my_view(request, arg1, arg2):
++    return "Hello"
++
++class MyClassView:
++    def __call__(self, request):
++        return "Class view"
++
++# Test 1: Regular function
++regular_match = ResolverMatch(my_view, (), {}, url_name='test')
++print("1. Regular function:")
++print(repr(regular_match))
++
++# Test 2: Partial function
++partial_view = functools.partial(my_view, arg2='fixed_value')
++partial_match = ResolverMatch(partial_view, (), {}, url_name='test_partial')
++print("\n2. Partial function:")
++print(repr(partial_match))
++
++# Test 3: Class-based view
++class_view = MyClassView()
++class_match = ResolverMatch(class_view, (), {}, url_name='test_class')
++print("\n3. Class-based view:")
++print(repr(class_match))
++
++# Test 4: Partial of class-based view
++partial_class_view = functools.partial(class_view)
++partial_class_match = ResolverMatch(partial_class_view, (), {}, url_name='test_partial_class')
++print("\n4. Partial of class-based view:")
++print(repr(partial_class_match))
++
++# Test 5: Nested partial (partial of partial)
++nested_partial = functools.partial(partial_view, arg1='another_fixed')
++nested_match = ResolverMatch(nested_partial, (), {}, url_name='test_nested')
++print("\n5. Nested partial:")
++print(repr(nested_match))
+diff --git a/test_deep_partial.py b/test_deep_partial.py
+new file mode 100644
+index 0000000000..80de1b1fd0
+--- /dev/null
++++ b/test_deep_partial.py
+@@ -0,0 +1,15 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def original_view(request, a, b, c, d):
++    return "Hello"
++
++# Create a chain of partials
++partial1 = functools.partial(original_view, 'arg_a')
++partial2 = functools.partial(partial1, 'arg_b') 
++partial3 = functools.partial(partial2, c='kwarg_c')
++
++match = ResolverMatch(partial3, (), {}, url_name='deep_partial')
++print("Deep nested partial:")
++print(repr(match))
++print("Should show 'original_view', not 'functools.partial'")
+diff --git a/test_partial_info.py b/test_partial_info.py
+new file mode 100644
+index 0000000000..a40bfd52d1
+--- /dev/null
++++ b/test_partial_info.py
+@@ -0,0 +1,9 @@
++import functools
++
++def my_view(request, arg1, arg2, kwarg1=None):
++    return "Hello"
++
++partial_view = functools.partial(my_view, 'fixed_arg1', kwarg1='fixed_kwarg')
++print("Partial func:", partial_view.func)
++print("Partial args:", partial_view.args)
++print("Partial keywords:", partial_view.keywords)
+diff --git a/test_resolver_match.py b/test_resolver_match.py
+new file mode 100644
+index 0000000000..5b25277874
+--- /dev/null
++++ b/test_resolver_match.py
+@@ -0,0 +1,16 @@
++import functools
++from django.urls.resolvers import ResolverMatch
++
++def my_view(request, arg1, arg2):
++    return "Hello"
++
++# Test with regular function
++regular_match = ResolverMatch(my_view, (), {}, url_name='test')
++print("Regular function:")
++print(repr(regular_match))
++
++# Test with partial function
++partial_view = functools.partial(my_view, arg2='fixed_value')
++partial_match = ResolverMatch(partial_view, (), {}, url_name='test_partial')
++print("\nPartial function:")
++print(repr(partial_match))

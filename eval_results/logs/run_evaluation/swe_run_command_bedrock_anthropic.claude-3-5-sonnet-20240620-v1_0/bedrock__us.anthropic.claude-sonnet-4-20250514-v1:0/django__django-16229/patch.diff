@@ -1,0 +1,660 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 2a98396cad..3457d1627b 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1013,7 +1013,7 @@ class Field(RegisterLookupMixin):
+         }
+         if self.has_default():
+             if callable(self.default):
+-                defaults["initial"] = self.default
++                defaults["initial"] = self.default()
+                 defaults["show_hidden_initial"] = True
+             else:
+                 defaults["initial"] = self.get_default()
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..cece7abb47
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for callable default fix
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Test edge cases
++class EdgeCaseModel(models.Model):
++    # Test callable that returns None
++    field_with_none = models.CharField(max_length=100, default=lambda: None, null=True, blank=True)
++    
++    # Test callable that returns empty string
++    field_with_empty_string = models.CharField(max_length=100, default=lambda: "", blank=True)
++    
++    # Test callable that might raise exception (but shouldn't in normal cases)
++    def safe_default():
++        return "safe_value"
++    
++    field_with_safe_callable = models.CharField(max_length=100, default=safe_default)
++    
++    class Meta:
++        app_label = 'test'
++
++class EdgeCaseForm(forms.ModelForm):
++    class Meta:
++        model = EdgeCaseModel
++        fields = '__all__'
++
++def test_edge_cases():
++    """Test edge cases for callable defaults"""
++    print("Testing edge cases...")
++    
++    form = EdgeCaseForm()
++    
++    # Test None return
++    none_field = form.fields['field_with_none']
++    print(f"None field initial: {repr(none_field.initial)}")
++    assert none_field.initial is None, f"Expected None, got {none_field.initial}"
++    
++    # Test empty string return
++    empty_field = form.fields['field_with_empty_string']
++    print(f"Empty string field initial: {repr(empty_field.initial)}")
++    assert empty_field.initial == "", f"Expected '', got {empty_field.initial}"
++    
++    # Test safe callable
++    safe_field = form.fields['field_with_safe_callable']
++    print(f"Safe callable field initial: {safe_field.initial}")
++    assert safe_field.initial == "safe_value", f"Expected 'safe_value', got {safe_field.initial}"
++    
++    print("✓ All edge cases handled correctly!")
++    return True
++
++if __name__ == '__main__':
++    try:
++        success = test_edge_cases()
++        print(f"\nEdge case test {'PASSED' if success else 'FAILED'}")
++    except Exception as e:
++        print(f"\nEdge case test FAILED with error: {e}")
++        import traceback
++        traceback.print_exc()
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..95867754be
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,129 @@
++#!/usr/bin/env python3
++"""
++Final test to verify the exact scenario from the PR is fixed
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.core.exceptions import ValidationError
++
++# Simulate the exact scenario from the PR
++class MockArrayField(models.TextField):
++    """Mock ArrayField that behaves like postgres ArrayField"""
++    
++    def __init__(self, base_field, default=None, **kwargs):
++        self.base_field = base_field
++        super().__init__(default=default, **kwargs)
++
++class Thing(models.Model):
++    name = models.CharField(max_length=100, default="test_thing")
++    
++    class Meta:
++        app_label = 'test'
++
++class RelatedModel(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE, null=True, blank=True)
++    plop = MockArrayField(
++        models.CharField(max_length=42),
++        default=list,  # This is the callable default causing the issue
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++class RelatedModelForm(forms.ModelForm):
++    class Meta:
++        model = RelatedModel
++        fields = '__all__'
++    
++    def clean(self):
++        # Simulate the validation error from the PR
++        raise ValidationError("whatever")
++
++def test_pr_scenario():
++    """Test the exact scenario described in the PR"""
++    print("Testing PR scenario: ModelForm fields with callable defaults...")
++    
++    # Create the form (simulating admin inline form creation)
++    form = RelatedModelForm()
++    
++    # Check that the plop field has the correct initial value
++    plop_field = form.fields['plop']
++    print(f"Field initial value: {repr(plop_field.initial)}")
++    print(f"Field show_hidden_initial: {plop_field.show_hidden_initial}")
++    
++    # The key test: initial should be [] (result of list()) not the list function
++    if plop_field.initial == []:
++        print("✓ SUCCESS: Callable default (list) properly evaluated to []")
++    else:
++        print(f"✗ FAILURE: Expected [], got {repr(plop_field.initial)}")
++        return False
++    
++    # Test that show_hidden_initial is True (as mentioned in PR)
++    if plop_field.show_hidden_initial:
++        print("✓ SUCCESS: show_hidden_initial is True as expected")
++    else:
++        print("✗ FAILURE: show_hidden_initial should be True")
++        return False
++    
++    # Test form rendering to check hidden initial input
++    rendered_form = str(form)
++    
++    # The hidden input should contain the correct initial value (empty list representation)
++    # not the function object representation
++    if 'initial-' in rendered_form and 'type="hidden"' in rendered_form:
++        print("✓ SUCCESS: Hidden initial input is present")
++        
++        # Check that the hidden input doesn't contain function object representation
++        if '<function' not in rendered_form and 'lambda' not in rendered_form:
++            print("✓ SUCCESS: Hidden input doesn't contain function object")
++        else:
++            print("✗ FAILURE: Hidden input contains function object representation")
++            return False
++    else:
++        print("✗ FAILURE: Hidden initial input not found")
++        return False
++    
++    print("\n✓ ALL TESTS PASSED: The PR issue has been resolved!")
++    print("- Callable defaults are properly evaluated")
++    print("- show_hidden_initial works correctly") 
++    print("- Hidden initial inputs contain proper values")
++    
++    return True
++
++if __name__ == '__main__':
++    try:
++        success = test_pr_scenario()
++        if success:
++            print(f"\n🎉 PR ISSUE FIXED SUCCESSFULLY! 🎉")
++        else:
++            print(f"\n❌ PR ISSUE NOT FULLY RESOLVED")
++    except Exception as e:
++        print(f"\nTest FAILED with error: {e}")
++        import traceback
++        traceback.print_exc()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..d8be8dbeca
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the ModelForm callable defaults issue
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.core.exceptions import ValidationError
++
++# Test models with callable default
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, default=lambda: "default_value")
++    
++    class Meta:
++        app_label = 'test'
++
++# Test form
++class TestModelForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = '__all__'
++
++def test_callable_default_issue():
++    """Test the issue with callable defaults in ModelForm"""
++    print("Testing callable default issue...")
++    
++    # Create a form instance
++    form = TestModelForm()
++    
++    # Check the field properties
++    name_field = form.fields['name']
++    print(f"Field type: {type(name_field)}")
++    print(f"Field initial: {name_field.initial}")
++    print(f"show_hidden_initial: {getattr(name_field, 'show_hidden_initial', 'Not set')}")
++    
++    # Test the model field default
++    model_field = TestModel._meta.get_field('name')
++    print(f"Model field default: {model_field.default}")
++    print(f"Model field has default: {model_field.has_default()}")
++    
++    # Check if callable default is properly handled
++    if callable(model_field.default):
++        print(f"Default is callable, result: {model_field.default()}")
++    
++    # Test form rendering
++    rendered = str(form)
++    has_hidden = 'type="hidden"' in rendered and 'initial-' in rendered
++    print(f"Form contains hidden initial: {has_hidden}")
++    
++if __name__ == '__main__':
++    test_callable_default_issue()
+diff --git a/simple_final_test.py b/simple_final_test.py
+new file mode 100644
+index 0000000000..39fbec8f84
+--- /dev/null
++++ b/simple_final_test.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++"""
++Simple final test focusing on the callable default fix
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.core.exceptions import ValidationError
++
++# Test the exact issue: ArrayField with callable default
++class MockArrayField(models.TextField):
++    """Mock ArrayField that behaves like postgres ArrayField"""
++    
++    def __init__(self, base_field, default=None, **kwargs):
++        self.base_field = base_field
++        super().__init__(default=default, **kwargs)
++
++class RelatedModel(models.Model):
++    plop = MockArrayField(
++        models.CharField(max_length=42),
++        default=list,  # This is the callable default causing the issue
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++class RelatedModelForm(forms.ModelForm):
++    class Meta:
++        model = RelatedModel
++        fields = ['plop']
++
++def test_callable_default_fix():
++    """Test that the callable default issue is fixed"""
++    print("Testing callable default fix...")
++    
++    # Create the form
++    form = RelatedModelForm()
++    
++    # Get the field
++    plop_field = form.fields['plop']
++    
++    # Test 1: Initial value should be the result of calling list(), not the function
++    print(f"Field initial value: {repr(plop_field.initial)}")
++    assert plop_field.initial == [], f"Expected [], got {repr(plop_field.initial)}"
++    print("✓ SUCCESS: Callable default properly evaluated")
++    
++    # Test 2: show_hidden_initial should be True
++    print(f"show_hidden_initial: {plop_field.show_hidden_initial}")
++    assert plop_field.show_hidden_initial == True, f"Expected True, got {plop_field.show_hidden_initial}"
++    print("✓ SUCCESS: show_hidden_initial is True")
++    
++    # Test 3: Verify the model field still has the callable
++    model_field = RelatedModel._meta.get_field('plop')
++    print(f"Model field default is callable: {callable(model_field.default)}")
++    assert callable(model_field.default), "Model field default should still be callable"
++    print("✓ SUCCESS: Model field default is still callable")
++    
++    # Test 4: Verify calling the model field default works
++    default_result = model_field.default()
++    print(f"Model field default result: {repr(default_result)}")
++    assert default_result == [], f"Expected [], got {repr(default_result)}"
++    print("✓ SUCCESS: Model field default callable works correctly")
++    
++    print("\n🎉 ALL TESTS PASSED! The callable default issue is FIXED! 🎉")
++    return True
++
++if __name__ == '__main__':
++    try:
++        success = test_callable_default_fix()
++        print(f"\nFinal result: {'SUCCESS' if success else 'FAILURE'}")
++    except Exception as e:
++        print(f"\nTest FAILED with error: {e}")
++        import traceback
++        traceback.print_exc()
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..7772630195
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify callable default fix without database operations
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Test different types of callable defaults
++class TestModel(models.Model):
++    # Test with lambda
++    field_with_lambda = models.CharField(max_length=100, default=lambda: "lambda_result")
++    
++    # Test with function
++    def get_default_value():
++        return "function_result"
++    
++    field_with_function = models.CharField(max_length=100, default=get_default_value)
++    
++    # Test with list (like ArrayField default)
++    field_with_list = models.TextField(default=list)
++    
++    # Test with dict
++    field_with_dict = models.TextField(default=dict)
++    
++    # Test non-callable default (should work as before)
++    field_with_static = models.CharField(max_length=100, default="static_value")
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModelForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = '__all__'
++
++def test_callable_defaults():
++    """Test various callable defaults"""
++    print("Testing callable defaults fix...")
++    
++    form = TestModelForm()
++    
++    # Test lambda default
++    lambda_field = form.fields['field_with_lambda']
++    print(f"Lambda field initial: {lambda_field.initial}")
++    assert lambda_field.initial == "lambda_result", f"Expected 'lambda_result', got {lambda_field.initial}"
++    
++    # Test function default
++    function_field = form.fields['field_with_function']
++    print(f"Function field initial: {function_field.initial}")
++    assert function_field.initial == "function_result", f"Expected 'function_result', got {function_field.initial}"
++    
++    # Test list default
++    list_field = form.fields['field_with_list']
++    print(f"List field initial: {list_field.initial}")
++    assert list_field.initial == [], f"Expected [], got {list_field.initial}"
++    
++    # Test dict default
++    dict_field = form.fields['field_with_dict']
++    print(f"Dict field initial: {dict_field.initial}")
++    assert dict_field.initial == {}, f"Expected {{}}, got {dict_field.initial}"
++    
++    # Test static default (should work as before)
++    static_field = form.fields['field_with_static']
++    print(f"Static field initial: {static_field.initial}")
++    assert static_field.initial == "static_value", f"Expected 'static_value', got {static_field.initial}"
++    
++    print("✓ All callable defaults are working correctly!")
++    return True
++
++if __name__ == '__main__':
++    try:
++        success = test_callable_defaults()
++        print(f"\nTest {'PASSED' if success else 'FAILED'}")
++    except Exception as e:
++        print(f"\nTest FAILED with error: {e}")
+diff --git a/test_arrayfield_fix.py b/test_arrayfield_fix.py
+new file mode 100644
+index 0000000000..70de79665e
+--- /dev/null
++++ b/test_arrayfield_fix.py
+@@ -0,0 +1,119 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the ArrayField callable default fix
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.core.exceptions import ValidationError
++
++# Simulate ArrayField behavior without requiring postgres
++class MockArrayField(models.TextField):
++    """Mock ArrayField that behaves like postgres ArrayField for testing"""
++    
++    def __init__(self, base_field, default=None, **kwargs):
++        self.base_field = base_field
++        super().__init__(default=default, **kwargs)
++    
++    def formfield(self, **kwargs):
++        # This simulates how ArrayField creates its form field
++        defaults = {
++            "required": not self.blank,
++            "label": self.verbose_name,
++            "help_text": self.help_text,
++        }
++        if self.has_default():
++            if callable(self.default):
++                defaults["initial"] = self.default()  # This should now work correctly
++                defaults["show_hidden_initial"] = True
++            else:
++                defaults["initial"] = self.get_default()
++        
++        defaults.update(kwargs)
++        return forms.CharField(**defaults)
++
++# Test models
++class Thing(models.Model):
++    name = models.CharField(max_length=100, default="thing")
++    
++    class Meta:
++        app_label = 'test'
++
++class RelatedModel(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE)
++    plop = MockArrayField(
++        models.CharField(max_length=42),
++        default=list,  # This is the callable default that was causing issues
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test form that raises validation error (simulating the PR scenario)
++class RelatedModelForm(forms.ModelForm):
++    class Meta:
++        model = RelatedModel
++        fields = '__all__'
++    
++    def clean(self):
++        # Simulate the validation error mentioned in the PR
++        raise ValidationError("whatever")
++
++def test_arrayfield_callable_default():
++    """Test that ArrayField with callable default works correctly"""
++    print("Testing ArrayField callable default fix...")
++    
++    # Create form instance
++    form = RelatedModelForm()
++    
++    # Check the plop field
++    plop_field = form.fields['plop']
++    print(f"Field type: {type(plop_field)}")
++    print(f"Field initial: {plop_field.initial}")
++    print(f"show_hidden_initial: {getattr(plop_field, 'show_hidden_initial', 'Not set')}")
++    
++    # The initial should now be an empty list (result of list()) not the list function
++    if plop_field.initial == []:
++        print("✓ SUCCESS: Callable default properly evaluated to empty list")
++    else:
++        print(f"✗ FAILURE: Expected [], got {plop_field.initial}")
++    
++    # Test form with data (simulating the admin scenario)
++    form_with_data = RelatedModelForm(data={'thing': 1, 'plop': 'test'})
++    print(f"Form is valid: {form_with_data.is_valid()}")
++    print(f"Form errors: {form_with_data.errors}")
++    
++    # Check that hidden initial input contains the correct value
++    rendered = str(form)
++    print(f"Form rendered successfully: {len(rendered) > 0}")
++    
++    return plop_field.initial == []
++
++if __name__ == '__main__':
++    success = test_arrayfield_callable_default()
++    print(f"\nTest {'PASSED' if success else 'FAILED'}")

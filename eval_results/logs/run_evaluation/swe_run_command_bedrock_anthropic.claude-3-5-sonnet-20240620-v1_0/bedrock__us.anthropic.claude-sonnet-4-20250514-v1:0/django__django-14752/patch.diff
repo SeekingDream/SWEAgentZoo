@@ -1,0 +1,330 @@
+diff --git a/django/contrib/admin/views/autocomplete.py b/django/contrib/admin/views/autocomplete.py
+index 3903e4c98c..6ab98f238b 100644
+--- a/django/contrib/admin/views/autocomplete.py
++++ b/django/contrib/admin/views/autocomplete.py
+@@ -26,12 +26,18 @@ class AutocompleteJsonView(BaseListView):
+         context = self.get_context_data()
+         return JsonResponse({
+             'results': [
+-                {'id': str(getattr(obj, to_field_name)), 'text': str(obj)}
+-                for obj in context['object_list']
++                self.serialize_result(obj, to_field_name) for obj in context['object_list']
+             ],
+             'pagination': {'more': context['page_obj'].has_next()},
+         })
+ 
++    def serialize_result(self, obj, to_field_name):
++        """
++        Convert the provided model object to a dictionary that is added to the
++        autocomplete results.
++        """
++        return {'id': str(getattr(obj, to_field_name)), 'text': str(obj)}
++
+     def get_paginator(self, *args, **kwargs):
+         """Use the ModelAdmin's paginator."""
+         return self.model_admin.get_paginator(self.request, *args, **kwargs)
+diff --git a/final_verification_test.py b/final_verification_test.py
+new file mode 100644
+index 0000000000..b9f6f90d47
+--- /dev/null
++++ b/final_verification_test.py
+@@ -0,0 +1,140 @@
++#!/usr/bin/env python3
++"""
++Final verification test to ensure the refactoring meets all PR requirements:
++1. Maintains backward compatibility
++2. Enables easy customization without overriding the entire get() method
++3. Provides a clean extension point for adding extra fields
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++from django.contrib.admin.views.autocomplete import AutocompleteJsonView
++
++def test_backward_compatibility():
++    """Test that existing functionality is preserved."""
++    print("Testing backward compatibility...")
++    
++    class MockObj:
++        def __init__(self, pk, name):
++            self.pk = pk
++            self.name = name
++        def __str__(self):
++            return self.name
++    
++    view = AutocompleteJsonView()
++    obj = MockObj(42, "Original Object")
++    result = view.serialize_result(obj, 'pk')
++    
++    # Should match the original format exactly
++    expected = {'id': '42', 'text': 'Original Object'}
++    assert result == expected, f"Backward compatibility failed: {result}"
++    print("✓ Backward compatibility maintained")
++
++def test_easy_customization():
++    """Test that customization is now easy and maintainable."""
++    print("Testing easy customization...")
++    
++    class CustomView(AutocompleteJsonView):
++        def serialize_result(self, obj, to_field_name):
++            result = super().serialize_result(obj, to_field_name)
++            # Add multiple custom fields
++            result.update({
++                'category': getattr(obj, 'category', 'Unknown'),
++                'priority': getattr(obj, 'priority', 0),
++                'active': getattr(obj, 'active', True)
++            })
++            return result
++    
++    class MockObjWithExtras:
++        def __init__(self, pk, name, category, priority, active):
++            self.pk = pk
++            self.name = name
++            self.category = category
++            self.priority = priority
++            self.active = active
++        def __str__(self):
++            return self.name
++    
++    view = CustomView()
++    obj = MockObjWithExtras(99, "Enhanced Object", "Important", 5, True)
++    result = view.serialize_result(obj, 'pk')
++    
++    expected = {
++        'id': '99',
++        'text': 'Enhanced Object',
++        'category': 'Important',
++        'priority': 5,
++        'active': True
++    }
++    assert result == expected, f"Customization failed: {result}"
++    print("✓ Easy customization works perfectly")
++
++def test_method_exists_and_callable():
++    """Test that the serialize_result method exists and is properly callable."""
++    print("Testing method existence and signature...")
++    
++    # Check method exists
++    assert hasattr(AutocompleteJsonView, 'serialize_result'), "serialize_result method missing"
++    
++    # Check it's callable
++    assert callable(getattr(AutocompleteJsonView, 'serialize_result')), "serialize_result not callable"
++    
++    # Check method signature
++    import inspect
++    sig = inspect.signature(AutocompleteJsonView.serialize_result)
++    params = list(sig.parameters.keys())
++    expected_params = ['self', 'obj', 'to_field_name']
++    assert params == expected_params, f"Wrong signature: {params}"
++    
++    print("✓ Method exists with correct signature")
++
++def test_pr_maintenance_benefit():
++    """Test that the maintenance benefit described in the PR is achieved."""
++    print("Testing maintenance benefit...")
++    
++    # Before: Users had to override the entire get() method (high maintenance)
++    # After: Users only override serialize_result() method (low maintenance)
++    
++    class MinimalCustomView(AutocompleteJsonView):
++        def serialize_result(self, obj, to_field_name):
++            # This is all that's needed now - much cleaner!
++            base = super().serialize_result(obj, to_field_name)
++            base['custom_field'] = 'custom_value'
++            return base
++    
++    class MockObj:
++        def __init__(self, pk, name):
++            self.pk = pk
++            self.name = name
++        def __str__(self):
++            return self.name
++    
++    view = MinimalCustomView()
++    obj = MockObj(1, "Test")
++    result = view.serialize_result(obj, 'pk')
++    
++    expected = {'id': '1', 'text': 'Test', 'custom_field': 'custom_value'}
++    assert result == expected, f"Maintenance benefit test failed: {result}"
++    print("✓ Maintenance benefit achieved - minimal code needed for customization")
++
++if __name__ == "__main__":
++    print("=== Final Verification of AutocompleteJsonView Refactoring ===\n")
++    
++    try:
++        test_backward_compatibility()
++        test_easy_customization()
++        test_method_exists_and_callable()
++        test_pr_maintenance_benefit()
++        
++        print("\n🎉 ALL TESTS PASSED!")
++        print("\nSummary of achievements:")
++        print("✓ Backward compatibility maintained")
++        print("✓ Easy customization enabled")
++        print("✓ Maintenance overhead reduced")
++        print("✓ Clean extension point provided")
++        print("✓ PR requirements fully satisfied")
++        
++    except Exception as e:
++        print(f"\n❌ Test failed: {e}")
++        sys.exit(1)
+diff --git a/test_autocomplete_refactor.py b/test_autocomplete_refactor.py
+new file mode 100644
+index 0000000000..4d61b95e18
+--- /dev/null
++++ b/test_autocomplete_refactor.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the AutocompleteJsonView refactoring works correctly.
++This tests both the original functionality and the new extensibility.
++"""
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.contrib.admin.views.autocomplete import AutocompleteJsonView
++
++# Test 1: Verify the serialize_result method exists and works
++def test_serialize_result_method():
++    print("Test 1: Testing serialize_result method...")
++    
++    # Create a mock object
++    class MockObj:
++        def __init__(self, pk, name):
++            self.pk = pk
++            self.name = name
++        
++        def __str__(self):
++            return self.name
++    
++    # Create an instance of AutocompleteJsonView
++    view = AutocompleteJsonView()
++    
++    # Test the serialize_result method
++    obj = MockObj(123, "Test Object")
++    result = view.serialize_result(obj, 'pk')
++    
++    expected = {'id': '123', 'text': 'Test Object'}
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("✓ serialize_result method works correctly")
++
++# Test 2: Verify that the method can be easily overridden
++def test_serialize_result_override():
++    print("\nTest 2: Testing serialize_result method override...")
++    
++    class CustomAutocompleteJsonView(AutocompleteJsonView):
++        def serialize_result(self, obj, to_field_name):
++            base_result = super().serialize_result(obj, to_field_name)
++            # Add custom field as shown in the PR description
++            base_result['notes'] = getattr(obj, 'notes', 'No notes')
++            return base_result
++    
++    # Create a mock object with notes
++    class MockObjWithNotes:
++        def __init__(self, pk, name, notes):
++            self.pk = pk
++            self.name = name
++            self.notes = notes
++        
++        def __str__(self):
++            return self.name
++    
++    # Test the custom view
++    custom_view = CustomAutocompleteJsonView()
++    obj = MockObjWithNotes(456, "Custom Object", "Important notes")
++    result = custom_view.serialize_result(obj, 'pk')
++    
++    expected = {'id': '456', 'text': 'Custom Object', 'notes': 'Important notes'}
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("✓ serialize_result method override works correctly")
++
++# Test 3: Verify the method signature matches the PR description
++def test_method_signature():
++    print("\nTest 3: Testing method signature...")
++    
++    import inspect
++    sig = inspect.signature(AutocompleteJsonView.serialize_result)
++    params = list(sig.parameters.keys())
++    
++    expected_params = ['self', 'obj', 'to_field_name']
++    assert params == expected_params, f"Expected parameters {expected_params}, got {params}"
++    print("✓ Method signature is correct")
++
++if __name__ == "__main__":
++    print("Testing AutocompleteJsonView refactoring...")
++    
++    try:
++        test_serialize_result_method()
++        test_serialize_result_override()
++        test_method_signature()
++        print("\n🎉 All tests passed! The refactoring is working correctly.")
++    except Exception as e:
++        print(f"\n❌ Test failed: {e}")
++        sys.exit(1)
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..bd6fd9b725
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++"""
++Test script demonstrating the exact use case from the PR description.
++This shows how the refactoring makes customization much easier and maintainable.
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++from django.contrib.admin.views.autocomplete import AutocompleteJsonView
++
++def test_pr_example():
++    print("Testing the exact example from the PR description...")
++    
++    # Create a mock object with notes (as mentioned in the PR)
++    class MockModel:
++        def __init__(self, pk, name, notes):
++            self.pk = pk
++            self.name = name
++            self.notes = notes
++        
++        def __str__(self):
++            return self.name
++    
++    # The NEW way (after refactoring) - clean and maintainable
++    class CustomAutocompleteJsonView(AutocompleteJsonView):
++        def serialize_result(self, obj, to_field_name):
++            # This is the exact code from the PR description
++            result = super().serialize_result(obj, to_field_name); result['notes'] = obj.notes; return result
++    
++    # Test the new approach
++    custom_view = CustomAutocompleteJsonView()
++    obj = MockModel(123, "Test Model", "Important notes here")
++    result = custom_view.serialize_result(obj, 'pk')
++    
++    expected = {
++        'id': '123', 
++        'text': 'Test Model', 
++        'notes': 'Important notes here'
++    }
++    
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("✓ PR example works perfectly!")
++    print(f"  Result: {result}")
++    
++    # Demonstrate that the base functionality is preserved
++    base_view = AutocompleteJsonView()
++    base_result = base_view.serialize_result(obj, 'pk')
++    base_expected = {'id': '123', 'text': 'Test Model'}
++    
++    assert base_result == base_expected, f"Expected {base_expected}, got {base_result}"
++    print("✓ Base functionality is preserved!")
++    print(f"  Base result: {base_result}")
++
++if __name__ == "__main__":
++    test_pr_example()
++    print("\n🎉 The refactoring successfully enables the use case described in the PR!")
++    print("   Users can now easily extend autocomplete results without overriding the entire get() method.")

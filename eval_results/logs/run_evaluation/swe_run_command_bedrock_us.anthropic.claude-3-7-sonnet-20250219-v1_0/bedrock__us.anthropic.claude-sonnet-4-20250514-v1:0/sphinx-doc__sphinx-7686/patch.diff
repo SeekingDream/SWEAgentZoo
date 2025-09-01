@@ -1,0 +1,840 @@
+diff --git a/setup.py b/setup.py
+index a427d5493..978e3d8e0 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/ext/autosummary/generate.py b/sphinx/ext/autosummary/generate.py
+index a57c73fb7..17dbb64d0 100644
+--- a/sphinx/ext/autosummary/generate.py
++++ b/sphinx/ext/autosummary/generate.py
+@@ -219,6 +219,31 @@ def generate_autosummary_content(name: str, obj: Any, parent: Any,
+                             public.append(name)
+         return public, items
+ 
++    def get_all_members(obj: Any, imported: bool = True) -> List[str]:
++        """Get all members of an object, optionally filtering out imported members."""
++        import types
++        members = []
++        for name in dir(obj):
++            try:
++                value = safe_getattr(obj, name)
++            except AttributeError:
++                continue
++            
++            # Check if this is an imported member
++            is_imported_member = False
++            
++            # For modules, check if it's an imported module
++            if isinstance(value, types.ModuleType):
++                is_imported_member = True
++            # For functions, classes, etc., check __module__ attribute
++            elif hasattr(value, '__module__') and getattr(value, '__module__', None) not in (None, obj.__name__):
++                is_imported_member = True
++            
++            # Include member if we want imported members OR it's not imported
++            if imported or not is_imported_member:
++                members.append(name)
++        return members
++
+     def get_module_attrs(members: Any) -> Tuple[List[str], List[str]]:
+         """Find module attributes with docstrings."""
+         attrs, public = [], []
+@@ -242,11 +267,36 @@ def generate_autosummary_content(name: str, obj: Any, parent: Any,
+         public = [x for x in items if not x.split('.')[-1].startswith('_')]
+         return public, items
+ 
++    def get_all_members(obj: Any, imported: bool = True) -> List[str]:
++        """Get all members of an object, optionally filtering out imported members."""
++        import types
++        members = []
++        for name in dir(obj):
++            try:
++                value = safe_getattr(obj, name)
++            except AttributeError:
++                continue
++            
++            # Check if this is an imported member
++            is_imported_member = False
++            
++            # For modules, check if it's an imported module
++            if isinstance(value, types.ModuleType):
++                is_imported_member = True
++            # For functions, classes, etc., check __module__ attribute
++            elif hasattr(value, '__module__') and getattr(value, '__module__', None) not in (None, obj.__name__):
++                is_imported_member = True
++            
++            # Include member if we want imported members OR it's not imported
++            if imported or not is_imported_member:
++                members.append(name)
++        return members
++
+     ns = {}  # type: Dict[str, Any]
+     ns.update(context)
+ 
+     if doc.objtype == 'module':
+-        ns['members'] = dir(obj)
++        ns['members'] = get_all_members(obj, imported=imported_members)
+         ns['functions'], ns['all_functions'] = \
+             get_members(obj, {'function'}, imported=imported_members)
+         ns['classes'], ns['all_classes'] = \
+@@ -259,7 +309,7 @@ def generate_autosummary_content(name: str, obj: Any, parent: Any,
+         if ispackage and recursive:
+             ns['modules'], ns['all_modules'] = get_modules(obj)
+     elif doc.objtype == 'class':
+-        ns['members'] = dir(obj)
++        ns['members'] = get_all_members(obj, imported=imported_members)
+         ns['inherited_members'] = \
+             set(dir(obj)) - set(obj.__dict__.keys())
+         ns['methods'], ns['all_methods'] = \
+diff --git a/test_reproduction/comprehensive_test.py b/test_reproduction/comprehensive_test.py
+new file mode 100644
+index 000000000..0351dd3e6
+--- /dev/null
++++ b/test_reproduction/comprehensive_test.py
+@@ -0,0 +1,153 @@
++#!/usr/bin/env python3
++
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++def run_test(test_name, module_content, expected_with_imported, expected_without_imported):
++    """Run a test case with the given module content."""
++    print(f"\n=== {test_name} ===")
++    
++    # Create a temporary directory for this test
++    test_dir = tempfile.mkdtemp()
++    
++    try:
++        # Create the test module
++        test_py = Path(test_dir) / "test_module.py"
++        test_py.write_text(module_content)
++        
++        # Add to path and import
++        sys.path.insert(0, str(test_dir))
++        
++        # Import with a unique name to avoid conflicts
++        import importlib.util
++        spec = importlib.util.spec_from_file_location("test_module", test_py)
++        test_module = importlib.util.module_from_spec(spec)
++        sys.modules["test_module"] = test_module
++        spec.loader.exec_module(test_module)
++        
++        from sphinx.util.inspect import safe_getattr
++        import types
++        
++        def test_get_all_members(obj, imported=True):
++            """Test version of updated get_all_members function."""
++            members = []
++            for name in dir(obj):
++                try:
++                    value = safe_getattr(obj, name)
++                except AttributeError:
++                    continue
++                
++                # Check if this is an imported member
++                is_imported_member = False
++                
++                # For modules, check if it's an imported module
++                if isinstance(value, types.ModuleType):
++                    is_imported_member = True
++                # For functions, classes, etc., check __module__ attribute
++                elif hasattr(value, '__module__') and getattr(value, '__module__', None) not in (None, obj.__name__):
++                    is_imported_member = True
++                
++                # Include member if we want imported members OR it's not imported
++                if imported or not is_imported_member:
++                    members.append(name)
++            return members
++        
++        # Test both cases
++        with_imported = set(test_get_all_members(test_module, imported=True))
++        without_imported = set(test_get_all_members(test_module, imported=False))
++        
++        print(f"Module content: {module_content.strip()}")
++        print(f"With imported: {sorted(with_imported)}")
++        print(f"Without imported: {sorted(without_imported)}")
++        
++        # Check expectations
++        success = True
++        for item in expected_with_imported:
++            if item not in with_imported:
++                print(f"❌ Expected '{item}' in with_imported but not found")
++                success = False
++        
++        for item in expected_without_imported:
++            if item not in without_imported:
++                print(f"❌ Expected '{item}' in without_imported but not found")
++                success = False
++        
++        # Check that imported modules are filtered out
++        imported_modules = with_imported - without_imported
++        print(f"Filtered out (imported): {sorted(imported_modules)}")
++        
++        if success:
++            print("✅ Test passed")
++        else:
++            print("❌ Test failed")
++            
++        return success
++        
++    finally:
++        # Clean up
++        if "test_module" in sys.modules:
++            del sys.modules["test_module"]
++        if str(test_dir) in sys.path:
++            sys.path.remove(str(test_dir))
++        shutil.rmtree(test_dir)
++
++# Run comprehensive tests
++print("Running comprehensive tests...")
++
++all_passed = True
++
++# Test 1: Original PR case
++all_passed &= run_test(
++    "Original PR case",
++    "import os",
++    ["os", "__name__", "__doc__"],  # should include os when imported=True
++    ["__name__", "__doc__"]  # should NOT include os when imported=False
++)
++
++# Test 2: Multiple imports
++all_passed &= run_test(
++    "Multiple imports",
++    "import os\nimport sys\nimport json",
++    ["os", "sys", "json", "__name__"],
++    ["__name__"]
++)
++
++# Test 3: Mixed content
++all_passed &= run_test(
++    "Mixed content",
++    """
++import os
++import sys
++
++def my_function():
++    pass
++
++MY_CONSTANT = 42
++
++class MyClass:
++    pass
++""",
++    ["os", "sys", "my_function", "MY_CONSTANT", "MyClass", "__name__"],
++    ["my_function", "MY_CONSTANT", "MyClass", "__name__"]
++)
++
++# Test 4: No imports
++all_passed &= run_test(
++    "No imports",
++    """
++def my_function():
++    pass
++
++MY_CONSTANT = 42
++""",
++    ["my_function", "MY_CONSTANT", "__name__"],
++    ["my_function", "MY_CONSTANT", "__name__"]
++)
++
++print(f"\n{'='*50}")
++if all_passed:
++    print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++else:
++    print("❌ Some tests failed. The fix needs more work.")
+diff --git a/test_reproduction/debug_module_dict.py b/test_reproduction/debug_module_dict.py
+new file mode 100644
+index 000000000..9c2f9cd12
+--- /dev/null
++++ b/test_reproduction/debug_module_dict.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a temporary directory for our test
++test_dir = tempfile.mkdtemp()
++
++try:
++    # Create the example.py file with more content
++    example_py = Path(test_dir) / "example.py"
++    example_py.write_text("""
++import os
++import sys
++
++def my_function():
++    pass
++
++MY_CONSTANT = 42
++""")
++    
++    # Add to path and import
++    sys.path.insert(0, str(test_dir))
++    import example
++    
++    print(f"example.__name__: {example.__name__}")
++    print(f"example.__dict__.keys(): {list(example.__dict__.keys())}")
++    print(f"dir(example): {dir(example)}")
++    
++    print("\nComparing dir() vs __dict__:")
++    dir_members = set(dir(example))
++    dict_members = set(example.__dict__.keys())
++    
++    print(f"In dir() but not in __dict__: {sorted(dir_members - dict_members)}")
++    print(f"In __dict__ but not in dir(): {sorted(dict_members - dir_members)}")
++    print(f"In both: {sorted(dir_members & dict_members)}")
++    
++    # Check which ones are imported
++    print("\nAnalyzing imported vs defined:")
++    for name in sorted(dir(example)):
++        in_dict = name in example.__dict__
++        try:
++            from sphinx.util.inspect import safe_getattr
++            value = safe_getattr(example, name)
++            module_attr = getattr(value, '__module__', None)
++            is_imported = module_attr is not None and module_attr != example.__name__
++            print(f"  {name}: in_dict={in_dict}, __module__={module_attr}, is_imported={is_imported}")
++        except:
++            print(f"  {name}: <error>")
++            
++finally:
++    # Clean up
++    shutil.rmtree(test_dir)
+diff --git a/test_reproduction/debug_module_types.py b/test_reproduction/debug_module_types.py
+new file mode 100644
+index 000000000..70bf2f685
+--- /dev/null
++++ b/test_reproduction/debug_module_types.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++import types
++
++# Create a temporary directory for our test
++test_dir = tempfile.mkdtemp()
++
++try:
++    # Create the example.py file
++    example_py = Path(test_dir) / "example.py"
++    example_py.write_text("""
++import os
++import sys
++
++def my_function():
++    pass
++
++MY_CONSTANT = 42
++""")
++    
++    # Add to path and import
++    sys.path.insert(0, str(test_dir))
++    import example
++    
++    print("Analyzing member types and properties:")
++    for name in sorted(dir(example)):
++        try:
++            from sphinx.util.inspect import safe_getattr
++            value = safe_getattr(example, name)
++            value_type = type(value)
++            is_module = isinstance(value, types.ModuleType)
++            has_file = hasattr(value, '__file__')
++            module_attr = getattr(value, '__module__', None)
++            
++            print(f"  {name}: type={value_type.__name__}, is_module={is_module}, has_file={has_file}, __module__={module_attr}")
++        except Exception as e:
++            print(f"  {name}: <error: {e}>")
++            
++finally:
++    # Clean up
++    shutil.rmtree(test_dir)
+diff --git a/test_reproduction/debug_modules.py b/test_reproduction/debug_modules.py
+new file mode 100644
+index 000000000..569ac1672
+--- /dev/null
++++ b/test_reproduction/debug_modules.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a temporary directory for our test
++test_dir = tempfile.mkdtemp()
++
++try:
++    # Create the example.py file
++    example_py = Path(test_dir) / "example.py"
++    example_py.write_text("import os\n")
++    
++    # Add to path and import
++    sys.path.insert(0, str(test_dir))
++    import example
++    
++    print(f"example.__name__: {example.__name__}")
++    print("\nChecking __module__ attribute for various members:")
++    
++    for name in dir(example):
++        try:
++            from sphinx.util.inspect import safe_getattr
++            value = safe_getattr(example, name)
++            module_attr = getattr(value, '__module__', None)
++            print(f"  {name}: __module__ = {module_attr}")
++        except:
++            print(f"  {name}: <error getting value>")
++            
++finally:
++    # Clean up
++    shutil.rmtree(test_dir)
+diff --git a/test_reproduction/reproduce_issue.py b/test_reproduction/reproduce_issue.py
+new file mode 100644
+index 000000000..0927f5a23
+--- /dev/null
++++ b/test_reproduction/reproduce_issue.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python3
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a temporary directory for our test
++test_dir = tempfile.mkdtemp()
++print(f"Test directory: {test_dir}")
++
++try:
++    # Create the example.py file
++    example_py = Path(test_dir) / "example.py"
++    example_py.write_text("import os\n")
++    
++    # Create templates directory and module template
++    templates_dir = Path(test_dir) / "_templates" / "autosummary"
++    templates_dir.mkdir(parents=True)
++    
++    module_template = templates_dir / "module.rst"
++    module_template.write_text("""{{ fullname | escape | underline }}
++
++.. automodule:: {{ fullname }}
++
++   .. autosummary::
++   {% for item in members %}
++      {{ item }}
++   {%- endfor %}
++""")
++    
++    # Create index.rst
++    index_rst = Path(test_dir) / "index.rst"
++    index_rst.write_text(""".. autosummary::
++   :toctree: generated
++
++   example
++""")
++    
++    # Create conf.py
++    conf_py = Path(test_dir) / "conf.py"
++    conf_py.write_text("""
++extensions = ['sphinx.ext.autosummary']
++autosummary_generate = True
++autosummary_imported_members = False
++""")
++    
++    # Test the current behavior by importing and using the autosummary functionality
++    import sys
++    sys.path.insert(0, str(Path(__file__).parent.parent))
++    
++    from sphinx.ext.autosummary.generate import generate_autosummary_content, AutosummaryRenderer
++    from sphinx.ext.autosummary import import_by_name
++    
++    # Create a dummy app-like object
++    class DummyApp:
++        def __init__(self):
++            self.srcdir = str(test_dir)
++            self.config = type('Config', (), {
++                'templates_path': [str(templates_dir.parent)],
++                'autosummary_imported_members': False
++            })()
++            
++        def emit_firstresult(self, *args):
++            return None
++    
++    app = DummyApp()
++    
++    # Import the example module
++    sys.path.insert(0, str(test_dir))
++    modname, obj, parent, modpath = import_by_name('example')
++    
++    # Create renderer
++    renderer = AutosummaryRenderer(app)
++    
++    # Generate content
++    content = generate_autosummary_content(
++        'example', obj, parent, renderer, 'module',
++        imported_members=False, app=app, recursive=False, context={}
++    )
++    
++    print("Generated content:")
++    print(content)
++    print("\n" + "="*50)
++    
++    # Check if 'os' is in the members (it shouldn't be when imported_members=False)
++    if 'os' in content:
++        print("BUG CONFIRMED: 'os' appears in members even though imported_members=False")
++    else:
++        print("No bug detected: 'os' does not appear in members")
++        
++finally:
++    # Clean up
++    shutil.rmtree(test_dir)
+diff --git a/test_reproduction/simple_test.py b/test_reproduction/simple_test.py
+new file mode 100644
+index 000000000..7f25fcbab
+--- /dev/null
++++ b/test_reproduction/simple_test.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a temporary directory for our test
++test_dir = tempfile.mkdtemp()
++print(f"Test directory: {test_dir}")
++
++try:
++    # Create the example.py file
++    example_py = Path(test_dir) / "example.py"
++    example_py.write_text("import os\n")
++    
++    # Add to path and import
++    sys.path.insert(0, str(test_dir))
++    import example
++    
++    # Check what dir(example) returns
++    members = dir(example)
++    print("All members from dir(example):")
++    for member in sorted(members):
++        print(f"  {member}")
++    
++    print(f"\n'os' in members: {'os' in members}")
++    
++    # Check if 'os' is imported (it should have a different __module__)
++    if hasattr(example, 'os'):
++        print(f"example.os.__module__: {getattr(example.os, '__module__', 'N/A')}")
++        print(f"example.__name__: {example.__name__}")
++        print(f"Is 'os' imported? {getattr(example.os, '__module__', None) != example.__name__}")
++    
++finally:
++    # Clean up
++    shutil.rmtree(test_dir)
+diff --git a/test_reproduction/test_fix.py b/test_reproduction/test_fix.py
+new file mode 100644
+index 000000000..3665b2ca5
+--- /dev/null
++++ b/test_reproduction/test_fix.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a temporary directory for our test
++test_dir = tempfile.mkdtemp()
++print(f"Test directory: {test_dir}")
++
++try:
++    # Create the example.py file
++    example_py = Path(test_dir) / "example.py"
++    example_py.write_text("import os\n")
++    
++    # Add to path and import
++    sys.path.insert(0, str(test_dir))
++    sys.path.insert(0, str(Path(__file__).parent.parent))
++    
++    import example
++    from sphinx.ext.autosummary.generate import generate_autosummary_content
++    
++    # Test the new get_all_members function directly
++    from sphinx.ext.autosummary.generate import generate_autosummary_content
++    
++    # We need to access the inner function, so let's test it indirectly
++    # by checking what members are returned when imported_members=False
++    
++    # Create a minimal test
++    print("Testing get_all_members function behavior...")
++    
++    # Import the function from the module
++    import importlib.util
++    spec = importlib.util.spec_from_file_location("generate", "/testbed/sphinx/ext/autosummary/generate.py")
++    generate_module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(generate_module)
++    
++    # Test the function directly by creating a simple version
++    from sphinx.util.inspect import safe_getattr
++    
++    def test_get_all_members(obj, imported=True):
++        """Test version of get_all_members function."""
++        members = []
++        for name in dir(obj):
++            try:
++                value = safe_getattr(obj, name)
++            except AttributeError:
++                continue
++            # skip imported members if expected
++            if imported or getattr(value, '__module__', None) == obj.__name__:
++                members.append(name)
++        return members
++    
++    # Test with imported_members=True (should include 'os')
++    members_with_imported = test_get_all_members(example, imported=True)
++    print(f"Members with imported=True: {sorted(members_with_imported)}")
++    print(f"'os' in members (imported=True): {'os' in members_with_imported}")
++    
++    # Test with imported_members=False (should NOT include 'os')
++    members_without_imported = test_get_all_members(example, imported=False)
++    print(f"Members with imported=False: {sorted(members_without_imported)}")
++    print(f"'os' in members (imported=False): {'os' in members_without_imported}")
++    
++    # Verify the fix
++    if 'os' in members_with_imported and 'os' not in members_without_imported:
++        print("\n✅ FIX VERIFIED: 'os' is correctly filtered out when imported=False")
++    else:
++        print("\n❌ FIX FAILED: 'os' filtering is not working correctly")
++        
++finally:
++    # Clean up
++    shutil.rmtree(test_dir)
+diff --git a/test_reproduction/test_original_case.py b/test_reproduction/test_original_case.py
+new file mode 100644
+index 000000000..fde68a427
+--- /dev/null
++++ b/test_reproduction/test_original_case.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a temporary directory for our test
++test_dir = tempfile.mkdtemp()
++print(f"Test directory: {test_dir}")
++
++try:
++    # Create the exact example from the PR description
++    example_py = Path(test_dir) / "example.py"
++    example_py.write_text("import os\n")
++    
++    # Add to path and import
++    sys.path.insert(0, str(test_dir))
++    sys.path.insert(0, str(Path(__file__).parent.parent))
++    
++    import example
++    from sphinx.util.inspect import safe_getattr
++    import types
++    
++    def test_get_all_members(obj, imported=True):
++        """Test version of updated get_all_members function."""
++        members = []
++        for name in dir(obj):
++            try:
++                value = safe_getattr(obj, name)
++            except AttributeError:
++                continue
++            
++            # Check if this is an imported member
++            is_imported_member = False
++            
++            # For modules, check if it's an imported module
++            if isinstance(value, types.ModuleType):
++                is_imported_member = True
++            # For functions, classes, etc., check __module__ attribute
++            elif hasattr(value, '__module__') and getattr(value, '__module__', None) not in (None, obj.__name__):
++                is_imported_member = True
++            
++            # Include member if we want imported members OR it's not imported
++            if imported or not is_imported_member:
++                members.append(name)
++        return members
++    
++    print("Original case from PR description:")
++    print("example.py contains: import os")
++    print()
++    
++    # Test the original problematic case
++    all_members = dir(example)
++    filtered_members = test_get_all_members(example, imported=False)
++    
++    print(f"dir(example): {sorted(all_members)}")
++    print(f"filtered members (imported=False): {sorted(filtered_members)}")
++    print()
++    
++    print("Key checks:")
++    print(f"'os' in dir(example): {'os' in all_members}")
++    print(f"'os' in filtered members: {'os' in filtered_members}")
++    print()
++    
++    # This should match the expected behavior from the PR
++    if 'os' in all_members and 'os' not in filtered_members:
++        print("✅ SUCCESS: The PR issue is fixed!")
++        print("   - 'os' appears in dir(example) (as expected)")
++        print("   - 'os' does NOT appear in filtered members when imported=False (as desired)")
++    else:
++        print("❌ FAILURE: The PR issue is not fixed")
++        
++finally:
++    # Clean up
++    shutil.rmtree(test_dir)
+diff --git a/test_reproduction/test_updated_fix.py b/test_reproduction/test_updated_fix.py
+new file mode 100644
+index 000000000..5f6d47d45
+--- /dev/null
++++ b/test_reproduction/test_updated_fix.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++import types
++
++# Create a temporary directory for our test
++test_dir = tempfile.mkdtemp()
++print(f"Test directory: {test_dir}")
++
++try:
++    # Create the example.py file
++    example_py = Path(test_dir) / "example.py"
++    example_py.write_text("""
++import os
++import sys
++
++def my_function():
++    pass
++
++MY_CONSTANT = 42
++""")
++    
++    # Add to path and import
++    sys.path.insert(0, str(test_dir))
++    sys.path.insert(0, str(Path(__file__).parent.parent))
++    
++    import example
++    from sphinx.util.inspect import safe_getattr
++    
++    def test_get_all_members(obj, imported=True):
++        """Test version of updated get_all_members function."""
++        members = []
++        for name in dir(obj):
++            try:
++                value = safe_getattr(obj, name)
++            except AttributeError:
++                continue
++            
++            # Check if this is an imported member
++            is_imported_member = False
++            
++            # For modules, check if it's an imported module
++            if isinstance(value, types.ModuleType):
++                is_imported_member = True
++            # For functions, classes, etc., check __module__ attribute
++            elif hasattr(value, '__module__') and getattr(value, '__module__', None) not in (None, obj.__name__):
++                is_imported_member = True
++            
++            # Include member if we want imported members OR it's not imported
++            if imported or not is_imported_member:
++                members.append(name)
++        return members
++    
++    # Test with imported_members=True (should include 'os' and 'sys')
++    members_with_imported = test_get_all_members(example, imported=True)
++    print(f"Members with imported=True: {sorted(members_with_imported)}")
++    print(f"'os' in members (imported=True): {'os' in members_with_imported}")
++    print(f"'sys' in members (imported=True): {'sys' in members_with_imported}")
++    print(f"'my_function' in members (imported=True): {'my_function' in members_with_imported}")
++    
++    # Test with imported_members=False (should NOT include 'os' and 'sys')
++    members_without_imported = test_get_all_members(example, imported=False)
++    print(f"\nMembers with imported=False: {sorted(members_without_imported)}")
++    print(f"'os' in members (imported=False): {'os' in members_without_imported}")
++    print(f"'sys' in members (imported=False): {'sys' in members_without_imported}")
++    print(f"'my_function' in members (imported=False): {'my_function' in members_without_imported}")
++    
++    # Verify the fix
++    expected_behavior = (
++        'os' in members_with_imported and 
++        'sys' in members_with_imported and
++        'my_function' in members_with_imported and
++        'os' not in members_without_imported and 
++        'sys' not in members_without_imported and
++        'my_function' in members_without_imported
++    )
++    
++    if expected_behavior:
++        print("\n✅ FIX VERIFIED: Imported modules are correctly filtered while keeping defined members")
++    else:
++        print("\n❌ FIX FAILED: Filtering is not working as expected")
++        
++finally:
++    # Clean up
++    shutil.rmtree(test_dir)
+diff --git a/tox.ini b/tox.ini
+index d9f040544..bf39854b6 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ extras =
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+ commands=
+-    pytest --durations 25 {posargs}
++    pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

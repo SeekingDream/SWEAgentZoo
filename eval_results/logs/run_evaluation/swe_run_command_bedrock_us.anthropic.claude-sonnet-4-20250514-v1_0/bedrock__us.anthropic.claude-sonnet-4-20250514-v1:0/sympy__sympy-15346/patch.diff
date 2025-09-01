@@ -1,0 +1,257 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..30ae871ce6
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,36 @@
++from sympy import *
++
++print("=== Testing various trigonometric simplifications ===")
++
++# Test 1: Original working case with symbols
++x, y = symbols('x, y', real=True)
++expr1 = sin(x)*sin(y) + cos(x)*cos(y)
++result1 = expr1.simplify()
++print(f"1. sin(x)*sin(y) + cos(x)*cos(y) -> {result1}")
++
++# Test 2: Our fixed case with rationals
++expr2 = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++result2 = expr2.simplify()
++print(f"2. sin(1/50)*sin(1/25) + cos(1/50)*cos(1/25) -> {result2}")
++
++# Test 3: Other trigonometric identities
++expr3 = sin(x)**2 + cos(x)**2
++result3 = expr3.simplify()
++print(f"3. sin(x)**2 + cos(x)**2 -> {result3}")
++
++# Test 4: Another cos addition formula
++expr4 = cos(x)*cos(y) - sin(x)*sin(y)
++result4 = expr4.simplify()
++print(f"4. cos(x)*cos(y) - sin(x)*sin(y) -> {result4}")
++
++# Test 5: Same with rationals
++expr5 = cos(Rational(1, 3))*cos(Rational(1, 6)) - sin(Rational(1, 3))*sin(Rational(1, 6))
++result5 = expr5.simplify()
++print(f"5. cos(1/3)*cos(1/6) - sin(1/3)*sin(1/6) -> {result5}")
++
++# Test 6: Hyperbolic functions (should still work)
++expr6 = cosh(x)*cosh(y) + sinh(x)*sinh(y)
++result6 = expr6.simplify()
++print(f"6. cosh(x)*cosh(y) + sinh(x)*sinh(y) -> {result6}")
++
++print("\n=== All tests completed ===")
+diff --git a/debug_trigsimp.py b/debug_trigsimp.py
+new file mode 100644
+index 0000000000..fd46ac92c6
+--- /dev/null
++++ b/debug_trigsimp.py
+@@ -0,0 +1,28 @@
++from sympy import *
++from sympy.simplify.trigsimp import _trigpats, _dotrig
++
++# Get the patterns
++_trigpats()
++from sympy.simplify.trigsimp import _trigpat
++a, b, c, d, matchers_division, matchers_add, matchers_identity, artifacts = _trigpat
++
++# Our problematic expression
++expr = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Expression: {expr}")
++print(f"Expression type: {type(expr)}")
++print(f"Is Add: {expr.is_Add}")
++
++# Check each pattern in matchers_add
++print("\nChecking matchers_add patterns:")
++for i, (pattern, result) in enumerate(matchers_add):
++    print(f"\nPattern {i}: {pattern} -> {result}")
++    print(f"_dotrig result: {_dotrig(expr, pattern)}")
++    if _dotrig(expr, pattern):
++        match_result = expr.match(pattern)
++        print(f"Match result: {match_result}")
++        if match_result:
++            print(f"Substituted result: {result.subs(match_result)}")
++
++# Let's also check what TR10i does
++from sympy.simplify.fu import TR10i
++print(f"\nTR10i(expr): {TR10i(expr)}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..28e5f048f3
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,34 @@
++from sympy import *
++
++print("=== Working case with symbols ===")
++x, y = symbols('x, y', real=True)
++r = sin(x)*sin(y) + cos(x)*cos(y)
++print(f"Original: {r}")
++print(f"Simplified: {r.simplify()}")
++print()
++
++print("=== Working case with rational arithmetic ===")
++r = Rational(1, 50) - Rational(1, 25)
++print(f"Original: {r}")
++print(f"Simplified: {r.simplify()}")
++print()
++
++print("=== Problematic case with rational trig functions ===")
++r = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original: {r}")
++print(f"Simplified: {r.simplify()}")
++print(f"Expected: cos({Rational(1, 50) - Rational(1, 25)})")
++print()
++
++print("=== Matrix dot product case ===")
++t1 = Matrix([sin(Rational(1, 50)), cos(Rational(1, 50)), 0])
++t2 = Matrix([sin(Rational(1, 25)), cos(Rational(1, 25)), 0])
++r = t1.dot(t2)
++print(f"Original: {r}")
++print(f"Simplified: {r.simplify()}")
++print()
++
++print("=== acos case ===")
++r = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"acos(r): {acos(r)}")
++print(f"acos(r).simplify(): {acos(r).simplify()}")
+diff --git a/sympy/simplify/trigsimp.py b/sympy/simplify/trigsimp.py
+index 8ba346adbe..9d4cf6dfda 100644
+--- a/sympy/simplify/trigsimp.py
++++ b/sympy/simplify/trigsimp.py
+@@ -503,7 +503,7 @@ def traverse(e):
+ 
+     trigsimpfunc = {
+         'fu': (lambda x: fu(x, **opts)),
+-        'matching': (lambda x: futrig(x)),
++        'matching': (lambda x: _trigsimp(x)),
+         'groebner': (lambda x: groebnersimp(x, **opts)),
+         'combined': (lambda x: futrig(groebnersimp(x,
+                                polynomial=True, hints=[2, tan]))),
+@@ -1003,7 +1003,7 @@ def __trigsimp(expr, deep=False):
+                 if not _dotrig(expr, pattern):
+                     continue
+                 expr = TR10i(expr)
+-                if expr.has(HyperbolicFunction):
++                if expr.has(HyperbolicFunction) or expr.has(TrigonometricFunction):
+                     res = expr.match(pattern)
+                     # if "d" contains any trig or hyperbolic funcs with
+                     # argument "a" or "b" then skip the simplification;
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..d8d1141a09
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,21 @@
++from sympy import *
++
++# Test the specific case
++expr = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original: {expr}")
++
++# Test trigsimp directly
++result = expr.simplify()
++print(f"Simplified: {result}")
++
++# Test with different methods
++result_matching = trigsimp(expr, method='matching')
++print(f"trigsimp matching: {result_matching}")
++
++result_groebner = trigsimp(expr, method='groebner')
++print(f"trigsimp groebner: {result_groebner}")
++
++# Expected result
++expected = cos(Rational(1, 50) - Rational(1, 25))
++print(f"Expected: {expected}")
++print(f"Expected simplified: {expected.simplify()}")
+diff --git a/test_pattern_order.py b/test_pattern_order.py
+new file mode 100644
+index 0000000000..ea73a82bd9
+--- /dev/null
++++ b/test_pattern_order.py
+@@ -0,0 +1,31 @@
++from sympy import *
++from sympy.simplify.trigsimp import _trigpats
++from sympy.simplify.fu import TR10i
++
++# Get the patterns
++_trigpats()
++from sympy.simplify.trigsimp import _trigpat
++a, b, c, d, matchers_division, matchers_add, matchers_identity, artifacts = _trigpat
++
++# Our expression
++expr = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original expression: {expr}")
++
++# Apply TR10i first (current behavior)
++expr_after_tr10i = TR10i(expr)
++print(f"After TR10i: {expr_after_tr10i}")
++
++# Try pattern matching on original expression
++pattern = matchers_add[3][0]  # The cos(a-b) pattern
++result_pattern = matchers_add[3][1]
++print(f"Pattern: {pattern}")
++print(f"Result pattern: {result_pattern}")
++
++match_result = expr.match(pattern)
++print(f"Match on original: {match_result}")
++if match_result:
++    print(f"Substituted: {result_pattern.subs(match_result)}")
++
++# Try pattern matching on TR10i result
++match_result_tr10i = expr_after_tr10i.match(pattern)
++print(f"Match on TR10i result: {match_result_tr10i}")
+diff --git a/test_trigsimp_flow.py b/test_trigsimp_flow.py
+new file mode 100644
+index 0000000000..fdd705c9c7
+--- /dev/null
++++ b/test_trigsimp_flow.py
+@@ -0,0 +1,14 @@
++from sympy import *
++from sympy.simplify.trigsimp import _trigsimp
++
++# Our expression
++expr = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original expression: {expr}")
++
++# Test _trigsimp directly
++result = _trigsimp(expr, deep=False)
++print(f"_trigsimp result: {result}")
++
++# Test trigsimp with matching method
++result2 = trigsimp(expr, method='matching')
++print(f"trigsimp matching result: {result2}")
+diff --git a/verify_result.py b/verify_result.py
+new file mode 100644
+index 0000000000..f80c053b51
+--- /dev/null
++++ b/verify_result.py
+@@ -0,0 +1,29 @@
++from sympy import *
++
++# Verify our result is correct
++a = Rational(1, 50)
++b = Rational(1, 25)
++
++# Original expression
++original = sin(a)*sin(b) + cos(a)*cos(b)
++print(f"Original: {original}")
++
++# Expected by cos(a-b) identity
++expected = cos(a - b)
++print(f"cos(a-b): {expected}")
++print(f"cos(a-b) simplified: {expected.simplify()}")
++
++# Our result
++result = cos(a)
++print(f"Our result: {result}")
++
++# Check if they're equal
++print(f"a - b = {a - b}")
++print(f"cos(a-b) = cos({a-b}) = {cos(a-b)}")
++print(f"cos(-1/50) = cos(1/50) = {cos(Rational(1,50))}")
++print(f"Are they equal? {cos(a-b).equals(cos(a))}")
++
++# Numerical verification
++print(f"Numerical check:")
++print(f"cos(1/50 - 1/25) = {float(cos(a-b))}")
++print(f"cos(1/50) = {float(cos(a))}")

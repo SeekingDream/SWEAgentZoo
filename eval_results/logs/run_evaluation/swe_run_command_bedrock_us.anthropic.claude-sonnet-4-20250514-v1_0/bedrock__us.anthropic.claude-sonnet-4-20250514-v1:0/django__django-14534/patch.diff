@@ -1,0 +1,363 @@
+diff --git a/django/forms/boundfield.py b/django/forms/boundfield.py
+index 2ff8b0ee26..7fb73cc47f 100644
+--- a/django/forms/boundfield.py
++++ b/django/forms/boundfield.py
+@@ -277,7 +277,7 @@ class BoundWidget:
+ 
+     @property
+     def id_for_label(self):
+-        return 'id_%s_%s' % (self.data['name'], self.data['index'])
++        return self.data['attrs'].get('id') or 'id_%s_%s' % (self.data['name'], self.data['index'])
+ 
+     @property
+     def choice_label(self):
+diff --git a/final_verification_test.py b/final_verification_test.py
+new file mode 100644
+index 0000000000..514af070f7
+--- /dev/null
++++ b/final_verification_test.py
+@@ -0,0 +1,129 @@
++#!/usr/bin/env python3
++"""
++Final verification test for BoundWidget.id_for_label fix.
++
++This test verifies that BoundWidget.id_for_label() now correctly uses
++the id from self.data['attrs']['id'] instead of ignoring it and 
++constructing its own id with a hardcoded 'id_' prefix.
++
++The issue was that when a form had a custom auto_id format (e.g., 'custom_%s'),
++the BoundWidget.id_for_label method would ignore this and always return
++'id_<name>_<index>' instead of the properly formatted id.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django import forms
++
++def test_boundwidget_id_for_label_fix():
++    """Test that BoundWidget.id_for_label respects custom auto_id formats."""
++    
++    print("=== BoundWidget.id_for_label Fix Verification ===\n")
++    
++    # Test case 1: CheckboxSelectMultiple with custom auto_id
++    print("1. CheckboxSelectMultiple with custom auto_id:")
++    
++    class CheckboxForm(forms.Form):
++        options = forms.MultipleChoiceField(
++            choices=[('a', 'Option A'), ('b', 'Option B')],
++            widget=forms.CheckboxSelectMultiple(),
++        )
++    
++    form = CheckboxForm(auto_id='custom_%s')
++    bound_field = form['options']
++    
++    for i, widget in enumerate(bound_field.subwidgets):
++        expected_id = f'custom_options_{i}'
++        actual_id = widget.id_for_label
++        attrs_id = widget.data['attrs'].get('id')
++        
++        print(f"  Subwidget {i}:")
++        print(f"    attrs['id']: {attrs_id}")
++        print(f"    id_for_label: {actual_id}")
++        print(f"    Expected: {expected_id}")
++        print(f"    ✅ PASS" if actual_id == expected_id else f"    ❌ FAIL")
++    
++    # Test case 2: RadioSelect with custom auto_id
++    print("\n2. RadioSelect with custom auto_id:")
++    
++    class RadioForm(forms.Form):
++        choice = forms.ChoiceField(
++            choices=[('x', 'Choice X'), ('y', 'Choice Y')],
++            widget=forms.RadioSelect(),
++        )
++    
++    form = RadioForm(auto_id='myform_%s')
++    bound_field = form['choice']
++    
++    for i, widget in enumerate(bound_field.subwidgets):
++        expected_id = f'myform_choice_{i}'
++        actual_id = widget.id_for_label
++        attrs_id = widget.data['attrs'].get('id')
++        
++        print(f"  Radio {i}:")
++        print(f"    attrs['id']: {attrs_id}")
++        print(f"    id_for_label: {actual_id}")
++        print(f"    Expected: {expected_id}")
++        print(f"    ✅ PASS" if actual_id == expected_id else f"    ❌ FAIL")
++    
++    # Test case 3: Fallback behavior when no id in attrs
++    print("\n3. Fallback behavior (auto_id=False):")
++    
++    form = CheckboxForm(auto_id=False)
++    bound_field = form['options']
++    
++    for i, widget in enumerate(bound_field.subwidgets):
++        expected_id = f'id_options_{i}'  # Should fall back to original behavior
++        actual_id = widget.id_for_label
++        attrs_id = widget.data['attrs'].get('id', 'NOT SET')
++        
++        print(f"  Subwidget {i}:")
++        print(f"    attrs['id']: {attrs_id}")
++        print(f"    id_for_label: {actual_id}")
++        print(f"    Expected: {expected_id}")
++        print(f"    ✅ PASS" if actual_id == expected_id else f"    ❌ FAIL")
++    
++    # Test case 4: Widget with explicit id attribute
++    print("\n4. Widget with explicit id attribute:")
++    
++    class ExplicitIdForm(forms.Form):
++        options = forms.MultipleChoiceField(
++            choices=[('1', 'One'), ('2', 'Two')],
++            widget=forms.CheckboxSelectMultiple(attrs={'id': 'explicit_widget_id'}),
++        )
++    
++    form = ExplicitIdForm(auto_id='auto_%s')
++    bound_field = form['options']
++    
++    for i, widget in enumerate(bound_field.subwidgets):
++        expected_id = f'explicit_widget_id_{i}'  # Should use explicit id as base
++        actual_id = widget.id_for_label
++        attrs_id = widget.data['attrs'].get('id')
++        
++        print(f"  Subwidget {i}:")
++        print(f"    attrs['id']: {attrs_id}")
++        print(f"    id_for_label: {actual_id}")
++        print(f"    Expected: {expected_id}")
++        print(f"    ✅ PASS" if actual_id == expected_id else f"    ❌ FAIL")
++    
++    print("\n=== Test Complete ===")
++
++if __name__ == '__main__':
++    test_boundwidget_id_for_label_fix()
+diff --git a/test_boundwidget_issue.py b/test_boundwidget_issue.py
+new file mode 100644
+index 0000000000..b3350ef44d
+--- /dev/null
++++ b/test_boundwidget_issue.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django import forms
++from django.forms.boundfield import BoundWidget
++
++# Create a form with CheckboxSelectMultiple to test the issue
++class TestForm(forms.Form):
++    choices = forms.MultipleChoiceField(
++        choices=[('option1', 'Option 1'), ('option2', 'Option 2')],
++        widget=forms.CheckboxSelectMultiple(),
++    )
++
++# Test the issue
++def test_boundwidget_id_for_label():
++    print("Testing BoundWidget.id_for_label issue...")
++    
++    # Create form with custom auto_id format
++    form = TestForm(auto_id='custom_%s')
++    
++    # Get the bound field
++    bound_field = form['choices']
++    
++    print(f"Form auto_id: {form.auto_id}")
++    print(f"BoundField auto_id: {bound_field.auto_id}")
++    
++    # Get subwidgets (BoundWidget instances)
++    subwidgets = bound_field.subwidgets
++    
++    for i, widget in enumerate(subwidgets):
++        print(f"\nSubwidget {i}:")
++        print(f"  widget.data['name']: {widget.data['name']}")
++        print(f"  widget.data['index']: {widget.data['index']}")
++        print(f"  widget.data['attrs']['id']: {widget.data['attrs'].get('id', 'NOT SET')}")
++        print(f"  widget.id_for_label (current): {widget.id_for_label}")
++        
++        # Show what it should be according to the PR
++        expected_id = widget.data['attrs'].get('id')
++        print(f"  Expected id_for_label: {expected_id}")
++        
++        # Check if they match
++        if widget.id_for_label != expected_id:
++            print(f"  ❌ MISMATCH: Current method ignores the attrs['id']!")
++        else:
++            print(f"  ✅ MATCH: id_for_label uses attrs['id']")
++
++if __name__ == '__main__':
++    test_boundwidget_id_for_label()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..bf628c4bcf
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django import forms
++
++class TestForm(forms.Form):
++    choices = forms.MultipleChoiceField(
++        choices=[('option1', 'Option 1'), ('option2', 'Option 2')],
++        widget=forms.CheckboxSelectMultiple(),
++    )
++
++def test_edge_cases():
++    print("Testing edge cases...")
++    
++    # Test 1: Default auto_id (should be True)
++    print("\n=== Test 1: Default auto_id ===")
++    form1 = TestForm()
++    bound_field1 = form1['choices']
++    print(f"Form auto_id: {form1.auto_id}")
++    print(f"BoundField auto_id: {bound_field1.auto_id}")
++    
++    for i, widget in enumerate(bound_field1.subwidgets):
++        print(f"Subwidget {i}: id_for_label = {widget.id_for_label}")
++        print(f"  attrs['id'] = {widget.data['attrs'].get('id', 'NOT SET')}")
++    
++    # Test 2: auto_id = False (no auto id)
++    print("\n=== Test 2: auto_id = False ===")
++    form2 = TestForm(auto_id=False)
++    bound_field2 = form2['choices']
++    print(f"Form auto_id: {form2.auto_id}")
++    print(f"BoundField auto_id: {bound_field2.auto_id}")
++    
++    for i, widget in enumerate(bound_field2.subwidgets):
++        print(f"Subwidget {i}: id_for_label = {widget.id_for_label}")
++        print(f"  attrs['id'] = {widget.data['attrs'].get('id', 'NOT SET')}")
++    
++    # Test 3: Custom format string
++    print("\n=== Test 3: Custom format string ===")
++    form3 = TestForm(auto_id='myform_%s')
++    bound_field3 = form3['choices']
++    print(f"Form auto_id: {form3.auto_id}")
++    print(f"BoundField auto_id: {bound_field3.auto_id}")
++    
++    for i, widget in enumerate(bound_field3.subwidgets):
++        print(f"Subwidget {i}: id_for_label = {widget.id_for_label}")
++        print(f"  attrs['id'] = {widget.data['attrs'].get('id', 'NOT SET')}")
++    
++    # Test 4: Widget with explicit id attribute
++    print("\n=== Test 4: Widget with explicit id ===")
++    class TestFormWithId(forms.Form):
++        choices = forms.MultipleChoiceField(
++            choices=[('option1', 'Option 1'), ('option2', 'Option 2')],
++            widget=forms.CheckboxSelectMultiple(attrs={'id': 'explicit_id'}),
++        )
++    
++    form4 = TestFormWithId(auto_id='auto_%s')
++    bound_field4 = form4['choices']
++    print(f"Form auto_id: {form4.auto_id}")
++    print(f"BoundField auto_id: {bound_field4.auto_id}")
++    
++    for i, widget in enumerate(bound_field4.subwidgets):
++        print(f"Subwidget {i}: id_for_label = {widget.id_for_label}")
++        print(f"  attrs['id'] = {widget.data['attrs'].get('id', 'NOT SET')}")
++
++if __name__ == '__main__':
++    test_edge_cases()
+diff --git a/test_radio_select.py b/test_radio_select.py
+new file mode 100644
+index 0000000000..7ca9f2ae3d
+--- /dev/null
++++ b/test_radio_select.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django import forms
++
++class TestRadioForm(forms.Form):
++    choice = forms.ChoiceField(
++        choices=[('option1', 'Option 1'), ('option2', 'Option 2')],
++        widget=forms.RadioSelect(),
++    )
++
++def test_radio_select():
++    print("Testing RadioSelect with custom auto_id...")
++    
++    form = TestRadioForm(auto_id='radio_%s')
++    bound_field = form['choice']
++    
++    print(f"Form auto_id: {form.auto_id}")
++    print(f"BoundField auto_id: {bound_field.auto_id}")
++    
++    for i, widget in enumerate(bound_field.subwidgets):
++        print(f"\nRadio {i}:")
++        print(f"  widget.data['name']: {widget.data['name']}")
++        print(f"  widget.data['index']: {widget.data['index']}")
++        print(f"  widget.data['attrs']['id']: {widget.data['attrs'].get('id', 'NOT SET')}")
++        print(f"  widget.id_for_label: {widget.id_for_label}")
++
++if __name__ == '__main__':
++    test_radio_select()

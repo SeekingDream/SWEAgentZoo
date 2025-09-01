@@ -1,0 +1,353 @@
+diff --git a/django/core/management/base.py b/django/core/management/base.py
+index d37d43d5c5..837beb5dc4 100644
+--- a/django/core/management/base.py
++++ b/django/core/management/base.py
+@@ -127,6 +127,31 @@ class DjangoHelpFormatter(HelpFormatter):
+     def add_usage(self, usage, actions, *args, **kwargs):
+         super().add_usage(usage, self._reordered_actions(actions), *args, **kwargs)
+ 
++    def _format_text(self, text):
++        """
++        Override to preserve line breaks and indentation in help text.
++        """
++        if "%(prog)" in text:
++            text = text % dict(prog=self._prog)
++        # Preserve original formatting by not using _fill_text
++        # Just add proper indentation to each line
++        text_width = max(self._width - self._current_indent, 11)
++        indent = " " * self._current_indent
++        
++        # Split text into lines and preserve existing indentation
++        lines = text.splitlines()
++        formatted_lines = []
++        
++        for line in lines:
++            # For empty lines, just add the base indent
++            if not line.strip():
++                formatted_lines.append(indent.rstrip())
++            else:
++                # Add base indent to each line while preserving relative indentation
++                formatted_lines.append(indent + line)
++        
++        return "\n".join(formatted_lines) + "\n\n"
++
+     def add_arguments(self, actions):
+         super().add_arguments(self._reordered_actions(actions))
+ 
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..34afb0be00
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,158 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++from django.core.management.base import BaseCommand
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-key-for-reproduction'
++    )
++
++django.setup()
++
++def test_original_issue():
++    """Test the exact case from the PR description"""
++    class Command(BaseCommand):
++        help = '''
++        Import a contract from tzkt.
++        Example usage:
++            ./manage.py tzkt_import 'Tezos Mainnet' KT1HTDtMBRCKoNHjfWEEvXneGQpCfPAt6BRe
++        '''
++
++        def add_arguments(self, parser):
++            parser.add_argument('blockchain', help='Name of the blockchain to import into')
++            parser.add_argument('target', help='Id of the contract to import')
++
++        def handle(self, *args, **options):
++            pass
++
++    cmd = Command()
++    
++    # Capture the help output
++    import io
++    from contextlib import redirect_stdout
++    
++    f = io.StringIO()
++    with redirect_stdout(f):
++        cmd.print_help('manage.py', 'tzkt_import')
++    
++    output = f.getvalue()
++    
++    # Check that the formatting is preserved
++    expected_lines = [
++        "Import a contract from tzkt.",
++        "Example usage:",
++        "    ./manage.py tzkt_import 'Tezos Mainnet' KT1HTDtMBRCKoNHjfWEEvXneGQpCfPAt6BRe"
++    ]
++    
++    success = True
++    for expected_line in expected_lines:
++        if expected_line not in output:
++            print(f"FAIL: Expected line not found: '{expected_line}'")
++            success = False
++    
++    # Check that lines are properly separated (not all on one line)
++    description_part = output.split('positional arguments:')[0]
++    if 'Example usage:' in description_part and './manage.py tzkt_import' in description_part:
++        # Check if they're on separate lines
++        lines = description_part.split('\n')
++        example_usage_line = None
++        command_line = None
++        
++        for i, line in enumerate(lines):
++            if 'Example usage:' in line:
++                example_usage_line = i
++            if './manage.py tzkt_import' in line:
++                command_line = i
++        
++        if example_usage_line is not None and command_line is not None:
++            if command_line > example_usage_line:
++                print("SUCCESS: Lines are properly separated")
++            else:
++                print("FAIL: Lines are not properly separated")
++                success = False
++        else:
++            print("FAIL: Could not find expected lines")
++            success = False
++    
++    return success, output
++
++def test_indentation_preservation():
++    """Test that different levels of indentation are preserved"""
++    class Command(BaseCommand):
++        help = '''
++        Multi-level indentation test.
++        
++        Level 1:
++            Level 2:
++                Level 3:
++                    Level 4
++        '''
++
++        def handle(self, *args, **options):
++            pass
++
++    cmd = Command()
++    
++    import io
++    from contextlib import redirect_stdout
++    
++    f = io.StringIO()
++    with redirect_stdout(f):
++        cmd.print_help('manage.py', 'test')
++    
++    output = f.getvalue()
++    
++    # Check for preserved indentation
++    success = True
++    if '    Level 2:' not in output:
++        print("FAIL: Level 2 indentation not preserved")
++        success = False
++    if '        Level 3:' not in output:
++        print("FAIL: Level 3 indentation not preserved")
++        success = False
++    if '            Level 4' not in output:
++        print("FAIL: Level 4 indentation not preserved")
++        success = False
++    
++    if success:
++        print("SUCCESS: Indentation levels preserved")
++    
++    return success, output
++
++if __name__ == '__main__':
++    print("=== Testing Original Issue ===")
++    success1, output1 = test_original_issue()
++    
++    print("\n=== Testing Indentation Preservation ===")
++    success2, output2 = test_indentation_preservation()
++    
++    if success1 and success2:
++        print("\n🎉 ALL TESTS PASSED! The fix works correctly.")
++    else:
++        print("\n❌ Some tests failed.")
++        
++    print("\n=== Sample Output ===")
++    print(output1[:500] + "..." if len(output1) > 500 else output1)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..362fce2a63
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++from django.core.management.base import BaseCommand
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-key-for-reproduction'
++    )
++
++django.setup()
++
++# Test case 1: Multi-line with different indentation levels
++class TestCommand1(BaseCommand):
++    help = '''
++    This is a test command.
++    
++    Usage examples:
++        ./manage.py test simple
++        ./manage.py test --option value
++            This line has extra indentation
++    
++    Notes:
++        - First note
++        - Second note
++    '''
++
++    def add_arguments(self, parser):
++        parser.add_argument('action', help='Action to perform')
++
++    def handle(self, *args, **options):
++        pass
++
++# Test case 2: Single line help
++class TestCommand2(BaseCommand):
++    help = 'Simple single line help text.'
++
++    def handle(self, *args, **options):
++        pass
++
++# Test case 3: Help with %(prog)s placeholder
++class TestCommand3(BaseCommand):
++    help = '''
++    Command with program name: %(prog)s
++    
++    Example:
++        %(prog)s action
++    '''
++
++    def add_arguments(self, parser):
++        parser.add_argument('action', help='Action to perform')
++
++    def handle(self, *args, **options):
++        pass
++
++if __name__ == '__main__':
++    print("=== Test Case 1: Multi-line with indentation ===")
++    cmd1 = TestCommand1()
++    cmd1.print_help('manage.py', 'test1')
++    
++    print("\n=== Test Case 2: Single line ===")
++    cmd2 = TestCommand2()
++    cmd2.print_help('manage.py', 'test2')
++    
++    print("\n=== Test Case 3: With %(prog)s placeholder ===")
++    cmd3 = TestCommand3()
++    cmd3.print_help('manage.py', 'test3')
+diff --git a/test_help_formatting.py b/test_help_formatting.py
+new file mode 100644
+index 0000000000..a6177ffdb6
+--- /dev/null
++++ b/test_help_formatting.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++from django.core.management.base import BaseCommand
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-key-for-reproduction'
++    )
++
++django.setup()
++
++class TestCommand(BaseCommand):
++    help = '''
++    Import a contract from tzkt.
++    Example usage:
++        ./manage.py tzkt_import 'Tezos Mainnet' KT1HTDtMBRCKoNHjfWEEvXneGQpCfPAt6BRe
++    '''
++
++    def add_arguments(self, parser):
++        parser.add_argument('blockchain', help='Name of the blockchain to import into')
++        parser.add_argument('target', help='Id of the contract to import')
++
++    def handle(self, *args, **options):
++        pass
++
++# Test the help formatting
++if __name__ == '__main__':
++    cmd = TestCommand()
++    cmd.print_help('manage.py', 'tzkt_import')

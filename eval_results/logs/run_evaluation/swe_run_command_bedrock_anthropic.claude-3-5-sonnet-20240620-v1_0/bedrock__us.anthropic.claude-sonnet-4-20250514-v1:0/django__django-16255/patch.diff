@@ -1,0 +1,151 @@
+diff --git a/django/contrib/sitemaps/__init__.py b/django/contrib/sitemaps/__init__.py
+index 27756d9d96..b40ad806ed 100644
+--- a/django/contrib/sitemaps/__init__.py
++++ b/django/contrib/sitemaps/__init__.py
+@@ -168,7 +168,7 @@ class Sitemap:
+         if callable(self.lastmod):
+             try:
+                 return max([self.lastmod(item) for item in self.items()])
+-            except TypeError:
++            except (TypeError, ValueError):
+                 return None
+         else:
+             return self.lastmod
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..17f5ca8215
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '.')
++
++from django.contrib.sitemaps import Sitemap
++
++# Test case 1: Empty items (ValueError case)
++class EmptyItemsSitemap(Sitemap):
++    def items(self):
++        return []
++    
++    def lastmod(self, item):
++        return "2023-01-01"
++
++# Test case 2: TypeError case (incomparable types)
++class TypeErrorSitemap(Sitemap):
++    def items(self):
++        return ['item1', 'item2']
++    
++    def lastmod(self, item):
++        # Return incomparable types to trigger TypeError
++        return "string" if item == 'item1' else 123
++
++# Test case 3: Normal case
++class NormalSitemap(Sitemap):
++    def items(self):
++        return ['item1', 'item2']
++    
++    def lastmod(self, item):
++        from datetime import datetime
++        return datetime(2023, 1, 1) if item == 'item1' else datetime(2023, 1, 2)
++
++print("Testing empty items (ValueError case):")
++sitemap1 = EmptyItemsSitemap()
++result1 = sitemap1.get_latest_lastmod()
++print(f"Result: {result1}")
++
++print("\nTesting incomparable types (TypeError case):")
++sitemap2 = TypeErrorSitemap()
++result2 = sitemap2.get_latest_lastmod()
++print(f"Result: {result2}")
++
++print("\nTesting normal case:")
++sitemap3 = NormalSitemap()
++result3 = sitemap3.get_latest_lastmod()
++print(f"Result: {result3}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..a1a37879e8
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++import sys
++import os
++
++# Add the current directory to Python path to import the modified Django code
++sys.path.insert(0, '.')
++
++from django.contrib.sitemaps import Sitemap
++
++class TestSitemap(Sitemap):
++    def items(self):
++        return []  # Empty list - this should not cause ValueError anymore
++    
++    def lastmod(self, item):
++        return "2023-01-01"  # This is callable
++
++# Test the fix
++sitemap = TestSitemap()
++try:
++    result = sitemap.get_latest_lastmod()
++    print(f"Success: get_latest_lastmod() returned {result}")
++except ValueError as e:
++    print(f"ValueError still occurs: {e}")
++except Exception as e:
++    print(f"Other exception: {e}")
++
++# Also test with non-empty items to ensure normal functionality still works
++class TestSitemapWithItems(Sitemap):
++    def items(self):
++        return ['item1', 'item2']
++    
++    def lastmod(self, item):
++        from datetime import datetime
++        return datetime(2023, 1, 1) if item == 'item1' else datetime(2023, 1, 2)
++
++sitemap_with_items = TestSitemapWithItems()
++try:
++    result = sitemap_with_items.get_latest_lastmod()
++    print(f"Success with items: get_latest_lastmod() returned {result}")
++except Exception as e:
++    print(f"Exception with items: {e}")
+diff --git a/test_sitemap_issue.py b/test_sitemap_issue.py
+new file mode 100644
+index 0000000000..22050ee7b1
+--- /dev/null
++++ b/test_sitemap_issue.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++# Simulate the issue described in the PR
++class MockSitemap:
++    def __init__(self):
++        pass
++    
++    def items(self):
++        return []  # Empty list - this causes the issue
++    
++    def lastmod(self, item):
++        return "2023-01-01"  # This is callable
++    
++    def get_latest_lastmod(self):
++        if not hasattr(self, "lastmod"):
++            return None
++        if callable(self.lastmod):
++            try:
++                return max([self.lastmod(item) for item in self.items()])
++            except TypeError:
++                return None
++        else:
++            return self.lastmod
++
++# Test the issue
++sitemap = MockSitemap()
++try:
++    result = sitemap.get_latest_lastmod()
++    print(f"Success: {result}")
++except ValueError as e:
++    print(f"ValueError caught: {e}")
++except Exception as e:
++    print(f"Other exception: {e}")

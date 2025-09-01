@@ -1,0 +1,165 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c9e38ab101
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++from sympy import symbols, Poly
++
++x, y, z = symbols('x y z')
++
++print("Testing automatic domain inference:")
++try:
++    p1 = Poly(1.2*x*y*z, x)
++    print(f"Success: {p1}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting explicit domain specification:")
++try:
++    p2 = Poly(1.2*x*y*z, x, domain='RR[y,z]')
++    print(f"Success: {p2}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/sympy/polys/polyoptions.py b/sympy/polys/polyoptions.py
+index 6e504a3057..8e03ef4046 100644
+--- a/sympy/polys/polyoptions.py
++++ b/sympy/polys/polyoptions.py
+@@ -405,8 +405,8 @@ class Domain(with_metaclass(OptionType, Option)):
+     _re_realfield = re.compile(r"^(R|RR)(_(\d+))?$")
+     _re_complexfield = re.compile(r"^(C|CC)(_(\d+))?$")
+     _re_finitefield = re.compile(r"^(FF|GF)\((\d+)\)$")
+-    _re_polynomial = re.compile(r"^(Z|ZZ|Q|QQ)\[(.+)\]$")
+-    _re_fraction = re.compile(r"^(Z|ZZ|Q|QQ)\((.+)\)$")
++    _re_polynomial = re.compile(r"^(Z|ZZ|Q|QQ|R|RR|C|CC)\[(.+)\]$")
++    _re_fraction = re.compile(r"^(Z|ZZ|Q|QQ|R|RR|C|CC)\((.+)\)$")
+     _re_algebraic = re.compile(r"^(Q|QQ)\<(.+)\>$")
+ 
+     @classmethod
+@@ -459,6 +459,10 @@ def preprocess(cls, domain):
+ 
+                 if ground in ['Z', 'ZZ']:
+                     return sympy.polys.domains.ZZ.poly_ring(*gens)
++                elif ground in ['R', 'RR']:
++                    return sympy.polys.domains.RR.poly_ring(*gens)
++                elif ground in ['C', 'CC']:
++                    return sympy.polys.domains.CC.poly_ring(*gens)
+                 else:
+                     return sympy.polys.domains.QQ.poly_ring(*gens)
+ 
+@@ -471,6 +475,10 @@ def preprocess(cls, domain):
+ 
+                 if ground in ['Z', 'ZZ']:
+                     return sympy.polys.domains.ZZ.frac_field(*gens)
++                elif ground in ['R', 'RR']:
++                    return sympy.polys.domains.RR.frac_field(*gens)
++                elif ground in ['C', 'CC']:
++                    return sympy.polys.domains.CC.frac_field(*gens)
+                 else:
+                     return sympy.polys.domains.QQ.frac_field(*gens)
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8c498a6e5a
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,33 @@
++from sympy import symbols, Poly
++
++x, y, z = symbols('x y z')
++
++test_cases = [
++    # Polynomial rings
++    ('RR[y,z]', 1.2*x*y*z),
++    ('R[y,z]', 1.2*x*y*z),
++    ('CC[y,z]', (1+2j)*x*y*z),
++    ('C[y,z]', (1+2j)*x*y*z),
++    ('QQ[y,z]', x*y*z),
++    ('Q[y,z]', x*y*z),
++    ('ZZ[y,z]', x*y*z),
++    ('Z[y,z]', x*y*z),
++    
++    # Fraction fields
++    ('RR(y,z)', 1.2*x*y*z),
++    ('R(y,z)', 1.2*x*y*z),
++    ('CC(y,z)', (1+2j)*x*y*z),
++    ('C(y,z)', (1+2j)*x*y*z),
++    ('QQ(y,z)', x*y*z),
++    ('Q(y,z)', x*y*z),
++    ('ZZ(y,z)', x*y*z),
++    ('Z(y,z)', x*y*z),
++]
++
++print("Testing various domain specifications:")
++for domain, expr in test_cases:
++    try:
++        p = Poly(expr, x, domain=domain)
++        print(f"✓ {domain}: {p}")
++    except Exception as e:
++        print(f"✗ {domain}: {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d8c7c63119
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,29 @@
++from sympy import symbols, Poly
++
++x, y, z = symbols('x y z')
++
++# Test edge cases
++edge_cases = [
++    # Single variable domains
++    ('RR[y]', 1.2*x*y),
++    ('CC[z]', (1+2j)*x*z),
++    
++    # Multiple variables
++    ('RR[y,z,w]', 1.2*x*y*z),
++    
++    # Mixed with spaces (should still work)
++    ('RR[y, z]', 1.2*x*y*z),
++    
++    # Invalid cases (should still fail appropriately)
++    ('RR[', 1.2*x*y),  # Invalid syntax
++    ('RR]', 1.2*x*y),  # Invalid syntax
++    ('XX[y,z]', 1.2*x*y*z),  # Invalid ground field
++]
++
++print("Testing edge cases:")
++for domain, expr in edge_cases:
++    try:
++        p = Poly(expr, x, domain=domain)
++        print(f"✓ {domain}: {p}")
++    except Exception as e:
++        print(f"✗ {domain}: {type(e).__name__}: {e}")
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..cab2fa4315
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,25 @@
++from sympy import symbols, Poly
++
++x, y, z = symbols('x y z')
++
++# Test that existing functionality still works
++existing_cases = [
++    ('ZZ[y,z]', x*y*z),
++    ('Z[y,z]', x*y*z),
++    ('QQ[y,z]', x*y*z),
++    ('Q[y,z]', x*y*z),
++    ('ZZ(y,z)', x*y*z),
++    ('QQ(y,z)', x*y*z),
++    ('ZZ', x),
++    ('QQ', x),
++    ('RR', 1.2*x),
++    ('CC', (1+2j)*x),
++]
++
++print("Testing existing functionality:")
++for domain, expr in existing_cases:
++    try:
++        p = Poly(expr, x, domain=domain)
++        print(f"✓ {domain}: {p}")
++    except Exception as e:
++        print(f"✗ {domain}: {type(e).__name__}: {e}")

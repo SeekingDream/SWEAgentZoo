@@ -1,0 +1,297 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..04eb964dd4
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,59 @@
++import sympy as sm
++
++def test_col_insert():
++    print("Testing col_insert fix with various cases...")
++    
++    # Test case 1: Insert at beginning
++    M = sm.Matrix([[1, 2], [3, 4]])
++    V = sm.Matrix([[10], [20]])
++    result = M.col_insert(0, V)
++    expected = sm.Matrix([[10, 1, 2], [20, 3, 4]])
++    print(f"Test 1 - Insert at beginning: {'PASS' if result == expected else 'FAIL'}")
++    if result != expected:
++        print(f"  Expected: {expected}")
++        print(f"  Got:      {result}")
++    
++    # Test case 2: Insert at middle
++    M = sm.Matrix([[1, 2, 3], [4, 5, 6]])
++    V = sm.Matrix([[10], [20]])
++    result = M.col_insert(1, V)
++    expected = sm.Matrix([[1, 10, 2, 3], [4, 20, 5, 6]])
++    print(f"Test 2 - Insert at middle: {'PASS' if result == expected else 'FAIL'}")
++    if result != expected:
++        print(f"  Expected: {expected}")
++        print(f"  Got:      {result}")
++    
++    # Test case 3: Insert at end
++    M = sm.Matrix([[1, 2], [3, 4]])
++    V = sm.Matrix([[10], [20]])
++    result = M.col_insert(2, V)
++    expected = sm.Matrix([[1, 2, 10], [3, 4, 20]])
++    print(f"Test 3 - Insert at end: {'PASS' if result == expected else 'FAIL'}")
++    if result != expected:
++        print(f"  Expected: {expected}")
++        print(f"  Got:      {result}")
++    
++    # Test case 4: Insert multiple columns
++    M = sm.Matrix([[1, 2], [3, 4]])
++    V = sm.Matrix([[10, 11], [20, 21]])
++    result = M.col_insert(1, V)
++    expected = sm.Matrix([[1, 10, 11, 2], [3, 20, 21, 4]])
++    print(f"Test 4 - Insert multiple columns: {'PASS' if result == expected else 'FAIL'}")
++    if result != expected:
++        print(f"  Expected: {expected}")
++        print(f"  Got:      {result}")
++    
++    # Test case 5: Original PR case
++    M = sm.eye(6)
++    V = 2 * sm.ones(6, 2)
++    result = M.col_insert(3, V)
++    # Check that the identity matrix portion is in the correct place
++    # The last 3 columns should have 1's in positions (3,5), (4,6), (5,7)
++    correct_identity = (result[3, 5] == 1 and result[4, 6] == 1 and result[5, 7] == 1 and
++                       result[0, 5] == 0 and result[1, 6] == 0 and result[2, 7] == 0)
++    print(f"Test 5 - Original PR case: {'PASS' if correct_identity else 'FAIL'}")
++    if not correct_identity:
++        print(f"  Result: {result}")
++
++if __name__ == "__main__":
++    test_col_insert()
+diff --git a/debug_col_insert.py b/debug_col_insert.py
+new file mode 100644
+index 0000000000..980c1579e6
+--- /dev/null
++++ b/debug_col_insert.py
+@@ -0,0 +1,33 @@
++import sympy as sm
++
++# Let's trace through what happens with a simple example
++M = sm.Matrix([[1, 2, 3], [4, 5, 6]])  # 2x3 matrix
++V = sm.Matrix([[10], [20]])  # 2x1 matrix to insert
++pos = 1
++
++print("Original matrix M:")
++print(M)
++print("\nMatrix V to insert:")
++print(V)
++print(f"\nInserting at position {pos}")
++
++# Let's manually trace the entry function logic
++def current_entry(i, j):
++    if j < pos:  # j < 1
++        return M[i, j]
++    elif pos <= j < pos + V.cols:  # 1 <= j < 2
++        return V[i, j - pos]
++    return M[i, j - pos - V.cols]  # This is the problematic line
++
++print("\nCurrent logic results:")
++for i in range(2):
++    for j in range(4):  # New matrix will be 2x4
++        val = current_entry(i, j)
++        print(f"entry({i}, {j}) = {val}")
++
++result = M.col_insert(pos, V)
++print(f"\nActual result:")
++print(result)
++
++print(f"\nExpected result should be:")
++print("[[1, 10, 2, 3], [4, 20, 5, 6]]")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..6d83358031
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,98 @@
++import sympy as sm
++
++def test_pr_issue_fix():
++    """Test the exact issue described in the PR"""
++    print("=== Testing PR Issue Fix ===")
++    
++    # Reproduce the exact scenario from the PR
++    M = sm.eye(6)
++    V = 2 * sm.ones(6, 2)
++    result = M.col_insert(3, V)
++    
++    print("Original 6x6 identity matrix:")
++    print(M)
++    print("\n6x2 matrix of twos to insert:")
++    print(V)
++    print(f"\nResult of M.col_insert(3, V):")
++    print(result)
++    
++    # Verify the fix: check that the identity matrix portion is in the correct place
++    # After inserting 2 columns at position 3, the original columns 3,4,5 should be at positions 5,6,7
++    # So we should have 1's at positions: (3,5), (4,6), (5,7)
++    expected_ones = [(3, 5), (4, 6), (5, 7)]
++    unexpected_ones = [(0, 5), (1, 6), (2, 7)]  # These were the incorrect positions before the fix
++    
++    print("\nVerification:")
++    all_correct = True
++    
++    # Check that 1's are in the correct positions
++    for i, j in expected_ones:
++        if result[i, j] != 1:
++            print(f"ERROR: Expected 1 at position ({i}, {j}), got {result[i, j]}")
++            all_correct = False
++        else:
++            print(f"✓ Correct: 1 found at position ({i}, {j})")
++    
++    # Check that 1's are NOT in the incorrect positions (where they were before the fix)
++    for i, j in unexpected_ones:
++        if result[i, j] == 1:
++            print(f"ERROR: Unexpected 1 at position ({i}, {j}) - this indicates the old bug")
++            all_correct = False
++        else:
++            print(f"✓ Correct: No 1 at position ({i}, {j})")
++    
++    # Check that the inserted columns contain 2's
++    for i in range(6):
++        for j in [3, 4]:  # The inserted columns
++            if result[i, j] != 2:
++                print(f"ERROR: Expected 2 at position ({i}, {j}), got {result[i, j]}")
++                all_correct = False
++    
++    print(f"\nOverall result: {'PASS' if all_correct else 'FAIL'}")
++    return all_correct
++
++def test_edge_cases():
++    """Test various edge cases"""
++    print("\n=== Testing Edge Cases ===")
++    
++    test_cases = [
++        # (description, matrix, insert_matrix, position, expected_result)
++        ("Insert single column at start", 
++         sm.Matrix([[1, 2], [3, 4]]), 
++         sm.Matrix([[9], [10]]), 
++         0,
++         sm.Matrix([[9, 1, 2], [10, 3, 4]])),
++        
++        ("Insert single column at end", 
++         sm.Matrix([[1, 2], [3, 4]]), 
++         sm.Matrix([[9], [10]]), 
++         2,
++         sm.Matrix([[1, 2, 9], [3, 4, 10]])),
++        
++        ("Insert multiple columns in middle", 
++         sm.Matrix([[1, 2, 3], [4, 5, 6]]), 
++         sm.Matrix([[7, 8], [9, 10]]), 
++         1,
++         sm.Matrix([[1, 7, 8, 2, 3], [4, 9, 10, 5, 6]])),
++    ]
++    
++    all_passed = True
++    for desc, matrix, insert_matrix, pos, expected in test_cases:
++        result = matrix.col_insert(pos, insert_matrix)
++        passed = result == expected
++        print(f"{desc}: {'PASS' if passed else 'FAIL'}")
++        if not passed:
++            print(f"  Expected: {expected}")
++            print(f"  Got:      {result}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == "__main__":
++    pr_test_passed = test_pr_issue_fix()
++    edge_tests_passed = test_edge_cases()
++    
++    print(f"\n=== FINAL SUMMARY ===")
++    print(f"PR Issue Fix: {'PASS' if pr_test_passed else 'FAIL'}")
++    print(f"Edge Cases: {'PASS' if edge_tests_passed else 'FAIL'}")
++    print(f"Overall: {'SUCCESS - Fix is working correctly!' if (pr_test_passed and edge_tests_passed) else 'FAILURE - Issues remain'}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..0f85185455
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++import sympy as sm
++
++print("SymPy version:", sm.__version__)
++print("\nReproducing the col_insert issue...")
++
++# Create a 6x6 identity matrix
++M = sm.eye(6)
++print("\nOriginal matrix M:")
++print(M)
++
++# Create a 6x2 matrix of twos
++V = 2 * sm.ones(6, 2)
++print("\nMatrix V to insert:")
++print(V)
++
++# Insert V at column 3
++result = M.col_insert(3, V)
++print("\nResult of M.col_insert(3, V):")
++print(result)
++
++print("\nExpected behavior: The identity matrix should remain in the bottom-right,")
++print("but it appears to be shifted to the top-right instead.")
+diff --git a/run_col_insert_test.py b/run_col_insert_test.py
+new file mode 100644
+index 0000000000..6d3f2efac0
+--- /dev/null
++++ b/run_col_insert_test.py
+@@ -0,0 +1,42 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy.matrices.common import MatrixShaping
++from sympy import Matrix, zeros
++
++# Define the test classes used in the original test
++class ShapingOnlyMatrix(MatrixShaping):
++    def __init__(self, rows, cols, f):
++        self.rows, self.cols = rows, cols
++        self._mat = [[f(i, j) for j in range(cols)] for i in range(rows)]
++
++    def __getitem__(self, key):
++        return self._mat[key[0]][key[1]]
++
++def zeros_Shaping(n):
++    return ShapingOnlyMatrix(n, n, lambda i, j: 0)
++
++def flatten(lst):
++    result = []
++    for item in lst:
++        if isinstance(item, list):
++            result.extend(flatten(item))
++        else:
++            result.append(item)
++    return result
++
++def test_col_insert():
++    c4 = Matrix([4, 4, 4])
++    for i in range(-4, 5):
++        l = [0, 0, 0]
++        l.insert(i, 4)
++        result = flatten(zeros_Shaping(3).col_insert(i, c4).row(0).tolist())
++        print(f"i={i}: expected={l}, got={result}, match={result == l}")
++        assert result == l, f"Failed for i={i}: expected {l}, got {result}"
++
++if __name__ == "__main__":
++    try:
++        test_col_insert()
++        print("All col_insert tests passed!")
++    except Exception as e:
++        print(f"Test failed: {e}")
+diff --git a/sympy/matrices/common.py b/sympy/matrices/common.py
+index 056d9bc497..4aa75e4d77 100644
+--- a/sympy/matrices/common.py
++++ b/sympy/matrices/common.py
+@@ -86,7 +86,7 @@ def entry(i, j):
+                 return self[i, j]
+             elif pos <= j < pos + other.cols:
+                 return other[i, j - pos]
+-            return self[i, j - pos - other.cols]
++            return self[i, j - other.cols]
+ 
+         return self._new(self.rows, self.cols + other.cols,
+                          lambda i, j: entry(i, j))

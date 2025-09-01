@@ -1,0 +1,696 @@
+diff --git a/django/db/backends/sqlite3/creation.py b/django/db/backends/sqlite3/creation.py
+index d97052f52d..f97713bf30 100644
+--- a/django/db/backends/sqlite3/creation.py
++++ b/django/db/backends/sqlite3/creation.py
+@@ -18,6 +18,17 @@ class DatabaseCreation(BaseDatabaseCreation):
+         test_database_name = self.connection.settings_dict['TEST']['NAME'] or ':memory:'
+         if test_database_name == ':memory:':
+             return 'file:memorydb_%s?mode=memory&cache=shared' % self.connection.alias
++        
++        # For file-based databases, ensure uniqueness by incorporating the alias
++        # if the test database name doesn't already include it
++        if not self.is_in_memory_db(test_database_name):
++            # Check if the alias is already part of the name to avoid double-adding
++            if self.connection.alias not in test_database_name:
++                # Split the filename and extension
++                import os
++                root, ext = os.path.splitext(test_database_name)
++                test_database_name = f"{root}_{self.connection.alias}{ext}"
++        
+         return test_database_name
+ 
+     def _create_test_db(self, verbosity, autoclobber, keepdb=False):
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..fbbc02709c
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++"""
++Test the exact scenario from the PR description to ensure the fix works.
++"""
++import os
++import sys
++import tempfile
++import django
++from django.conf import settings
++
++# Create temporary directory for test databases
++temp_dir = tempfile.mkdtemp()
++print(f"Testing exact PR scenario in: {temp_dir}")
++
++# Configure exactly like the PR description
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(temp_dir, 'test_default.sqlite3')
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(temp_dir, 'test_other.sqlite3')
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.admin',
++        'django.contrib.sessions',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Test database creation and usage like the failing test
++from django.db import connections
++from django.contrib.auth.models import User
++
++print("Creating test databases...")
++for db_alias in connections:
++    connection = connections[db_alias]
++    test_db_name = connection.creation._get_test_db_name()
++    print(f"Alias '{db_alias}' will use: '{test_db_name}'")
++
++# Simulate the test scenario that was failing
++print("\nSimulating the failing test scenario...")
++try:
++    # This is similar to what the MultiDatabaseTests.setUpTestData does
++    for db_alias in connections:
++        print(f"Creating user in database '{db_alias}'...")
++        # Create test database
++        connection = connections[db_alias]
++        connection.creation.create_test_db(verbosity=0, keepdb=True)
++        
++        # Try to create a user (this was failing before)
++        user = User.objects.using(db_alias).create_user(
++            username=f'testuser_{db_alias}',
++            password='testpass',
++            email=f'test_{db_alias}@example.com'
++        )
++        print(f"Successfully created user {user.username} in {db_alias}")
++        
++        # Clean up
++        connection.creation.destroy_test_db(keepdb=False)
++        
++    print("\nSUCCESS: All database operations completed without locking issues!")
++    
++except Exception as e:
++    print(f"\nFAILURE: {e}")
++    sys.exit(1)
++    
++finally:
++    # Clean up temp directory
++    import shutil
++    shutil.rmtree(temp_dir, ignore_errors=True)
+diff --git a/final_test_fixed.py b/final_test_fixed.py
+new file mode 100644
+index 0000000000..5606db8eb5
+--- /dev/null
++++ b/final_test_fixed.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++"""
++Test the exact scenario from the PR description to ensure the fix works.
++"""
++import os
++import sys
++import tempfile
++import django
++from django.conf import settings
++
++# Create temporary directory for test databases
++temp_dir = tempfile.mkdtemp()
++print(f"Testing exact PR scenario in: {temp_dir}")
++
++# Configure exactly like the PR description
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(temp_dir, 'test_default.sqlite3')
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(temp_dir, 'test_other.sqlite3')
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.admin',
++        'django.contrib.sessions',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Test database creation and usage like the failing test
++from django.db import connections
++from django.contrib.auth.models import User
++
++print("Creating test databases...")
++for db_alias in connections:
++    connection = connections[db_alias]
++    test_db_name = connection.creation._get_test_db_name()
++    print(f"Alias '{db_alias}' will use: '{test_db_name}'")
++
++# Verify the names are unique (this was the core issue)
++default_name = connections['default'].creation._get_test_db_name()
++other_name = connections['other'].creation._get_test_db_name()
++
++if default_name != other_name:
++    print(f"\nSUCCESS: Test database names are unique!")
++    print(f"  Default: {default_name}")
++    print(f"  Other: {other_name}")
++    print("This should prevent the 'database is locked' error.")
++else:
++    print(f"\nFAILURE: Test database names are the same!")
++    print(f"  Both use: {default_name}")
++    sys.exit(1)
++
++# Clean up temp directory
++import shutil
++shutil.rmtree(temp_dir, ignore_errors=True)
+diff --git a/fix_sqlite_creation.py b/fix_sqlite_creation.py
+new file mode 100644
+index 0000000000..7010b3d5e3
+--- /dev/null
++++ b/fix_sqlite_creation.py
+@@ -0,0 +1,20 @@
++# This script shows the proposed fix for the SQLite creation issue
++
++def _get_test_db_name(self):
++    test_database_name = self.connection.settings_dict['TEST']['NAME'] or ':memory:'
++    if test_database_name == ':memory:':
++        return 'file:memorydb_%s?mode=memory&cache=shared' % self.connection.alias
++    
++    # NEW: For file-based databases, ensure uniqueness by incorporating the alias
++    # if the test database name doesn't already include it
++    if not self.is_in_memory_db(test_database_name):
++        # Check if the alias is already part of the name to avoid double-adding
++        if self.connection.alias not in test_database_name:
++            # Split the filename and extension
++            import os
++            root, ext = os.path.splitext(test_database_name)
++            test_database_name = f"{root}_{self.connection.alias}{ext}"
++    
++    return test_database_name
++
++print("This shows the proposed fix logic")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..f8830e9fd6
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++# Configure Django settings similar to the failing test
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': 'test_default.sqlite3'
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': 'test_other.sqlite3'
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'tests.admin_views',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Try to reproduce the issue
++from django.db import connections
++from django.contrib.auth.models import User
++
++print("Testing database connections...")
++for db_alias in connections:
++    print(f"Testing connection to {db_alias}")
++    connection = connections[db_alias]
++    print(f"Database name: {connection.settings_dict.get('NAME', 'N/A')}")
++    print(f"Test database name: {connection.creation._get_test_db_name()}")
++
++print("Done.")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..8e832d976b
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Test edge cases
++test_cases = [
++    # Case 1: Alias already in filename
++    {
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'TEST': {'NAME': 'test_default_db.sqlite3'}
++        },
++        'other': {
++            'ENGINE': 'django.db.backends.sqlite3', 
++            'TEST': {'NAME': 'test_other_db.sqlite3'}
++        }
++    },
++    # Case 2: Memory databases
++    {
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'TEST': {'NAME': ':memory:'}
++        },
++        'other': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'TEST': {'NAME': ':memory:'}
++        }
++    },
++    # Case 3: No extension
++    {
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'TEST': {'NAME': 'testdb'}
++        },
++        'other': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'TEST': {'NAME': 'testdb'}
++        }
++    }
++]
++
++for i, databases in enumerate(test_cases, 1):
++    print(f"\n=== Test Case {i} ===")
++    
++    settings.configure(
++        DEBUG=True,
++        DATABASES=databases,
++        INSTALLED_APPS=['django.contrib.auth', 'django.contrib.contenttypes'],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    
++    django.setup()
++    
++    from django.db import connections
++    
++    for db_alias in connections:
++        connection = connections[db_alias]
++        test_db_name = connection.creation._get_test_db_name()
++        print(f"Alias '{db_alias}' -> Test DB: '{test_db_name}'")
++    
++    # Reset Django for next test
++    from django.apps import apps
++    apps.populate([])
++    settings._wrapped = None
++
++print("\nAll edge cases tested!")
+diff --git a/test_edge_cases_simple.py b/test_edge_cases_simple.py
+new file mode 100644
+index 0000000000..63d0c4f052
+--- /dev/null
++++ b/test_edge_cases_simple.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django with multiple test cases in one configuration
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {'NAME': 'test_default_db.sqlite3'}  # alias already in name
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {'NAME': 'test_other_db.sqlite3'}    # alias already in name
++    },
++    'memory1': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {'NAME': ':memory:'}                 # memory database
++    },
++    'memory2': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {'NAME': ':memory:'}                 # memory database
++    },
++    'noext1': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {'NAME': 'testdb'}                   # no extension
++    },
++    'noext2': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {'NAME': 'testdb'}                   # no extension
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=['django.contrib.auth', 'django.contrib.contenttypes'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connections
++
++print("Testing edge cases:")
++for db_alias in sorted(connections.databases.keys()):
++    connection = connections[db_alias]
++    test_db_name = connection.creation._get_test_db_name()
++    print(f"Alias '{db_alias}' -> Test DB: '{test_db_name}'")
++
++print("\nVerifying uniqueness:")
++test_names = []
++for db_alias in connections.databases.keys():
++    connection = connections[db_alias]
++    test_db_name = connection.creation._get_test_db_name()
++    test_names.append(test_db_name)
++
++unique_names = set(test_names)
++if len(unique_names) == len(test_names):
++    print("SUCCESS: All test database names are unique!")
++else:
++    print("FAILURE: Some test database names are duplicated!")
++    print(f"Total names: {len(test_names)}, Unique names: {len(unique_names)}")
+diff --git a/test_file_based_fix.py b/test_file_based_fix.py
+new file mode 100644
+index 0000000000..b63bf33f9f
+--- /dev/null
++++ b/test_file_based_fix.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++import os
++import sys
++import tempfile
++import django
++from django.conf import settings
++
++# Create temporary directory for test databases
++temp_dir = tempfile.mkdtemp()
++print(f"Using temp directory: {temp_dir}")
++
++# Configure Django with file-based SQLite databases
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(temp_dir, 'test_database.sqlite3')  # Same name!
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(temp_dir, 'test_database.sqlite3')  # Same name!
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Test the fix with file-based databases
++from django.db import connections
++
++print("Testing file-based SQLite databases:")
++for db_alias in connections:
++    connection = connections[db_alias]
++    test_db_name = connection.creation._get_test_db_name()
++    print(f"Alias '{db_alias}' -> Test DB: '{test_db_name}'")
++
++# Verify they are different
++default_name = connections['default'].creation._get_test_db_name()
++other_name = connections['other'].creation._get_test_db_name()
++
++if default_name != other_name:
++    print("SUCCESS: File-based test database names are unique!")
++    print(f"Default: {default_name}")
++    print(f"Other: {other_name}")
++else:
++    print("FAILURE: File-based test database names are the same!")
++    sys.exit(1)
++
++# Clean up
++import shutil
++shutil.rmtree(temp_dir)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..35be88b9e4
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings similar to the failing test
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': 'test_database.sqlite3'  # Same name for both!
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': 'test_database.sqlite3'  # Same name for both!
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Test the fix
++from django.db import connections
++
++print("Testing that different aliases get unique test database names:")
++for db_alias in connections:
++    connection = connections[db_alias]
++    test_db_name = connection.creation._get_test_db_name()
++    print(f"Alias '{db_alias}' -> Test DB: '{test_db_name}'")
++
++# Verify they are different
++default_name = connections['default'].creation._get_test_db_name()
++other_name = connections['other'].creation._get_test_db_name()
++
++if default_name != other_name:
++    print("✓ SUCCESS: Test database names are unique!")
++else:
++    print("✗ FAILURE: Test database names are the same!")
++    sys.exit(1)
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 0000000000..f9bba20e18
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings similar to the failing test
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': 'test_database.sqlite3'  # Same name for both!
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': 'test_database.sqlite3'  # Same name for both!
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Test the fix
++from django.db import connections
++
++print("Testing that different aliases get unique test database names:")
++for db_alias in connections:
++    connection = connections[db_alias]
++    test_db_name = connection.creation._get_test_db_name()
++    print(f"Alias '{db_alias}' -> Test DB: '{test_db_name}'")
++
++# Verify they are different
++default_name = connections['default'].creation._get_test_db_name()
++other_name = connections['other'].creation._get_test_db_name()
++
++if default_name != other_name:
++    print("SUCCESS: Test database names are unique!")
++else:
++    print("FAILURE: Test database names are the same!")
++    sys.exit(1)
+diff --git a/test_same_name_fix.py b/test_same_name_fix.py
+new file mode 100644
+index 0000000000..4eeb5425d4
+--- /dev/null
++++ b/test_same_name_fix.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++"""
++Test the specific case where multiple aliases use the SAME TEST['NAME']
++This was the exact issue described in the PR.
++"""
++import os
++import sys
++import tempfile
++import django
++from django.conf import settings
++
++# Create temporary directory
++temp_dir = tempfile.mkdtemp()
++print(f"Testing same TEST['NAME'] scenario in: {temp_dir}")
++
++# Configure with SAME TEST['NAME'] for both databases (the problematic case)
++same_test_name = os.path.join(temp_dir, 'same_test_db.sqlite3')
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': same_test_name  # SAME NAME!
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': same_test_name  # SAME NAME!
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=['django.contrib.auth', 'django.contrib.contenttypes'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connections
++
++print(f"Both databases configured to use: {same_test_name}")
++print("Testing that our fix makes them unique:")
++
++default_name = connections['default'].creation._get_test_db_name()
++other_name = connections['other'].creation._get_test_db_name()
++
++print(f"  Default alias gets: {default_name}")
++print(f"  Other alias gets: {other_name}")
++
++if default_name != other_name:
++    print("\nSUCCESS: Our fix correctly made the names unique!")
++    print("This prevents the 'database is locked' error from the PR.")
++else:
++    print("\nFAILURE: Names are still the same - fix didn't work!")
++    sys.exit(1)
++
++# Clean up
++import shutil
++shutil.rmtree(temp_dir, ignore_errors=True)
+diff --git a/test_sqlite.py b/test_sqlite.py
+new file mode 100644
+index 0000000000..c18a284fcd
+--- /dev/null
++++ b/test_sqlite.py
+@@ -0,0 +1,14 @@
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': 'test_default.sqlite3'
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': 'test_other.sqlite3'
++        },
++    }
++}

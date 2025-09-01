@@ -1,0 +1,373 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index ee45bb941e..ec110712af 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -763,8 +763,11 @@ class Field(RegisterLookupMixin):
+             if not getattr(cls, self.attname, None):
+                 setattr(cls, self.attname, self.descriptor_class(self))
+         if self.choices is not None:
+-            setattr(cls, 'get_%s_display' % self.name,
+-                    partialmethod(cls._get_FIELD_display, field=self))
++            # Only set get_FOO_display if it doesn't already exist
++            display_method_name = 'get_%s_display' % self.name
++            if not hasattr(cls, display_method_name):
++                setattr(cls, display_method_name,
++                        partialmethod(cls._get_FIELD_display, field=self))
+ 
+     def get_filter_kwargs_for_object(self, obj):
+         """
+diff --git a/test_comprehensive_display.py b/test_comprehensive_display.py
+new file mode 100644
+index 0000000000..22ed198852
+--- /dev/null
++++ b/test_comprehensive_display.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test case 1: Model with custom get_FOO_display method
++class ModelWithCustomDisplay(models.Model):
++    status = models.CharField("status", max_length=10, choices=[(1, 'active'), (2, 'inactive')])
++    
++    def get_status_display(self):
++        return "custom_display"
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 2: Model without custom get_FOO_display method (should use Django's default)
++class ModelWithDefaultDisplay(models.Model):
++    status = models.CharField("status", max_length=10, choices=[(1, 'active'), (2, 'inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 3: Model with choices but no custom method
++class ModelWithChoicesOnly(models.Model):
++    priority = models.CharField("priority", max_length=10, choices=[('high', 'High Priority'), ('low', 'Low Priority')])
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Comprehensive Display Method Tests ===")
++
++# Test 1: Custom method should be preserved
++print("\nTest 1: Custom get_status_display method")
++instance1 = ModelWithCustomDisplay(status=1)
++result1 = instance1.get_status_display()
++print(f"Result: {result1}")
++print(f"Expected: custom_display")
++print(f"Test 1 {'PASSED' if result1 == 'custom_display' else 'FAILED'}")
++
++# Test 2: Default behavior should work when no custom method exists
++print("\nTest 2: Default get_status_display behavior")
++instance2 = ModelWithDefaultDisplay(status=1)
++result2 = instance2.get_status_display()
++print(f"Result: {result2}")
++print(f"Expected: active")
++print(f"Test 2 {'PASSED' if result2 == 'active' else 'FAILED'}")
++
++# Test 3: Default behavior with string choices
++print("\nTest 3: Default get_priority_display with string choices")
++instance3 = ModelWithChoicesOnly(priority='high')
++result3 = instance3.get_priority_display()
++print(f"Result: {result3}")
++print(f"Expected: High Priority")
++print(f"Test 3 {'PASSED' if result3 == 'High Priority' else 'FAILED'}")
++
++# Test 4: Verify method exists
++print("\nTest 4: Verify methods exist")
++has_method1 = hasattr(ModelWithCustomDisplay, 'get_status_display')
++has_method2 = hasattr(ModelWithDefaultDisplay, 'get_status_display')
++has_method3 = hasattr(ModelWithChoicesOnly, 'get_priority_display')
++print(f"ModelWithCustomDisplay has get_status_display: {has_method1}")
++print(f"ModelWithDefaultDisplay has get_status_display: {has_method2}")
++print(f"ModelWithChoicesOnly has get_priority_display: {has_method3}")
++print(f"Test 4 {'PASSED' if all([has_method1, has_method2, has_method3]) else 'FAILED'}")
++
++print("\n=== All Tests Summary ===")
++all_passed = (
++    result1 == 'custom_display' and
++    result2 == 'active' and
++    result3 == 'High Priority' and
++    all([has_method1, has_method2, has_method3])
++)
++print(f"Overall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/test_display_override.py b/test_display_override.py
+new file mode 100644
+index 0000000000..932b11ee20
+--- /dev/null
++++ b/test_display_override.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class FooBar(models.Model):
++    foo_bar = models.CharField("foo", max_length=10, choices=[(1, 'foo'), (2, 'bar')])
++    
++    def __str__(self):
++        return self.get_foo_bar_display()
++    
++    def get_foo_bar_display(self):
++        return "something"
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the behavior
++print("Testing get_foo_bar_display override...")
++instance = FooBar(foo_bar=1)
++result = instance.get_foo_bar_display()
++print(f"Result: {result}")
++print(f"Expected: something")
++print(f"Test {'PASSED' if result == 'something' else 'FAILED'}")
+diff --git a/test_inheritance_display.py b/test_inheritance_display.py
+new file mode 100644
+index 0000000000..0ca1e08f0b
+--- /dev/null
++++ b/test_inheritance_display.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test inheritance scenario
++class BaseModel(models.Model):
++    def get_status_display(self):
++        return "inherited_custom_display"
++    
++    class Meta:
++        abstract = True
++
++class ChildModel(BaseModel):
++    status = models.CharField("status", max_length=10, choices=[(1, 'active'), (2, 'inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Inheritance Display Method Test ===")
++
++# Test: Inherited custom method should be preserved
++print("\nTest: Inherited custom get_status_display method")
++instance = ChildModel(status=1)
++result = instance.get_status_display()
++print(f"Result: {result}")
++print(f"Expected: inherited_custom_display")
++print(f"Test {'PASSED' if result == 'inherited_custom_display' else 'FAILED'}")
++
++# Verify the method exists and is callable
++has_method = hasattr(ChildModel, 'get_status_display')
++print(f"ChildModel has get_status_display: {has_method}")
++print(f"Method verification: {'PASSED' if has_method else 'FAILED'}")
+diff --git a/test_multiple_fields_display.py b/test_multiple_fields_display.py
+new file mode 100644
+index 0000000000..8d41929e86
+--- /dev/null
++++ b/test_multiple_fields_display.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test multiple fields with choices
++class MultiFieldModel(models.Model):
++    status = models.CharField("status", max_length=10, choices=[(1, 'active'), (2, 'inactive')])
++    priority = models.CharField("priority", max_length=10, choices=[('high', 'High'), ('low', 'Low')])
++    category = models.CharField("category", max_length=10, choices=[('a', 'Category A'), ('b', 'Category B')])
++    
++    # Override only one of the display methods
++    def get_status_display(self):
++        return "custom_status"
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Multiple Fields Display Method Test ===")
++
++instance = MultiFieldModel(status=1, priority='high', category='a')
++
++# Test custom method
++print("\nTest 1: Custom get_status_display method")
++result1 = instance.get_status_display()
++print(f"Result: {result1}")
++print(f"Expected: custom_status")
++print(f"Test 1 {'PASSED' if result1 == 'custom_status' else 'FAILED'}")
++
++# Test default methods
++print("\nTest 2: Default get_priority_display method")
++result2 = instance.get_priority_display()
++print(f"Result: {result2}")
++print(f"Expected: High")
++print(f"Test 2 {'PASSED' if result2 == 'High' else 'FAILED'}")
++
++print("\nTest 3: Default get_category_display method")
++result3 = instance.get_category_display()
++print(f"Result: {result3}")
++print(f"Expected: Category A")
++print(f"Test 3 {'PASSED' if result3 == 'Category A' else 'FAILED'}")
++
++# Verify all methods exist
++print("\nTest 4: Verify all methods exist")
++has_status = hasattr(MultiFieldModel, 'get_status_display')
++has_priority = hasattr(MultiFieldModel, 'get_priority_display')
++has_category = hasattr(MultiFieldModel, 'get_category_display')
++print(f"Has get_status_display: {has_status}")
++print(f"Has get_priority_display: {has_priority}")
++print(f"Has get_category_display: {has_category}")
++print(f"Test 4 {'PASSED' if all([has_status, has_priority, has_category]) else 'FAILED'}")
++
++print("\n=== Summary ===")
++all_passed = (
++    result1 == 'custom_status' and
++    result2 == 'High' and
++    result3 == 'Category A' and
++    all([has_status, has_priority, has_category])
++)
++print(f"Overall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/test_no_choices_field.py b/test_no_choices_field.py
+new file mode 100644
+index 0000000000..978168894d
+--- /dev/null
++++ b/test_no_choices_field.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test field without choices
++class NoChoicesModel(models.Model):
++    name = models.CharField("name", max_length=100)  # No choices
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== No Choices Field Test ===")
++
++# Test that no display method is created for fields without choices
++print("\nTest: Field without choices should not have get_FOO_display method")
++has_display_method = hasattr(NoChoicesModel, 'get_name_display')
++print(f"Has get_name_display method: {has_display_method}")
++print(f"Expected: False")
++print(f"Test {'PASSED' if not has_display_method else 'FAILED'}")

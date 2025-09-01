@@ -1,0 +1,446 @@
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index a89c35599f..1b0d4554e0 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -333,7 +333,7 @@ class BaseFormSet:
+         self._non_form_errors.
+         """
+         self._errors = []
+-        self._non_form_errors = self.error_class()
++        self._non_form_errors = self.error_class(error_class='nonform')
+         empty_forms_count = 0
+ 
+         if not self.is_bound:  # Stop further processing.
+@@ -380,7 +380,7 @@ class BaseFormSet:
+             # Give self.clean() a chance to do cross-form validation.
+             self.clean()
+         except ValidationError as e:
+-            self._non_form_errors = self.error_class(e.error_list)
++            self._non_form_errors = self.error_class(e.error_list, error_class='nonform')
+ 
+     def clean(self):
+         """
+diff --git a/docs/topics/forms/formsets.txt b/docs/topics/forms/formsets.txt
+index 1f2c7c3fad..2f915a9207 100644
+--- a/docs/topics/forms/formsets.txt
++++ b/docs/topics/forms/formsets.txt
+@@ -365,6 +365,17 @@ The formset ``clean`` method is called after all the ``Form.clean`` methods
+ have been called. The errors will be found using the ``non_form_errors()``
+ method on the formset.
+ 
++Non-form errors will be rendered with an additional class of ``nonform`` to help
++distinguish them from field-specific errors. For example, ``{{ formset.non_form_errors }}``
++would look like:
++
++.. code-block:: html+django
++
++    <ul class="errorlist nonform">
++        <li>Articles in a set must have distinct titles.</li>
++    </ul>
++
++
+ Validating the number of forms in a formset
+ ===========================================
+ 
+diff --git a/test_comparison.py b/test_comparison.py
+new file mode 100644
+index 0000000000..3cfa86300f
+--- /dev/null
++++ b/test_comparison.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formset_factory
++from django.core.exceptions import ValidationError
++
++# Create a form that raises non-field errors
++class TestForm(forms.Form):
++    name = forms.CharField(max_length=100)
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        # Raise a non-field error
++        raise ValidationError("This is a non-field error from Form")
++
++# Create a formset that raises non-form errors
++TestFormSet = formset_factory(TestForm, extra=1)
++
++class CustomFormSet(TestFormSet):
++    def clean(self):
++        super().clean()
++        # Raise a non-form error
++        raise ValidationError("This is a non-form error from FormSet")
++
++def test_comparison():
++    print("Comparing Form non-field errors vs FormSet non-form errors...")
++    
++    # Test Form non-field errors
++    print("\n=== Testing Form non-field errors ===")
++    form_data = {'name': 'Test Name'}
++    form = TestForm(form_data)
++    form_valid = form.is_valid()
++    print(f"Form is valid: {form_valid}")
++    
++    non_field_errors = form.non_field_errors()
++    print(f"Non-field errors: {non_field_errors}")
++    if hasattr(non_field_errors, 'error_class'):
++        print(f"Form error class: {non_field_errors.error_class}")
++    
++    # Test FormSet non-form errors
++    print("\n=== Testing FormSet non-form errors ===")
++    formset_data = {
++        'form-TOTAL_FORMS': '1',
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Test Name',
++    }
++    
++    formset = CustomFormSet(formset_data)
++    formset_valid = formset.is_valid()
++    print(f"FormSet is valid: {formset_valid}")
++    
++    non_form_errors = formset.non_form_errors()
++    print(f"Non-form errors: {non_form_errors}")
++    if hasattr(non_form_errors, 'error_class'):
++        print(f"FormSet error class: {non_form_errors.error_class}")
++    
++    # Check consistency
++    print("\n=== Consistency Check ===")
++    form_has_nonfield = hasattr(non_field_errors, 'error_class') and 'nonfield' in non_field_errors.error_class
++    formset_has_nonform = hasattr(non_form_errors, 'error_class') and 'nonform' in non_form_errors.error_class
++    
++    print(f"Form has 'nonfield' CSS class: {form_has_nonfield}")
++    print(f"FormSet has 'nonform' CSS class: {formset_has_nonform}")
++    
++    if form_has_nonfield and formset_has_nonform:
++        print("✓ SUCCESS: Both Form and FormSet have appropriate CSS classes!")
++        return True
++    else:
++        print("✗ FAILURE: CSS classes are not consistent!")
++        return False
++
++if __name__ == '__main__':
++    success = test_comparison()
++    sys.exit(0 if success else 1)
+diff --git a/test_empty_nonform_css.py b/test_empty_nonform_css.py
+new file mode 100644
+index 0000000000..0e2a076cb7
+--- /dev/null
++++ b/test_empty_nonform_css.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formset_factory
++
++# Create a simple form
++class TestForm(forms.Form):
++    name = forms.CharField(max_length=100)
++
++# Create a formset
++TestFormSet = formset_factory(TestForm, extra=1)
++
++def test_empty_nonform_css_class():
++    print("Testing FormSet empty non-form errors CSS class...")
++    
++    # Create formset with valid data (no errors)
++    data = {
++        'form-TOTAL_FORMS': '1',
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Valid Name',
++    }
++    
++    formset = TestFormSet(data)
++    
++    # Trigger validation
++    is_valid = formset.is_valid()
++    print(f"FormSet is valid: {is_valid}")
++    
++    # Get non-form errors (should be empty)
++    non_form_errors = formset.non_form_errors()
++    print(f"Non-form errors: {non_form_errors}")
++    print(f"Non-form errors length: {len(non_form_errors)}")
++    
++    # Check if the CSS class is present even when empty
++    if hasattr(non_form_errors, 'error_class'):
++        print(f"Error class attribute: {non_form_errors.error_class}")
++        
++        if 'nonform' in non_form_errors.error_class:
++            print("✓ SUCCESS: 'nonform' CSS class found in empty non-form errors!")
++            return True
++        else:
++            print("✗ FAILURE: 'nonform' CSS class NOT found in empty non-form errors!")
++            return False
++    else:
++        print("✗ FAILURE: No error_class attribute found!")
++        return False
++
++if __name__ == '__main__':
++    success = test_empty_nonform_css_class()
++    sys.exit(0 if success else 1)
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..7a7f9b3341
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,144 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formset_factory
++from django.core.exceptions import ValidationError
++
++# Create the exact example from the documentation
++class ArticleForm(forms.Form):
++    title = forms.CharField(max_length=100)
++    pub_date = forms.DateField()
++
++class BaseArticleFormSet(forms.BaseFormSet):
++    def clean(self):
++        """Checks that no two articles have the same title."""
++        if any(self.errors):
++            # Don't bother validating the formset unless each form is valid on its own
++            return
++        titles = []
++        for form in self.forms:
++            if self.can_delete and self._should_delete_form(form):
++                continue
++            title = form.cleaned_data.get('title')
++            if title in titles:
++                raise ValidationError("Articles in a set must have distinct titles.")
++            titles.append(title)
++
++def test_documentation_example():
++    print("Testing the exact documentation example...")
++    
++    ArticleFormSet = formset_factory(ArticleForm, formset=BaseArticleFormSet)
++    data = {
++        'form-TOTAL_FORMS': '2',
++        'form-INITIAL_FORMS': '0',
++        'form-0-title': 'Test',
++        'form-0-pub_date': '1904-06-16',
++        'form-1-title': 'Test',
++        'form-1-pub_date': '1912-06-23',
++    }
++    
++    formset = ArticleFormSet(data)
++    is_valid = formset.is_valid()
++    print(f"FormSet is valid: {is_valid}")
++    
++    errors = formset.errors
++    print(f"Form errors: {errors}")
++    
++    non_form_errors = formset.non_form_errors()
++    print(f"Non-form errors: {non_form_errors}")
++    
++    # Check the HTML output matches the documentation
++    html_output = str(non_form_errors)
++    print(f"HTML output: {html_output}")
++    
++    # Verify it matches the expected pattern from documentation
++    expected_class = 'class="errorlist nonform"'
++    expected_message = "Articles in a set must have distinct titles."
++    
++    success = True
++    if expected_class not in html_output:
++        print(f"✗ FAILURE: Expected class '{expected_class}' not found!")
++        success = False
++    else:
++        print(f"✓ SUCCESS: Found expected CSS class!")
++    
++    if expected_message not in html_output:
++        print(f"✗ FAILURE: Expected message '{expected_message}' not found!")
++        success = False
++    else:
++        print(f"✓ SUCCESS: Found expected error message!")
++    
++    return success
++
++def test_summary():
++    print("\n" + "="*60)
++    print("FINAL VERIFICATION SUMMARY")
++    print("="*60)
++    
++    # Test 1: Documentation example
++    print("\n1. Testing documentation example...")
++    doc_success = test_documentation_example()
++    
++    # Test 2: Verify the changes are in place
++    print("\n2. Verifying code changes...")
++    
++    # Check formsets.py for the changes
++    with open('django/forms/formsets.py', 'r') as f:
++        content = f.read()
++    
++    code_changes_found = (
++        "error_class='nonform'" in content and
++        content.count("error_class='nonform'") == 2
++    )
++    
++    if code_changes_found:
++        print("✓ SUCCESS: Code changes found in formsets.py!")
++    else:
++        print("✗ FAILURE: Code changes not found in formsets.py!")
++    
++    # Test 3: Verify documentation changes
++    print("\n3. Verifying documentation changes...")
++    
++    with open('docs/topics/forms/formsets.txt', 'r') as f:
++        doc_content = f.read()
++    
++    doc_changes_found = (
++        'class="errorlist nonform"' in doc_content and
++        'Non-form errors will be rendered with an additional class of ``nonform``' in doc_content
++    )
++    
++    if doc_changes_found:
++        print("✓ SUCCESS: Documentation changes found!")
++    else:
++        print("✗ FAILURE: Documentation changes not found!")
++    
++    # Overall result
++    overall_success = doc_success and code_changes_found and doc_changes_found
++    
++    print(f"\n{'='*60}")
++    if overall_success:
++        print("🎉 ALL TESTS PASSED! Implementation is complete and correct!")
++    else:
++        print("❌ SOME TESTS FAILED! Please review the implementation.")
++    print("="*60)
++    
++    return overall_success
++
++if __name__ == '__main__':
++    success = test_summary()
++    sys.exit(0 if success else 1)
+diff --git a/test_nonform_css.py b/test_nonform_css.py
+new file mode 100644
+index 0000000000..0d4071d668
+--- /dev/null
++++ b/test_nonform_css.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formset_factory
++from django.core.exceptions import ValidationError
++
++# Create a simple form
++class TestForm(forms.Form):
++    name = forms.CharField(max_length=100)
++
++# Create a formset
++TestFormSet = formset_factory(TestForm, extra=1)
++
++# Create a custom formset that raises non-form errors
++class CustomFormSet(TestFormSet):
++    def clean(self):
++        super().clean()
++        # Raise a non-form error to test the CSS class
++        raise ValidationError("This is a non-form error for testing")
++
++# Test the CSS class
++def test_nonform_css_class():
++    print("Testing FormSet non-form errors CSS class...")
++    
++    # Create formset with data that will trigger validation
++    data = {
++        'form-TOTAL_FORMS': '1',
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Test Name',
++    }
++    
++    formset = CustomFormSet(data)
++    
++    # Trigger validation
++    is_valid = formset.is_valid()
++    print(f"FormSet is valid: {is_valid}")
++    
++    # Get non-form errors
++    non_form_errors = formset.non_form_errors()
++    print(f"Non-form errors: {non_form_errors}")
++    
++    # Check if the CSS class is present
++    if hasattr(non_form_errors, 'error_class'):
++        print(f"Error class attribute: {non_form_errors.error_class}")
++    
++    # Check the HTML output to see if 'nonform' class is included
++    html_output = str(non_form_errors)
++    print(f"HTML output: {html_output}")
++    
++    if 'nonform' in html_output:
++        print("✓ SUCCESS: 'nonform' CSS class found in non-form errors!")
++        return True
++    else:
++        print("✗ FAILURE: 'nonform' CSS class NOT found in non-form errors!")
++        return False
++
++if __name__ == '__main__':
++    success = test_nonform_css_class()
++    sys.exit(0 if success else 1)

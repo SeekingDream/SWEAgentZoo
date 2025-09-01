@@ -1,0 +1,438 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 00000000..71a01eb2
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for the redirect method preservation fix.
++Tests various redirect scenarios to ensure the fix is robust.
++"""
++
++import requests
++from requests.sessions import SessionRedirectMixin
++from requests.models import PreparedRequest
++from requests.status_codes import codes
++import io
++
++class MockResponse:
++    def __init__(self, status_code, location, url):
++        self.status_code = status_code
++        self.headers = {'location': location} if location else {}
++        self.url = url
++        self.is_redirect = status_code in [301, 302, 303, 307, 308]
++        self.content = b''
++        self.raw = io.BytesIO(b'')
++        self.request = None
++        
++    def close(self):
++        pass
++
++class TestSession(SessionRedirectMixin):
++    def __init__(self):
++        self.max_redirects = 10
++        self.cookies = {}
++        self.trust_env = False
++        self.sent_requests = []
++        
++    def send(self, prepared_request, **kwargs):
++        self.sent_requests.append({
++            'method': prepared_request.method,
++            'url': prepared_request.url,
++            'body': prepared_request.body
++        })
++        
++        # Define redirect chain scenarios
++        if prepared_request.url == 'http://example.com/post_to_303':
++            return MockResponse(codes.see_other, '/get_endpoint', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/get_endpoint':
++            return MockResponse(codes.temporary_redirect, '/final_endpoint', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/final_endpoint':
++            return MockResponse(200, None, prepared_request.url)
++        elif prepared_request.url == 'http://example.com/post_to_301':
++            return MockResponse(codes.moved_permanently, '/get_after_301', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/get_after_301':
++            return MockResponse(308, '/final_after_301', prepared_request.url)  # 308 Permanent Redirect
++        elif prepared_request.url == 'http://example.com/final_after_301':
++            return MockResponse(200, None, prepared_request.url)
++        else:
++            return MockResponse(200, None, prepared_request.url)
++
++def test_scenario(name, initial_method, initial_url, expected_methods):
++    print(f"\n=== {name} ===")
++    session = TestSession()
++    
++    original_request = PreparedRequest()
++    original_request.method = initial_method
++    original_request.url = initial_url
++    original_request.headers = {}
++    original_request.body = 'test data' if initial_method == 'POST' else None
++    original_request._cookies = {}
++    
++    first_response = session.send(original_request)
++    redirect_generator = session.resolve_redirects(first_response, original_request)
++    list(redirect_generator)  # Consume the generator
++    
++    print("Actual methods used:")
++    for i, req in enumerate(session.sent_requests):
++        print(f"  {i+1}. {req['method']} {req['url']}")
++    
++    print("Expected methods:", expected_methods)
++    
++    actual_methods = [req['method'] for req in session.sent_requests]
++    if actual_methods == expected_methods:
++        print("✅ PASS")
++        return True
++    else:
++        print("❌ FAIL")
++        return False
++
++def run_comprehensive_tests():
++    print("Running comprehensive redirect method preservation tests...")
++    
++    tests_passed = 0
++    total_tests = 0
++    
++    # Test 1: POST -> 303 -> 307 (the original bug scenario)
++    total_tests += 1
++    if test_scenario(
++        "POST -> 303 See Other -> 307 Temporary Redirect",
++        'POST', 'http://example.com/post_to_303',
++        ['POST', 'GET', 'GET']
++    ):
++        tests_passed += 1
++    
++    # Test 2: POST -> 301 -> 308 (POST to GET, then preserve GET)
++    total_tests += 1
++    if test_scenario(
++        "POST -> 301 Moved Permanently -> 308 Permanent Redirect", 
++        'POST', 'http://example.com/post_to_301',
++        ['POST', 'GET', 'GET']
++    ):
++        tests_passed += 1
++    
++    print(f"\n=== SUMMARY ===")
++    print(f"Tests passed: {tests_passed}/{total_tests}")
++    
++    if tests_passed == total_tests:
++        print("🎉 All tests passed! The fix is working correctly.")
++        return True
++    else:
++        print("❌ Some tests failed. The fix needs more work.")
++        return False
++
++if __name__ == '__main__':
++    run_comprehensive_tests()
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 00000000..0afc2805
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++"""
++Final comprehensive test to ensure the redirect method preservation fix handles all cases correctly.
++"""
++
++import requests
++from requests.sessions import SessionRedirectMixin
++from requests.models import PreparedRequest
++from requests.status_codes import codes
++import io
++
++class MockResponse:
++    def __init__(self, status_code, location, url):
++        self.status_code = status_code
++        self.headers = {'location': location} if location else {}
++        self.url = url
++        self.is_redirect = status_code in [301, 302, 303, 307, 308]
++        self.content = b''
++        self.raw = io.BytesIO(b'')
++        self.request = None
++        
++    def close(self):
++        pass
++
++class TestSession(SessionRedirectMixin):
++    def __init__(self):
++        self.max_redirects = 10
++        self.cookies = {}
++        self.trust_env = False
++        self.sent_requests = []
++        
++    def send(self, prepared_request, **kwargs):
++        self.sent_requests.append({
++            'method': prepared_request.method,
++            'url': prepared_request.url,
++            'body': prepared_request.body
++        })
++        
++        # Test case 1: POST -> 303 -> 307 -> 200 (original bug scenario)
++        if prepared_request.url == 'http://example.com/case1':
++            return MockResponse(codes.see_other, '/case1_step2', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/case1_step2':
++            return MockResponse(codes.temporary_redirect, '/case1_final', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/case1_final':
++            return MockResponse(200, None, prepared_request.url)
++            
++        # Test case 2: GET -> 307 -> 308 -> 200 (should preserve GET throughout)
++        elif prepared_request.url == 'http://example.com/case2':
++            return MockResponse(codes.temporary_redirect, '/case2_step2', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/case2_step2':
++            return MockResponse(308, '/case2_final', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/case2_final':
++            return MockResponse(200, None, prepared_request.url)
++            
++        # Test case 3: POST -> 302 -> 307 -> 200 (POST to GET, then preserve GET)
++        elif prepared_request.url == 'http://example.com/case3':
++            return MockResponse(codes.found, '/case3_step2', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/case3_step2':
++            return MockResponse(codes.temporary_redirect, '/case3_final', prepared_request.url)
++        elif prepared_request.url == 'http://example.com/case3_final':
++            return MockResponse(200, None, prepared_request.url)
++            
++        else:
++            return MockResponse(200, None, prepared_request.url)
++
++def run_test_case(case_name, initial_method, initial_url, expected_methods):
++    print(f"\n=== {case_name} ===")
++    session = TestSession()
++    
++    original_request = PreparedRequest()
++    original_request.method = initial_method
++    original_request.url = initial_url
++    original_request.headers = {}
++    original_request.body = 'test data' if initial_method == 'POST' else None
++    original_request._cookies = {}
++    
++    first_response = session.send(original_request)
++    redirect_generator = session.resolve_redirects(first_response, original_request)
++    list(redirect_generator)
++    
++    actual_methods = [req['method'] for req in session.sent_requests]
++    
++    print(f"Expected: {expected_methods}")
++    print(f"Actual:   {actual_methods}")
++    
++    if actual_methods == expected_methods:
++        print("✅ PASS")
++        return True
++    else:
++        print("❌ FAIL")
++        return False
++
++def main():
++    print("Running final comprehensive redirect tests...")
++    
++    test_cases = [
++        ("POST -> 303 -> 307 (original bug)", 'POST', 'http://example.com/case1', ['POST', 'GET', 'GET']),
++        ("GET -> 307 -> 308 (preserve GET)", 'GET', 'http://example.com/case2', ['GET', 'GET', 'GET']),
++        ("POST -> 302 -> 307 (POST to GET, preserve GET)", 'POST', 'http://example.com/case3', ['POST', 'GET', 'GET']),
++    ]
++    
++    passed = 0
++    total = len(test_cases)
++    
++    for case_name, method, url, expected in test_cases:
++        if run_test_case(case_name, method, url, expected):
++            passed += 1
++    
++    print(f"\n=== FINAL RESULTS ===")
++    print(f"Passed: {passed}/{total}")
++    
++    if passed == total:
++        print("🎉 All tests passed! The fix is working correctly for all scenarios.")
++        return True
++    else:
++        print("❌ Some tests failed.")
++        return False
++
++if __name__ == '__main__':
++    main()
+diff --git a/fix_redirect.py b/fix_redirect.py
+new file mode 100644
+index 00000000..7a1552c2
+--- /dev/null
++++ b/fix_redirect.py
+@@ -0,0 +1,41 @@
++import re
++
++# Read the current file
++with open('requests/sessions.py', 'r') as f:
++    content = f.read()
++
++# Find the resolve_redirects method and replace it
++old_method = '''    def resolve_redirects(self, resp, req, stream=False, timeout=None,
++                          verify=True, cert=None, proxies=None):
++        """Receives a Response. Returns a generator of Responses."""
++
++        i = 0
++
++        while resp.is_redirect:
++            prepared_request = req.copy()'''
++
++new_method = '''    def resolve_redirects(self, resp, req, stream=False, timeout=None,
++                          verify=True, cert=None, proxies=None):
++        """Receives a Response. Returns a generator of Responses."""
++
++        i = 0
++        # Keep track of the current request to preserve method changes across redirects
++        current_request = req
++
++        while resp.is_redirect:
++            prepared_request = current_request.copy()'''
++
++content = content.replace(old_method, new_method)
++
++# Also need to update the current_request at the end of the loop
++# Find the end of the while loop and add the update
++pattern = r'(            i \+= 1\n            yield resp)'
++replacement = r'\1\n            # Update current_request to preserve method changes for next iteration\n            current_request = prepared_request'
++
++content = re.sub(pattern, replacement, content)
++
++# Write the modified content back
++with open('requests/sessions.py', 'w') as f:
++    f.write(content)
++
++print("Applied fix to resolve_redirects method")
+diff --git a/requests/sessions.py b/requests/sessions.py
+index 425db22c..02c0ac8c 100644
+--- a/requests/sessions.py
++++ b/requests/sessions.py
+@@ -86,9 +86,11 @@ class SessionRedirectMixin(object):
+         """Receives a Response. Returns a generator of Responses."""
+ 
+         i = 0
++        # Keep track of the current request to preserve method changes across redirects
++        current_request = req
+ 
+         while resp.is_redirect:
+-            prepared_request = req.copy()
++            prepared_request = current_request.copy()
+ 
+             resp.content  # Consume socket so it can be released
+ 
+@@ -99,7 +101,7 @@ class SessionRedirectMixin(object):
+             resp.close()
+ 
+             url = resp.headers['location']
+-            method = req.method
++            method = prepared_request.method
+ 
+             # Handle redirection without scheme (see: RFC 1808 Section 4)
+             if url.startswith('//'):
+@@ -182,6 +184,8 @@ class SessionRedirectMixin(object):
+ 
+             i += 1
+             yield resp
++            # Update current_request to preserve method changes for next iteration
++            current_request = prepared_request
+ 
+ 
+ class Session(SessionRedirectMixin):
+diff --git a/test_redirect_issue.py b/test_redirect_issue.py
+new file mode 100644
+index 00000000..193d130a
+--- /dev/null
++++ b/test_redirect_issue.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the redirect issue described in the PR.
++This simulates the scenario where:
++1. POST /do_something -> 303 See Other (changes to GET)
++2. GET /new_thing_1513 -> 307 Temporary Redirect (should preserve GET)
++
++The bug causes the 307 redirect to incorrectly use POST instead of GET.
++"""
++
++import requests
++from requests.sessions import SessionRedirectMixin
++from requests.models import PreparedRequest, Response
++from requests.status_codes import codes
++import io
++
++class MockResponse:
++    def __init__(self, status_code, location, url):
++        self.status_code = status_code
++        self.headers = {'location': location}
++        self.url = url
++        self.is_redirect = True
++        self.content = b''
++        self.raw = io.BytesIO(b'')
++        self.request = None  # Will be set by the session
++        
++    def close(self):
++        pass
++
++class TestSession(SessionRedirectMixin):
++    def __init__(self):
++        self.max_redirects = 10
++        self.cookies = {}
++        self.trust_env = False
++        self.sent_requests = []  # Track all sent requests
++        
++    def send(self, prepared_request, **kwargs):
++        # Track the request that was sent
++        self.sent_requests.append({
++            'method': prepared_request.method,
++            'url': prepared_request.url,
++            'body': prepared_request.body
++        })
++        
++        # Mock the send method to return appropriate responses
++        if prepared_request.url == 'http://server.example.com/do_something':
++            resp = MockResponse(codes.see_other, '/new_thing_1513', 'http://server.example.com/do_something')
++        elif prepared_request.url == 'http://server.example.com/new_thing_1513':
++            resp = MockResponse(codes.temporary_redirect, '//failover.example.com/new_thing_1513', 'http://server.example.com/new_thing_1513')
++        else:
++            # Final response
++            resp = MockResponse(200, '', prepared_request.url)
++            resp.is_redirect = False
++        
++        resp.request = prepared_request
++        return resp
++
++def test_redirect_method_preservation():
++    session = TestSession()
++    
++    # Create initial POST request
++    original_request = PreparedRequest()
++    original_request.method = 'POST'
++    original_request.url = 'http://server.example.com/do_something'
++    original_request.headers = {}
++    original_request.body = 'some data'
++    original_request._cookies = {}
++    
++    # Get the first response (303 See Other)
++    first_response = session.send(original_request)
++    
++    # Resolve redirects
++    redirect_generator = session.resolve_redirects(first_response, original_request)
++    responses = list(redirect_generator)
++    
++    print("Redirect chain (showing actual methods used):")
++    for i, req in enumerate(session.sent_requests):
++        print(f"{i+1}. {req['method']} {req['url']} (body: {req['body']})")
++    
++    print("\nExpected behavior:")
++    print("1. POST http://server.example.com/do_something (body: some data)")
++    print("2. GET http://server.example.com/new_thing_1513 (body: None) - 303 converts POST to GET")
++    print("3. GET http://failover.example.com/new_thing_1513 (body: None) - 307 should preserve GET")
++    
++    # Check if the bug exists
++    if len(session.sent_requests) >= 3:
++        third_request = session.sent_requests[2]
++        if third_request['method'] == 'POST':
++            print(f"\n❌ BUG CONFIRMED: Third request uses {third_request['method']} instead of GET!")
++            return False
++        elif third_request['method'] == 'GET':
++            print(f"\n✅ CORRECT: Third request correctly uses {third_request['method']}")
++            return True
++    
++    return False
++
++if __name__ == '__main__':
++    test_redirect_method_preservation()

@@ -1,0 +1,362 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index d610dc86f0..6eba879365 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -969,6 +969,10 @@ class CharField(Field):
+     description = _("String (up to %(max_length)s)")
+ 
+     def __init__(self, *args, **kwargs):
++        # Use custom descriptor for fields with choices to handle enums properly
++        if kwargs.get('choices'):
++            from django.db.models.query_utils import ChoicesDeferredAttribute
++            self.descriptor_class = ChoicesDeferredAttribute
+         super().__init__(*args, **kwargs)
+         self.validators.append(validators.MaxLengthValidator(self.max_length))
+ 
+@@ -1010,6 +1014,9 @@ class CharField(Field):
+     def to_python(self, value):
+         if isinstance(value, str) or value is None:
+             return value
++        # Handle Django Choice enums by using their .value attribute
++        if hasattr(value, 'value') and hasattr(value, '_name_'):
++            return str(value.value)
+         return str(value)
+ 
+     def get_prep_value(self, value):
+@@ -1705,6 +1712,14 @@ class IntegerField(Field):
+     }
+     description = _("Integer")
+ 
++    def __init__(self, *args, **kwargs):
++        # Use custom descriptor for fields with choices to handle enums properly
++        if kwargs.get('choices'):
++            from django.db.models.query_utils import ChoicesDeferredAttribute
++            self.descriptor_class = ChoicesDeferredAttribute
++        super().__init__(*args, **kwargs)
++
++
+     def check(self, **kwargs):
+         return [
+             *super().check(**kwargs),
+@@ -1769,6 +1784,9 @@ class IntegerField(Field):
+     def to_python(self, value):
+         if value is None:
+             return value
++        # Handle Django Choice enums by using their .value attribute
++        if hasattr(value, 'value') and hasattr(value, '_name_'):
++            value = value.value
+         try:
+             return int(value)
+         except (TypeError, ValueError):
+diff --git a/django/db/models/query_utils.py b/django/db/models/query_utils.py
+index 189fb4fa44..3169037320 100644
+--- a/django/db/models/query_utils.py
++++ b/django/db/models/query_utils.py
+@@ -111,6 +111,7 @@ class Q(tree.Node):
+         return path, args, kwargs
+ 
+ 
++
+ class DeferredAttribute:
+     """
+     A wrapper for a deferred-loading field. When the value is read from this
+@@ -151,6 +152,17 @@ class DeferredAttribute:
+         return None
+ 
+ 
++
++class ChoicesDeferredAttribute(DeferredAttribute):
++    """
++    A descriptor for fields with choices that handles enum values properly.
++    """
++    def __set__(self, instance, value):
++        # Handle Django Choice enums by using their .value attribute
++        if hasattr(value, 'value') and hasattr(value, '_name_'):
++            value = value.value
++        instance.__dict__[self.field.attname] = value
++
+ class RegisterLookupMixin:
+ 
+     @classmethod
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..fd177747e3
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,60 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyChoice.choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyObject)
++
++# Test the issue
++print("=== Testing the issue ===")
++
++# Create an instance
++my_object = MyObject.objects.create(my_str_value=MyChoice.FIRST_CHOICE)
++print(f"Created object field value: {repr(my_object.my_str_value)}")
++print(f"Created object field type: {type(my_object.my_str_value)}")
++print(f"Created object str(): {str(my_object.my_str_value)}")
++
++# Retrieve from database
++retrieved_object = MyObject.objects.last()
++print(f"Retrieved object field value: {repr(retrieved_object.my_str_value)}")
++print(f"Retrieved object field type: {type(retrieved_object.my_str_value)}")
++print(f"Retrieved object str(): {str(retrieved_object.my_str_value)}")
++
++print("\n=== Expected behavior ===")
++print("Both should be strings with value 'first'")
++print("Both str() calls should return 'first'")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..b532d4ca4d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,80 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++class MyTextChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyIntChoice(models.IntegerChoices):
++    OPTION_ONE = 1, _("Option One")
++    OPTION_TWO = 2, _("Option Two")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyTextChoice.choices)
++    my_int_value = models.IntegerField(choices=MyIntChoice.choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyObject)
++
++# Test TextChoices
++print("=== Testing TextChoices ===")
++my_object = MyObject.objects.create(
++    my_str_value=MyTextChoice.FIRST_CHOICE,
++    my_int_value=MyIntChoice.OPTION_ONE
++)
++
++print(f"Created object str field: {repr(my_object.my_str_value)} (type: {type(my_object.my_str_value)})")
++print(f"Created object str(): {str(my_object.my_str_value)}")
++print(f"Created object int field: {repr(my_object.my_int_value)} (type: {type(my_object.my_int_value)})")
++print(f"Created object int str(): {str(my_object.my_int_value)}")
++
++# Retrieve from database
++retrieved_object = MyObject.objects.last()
++print(f"Retrieved object str field: {repr(retrieved_object.my_str_value)} (type: {type(retrieved_object.my_str_value)})")
++print(f"Retrieved object str(): {str(retrieved_object.my_str_value)}")
++print(f"Retrieved object int field: {repr(retrieved_object.my_int_value)} (type: {type(retrieved_object.my_int_value)})")
++print(f"Retrieved object int str(): {str(retrieved_object.my_int_value)}")
++
++print("\n=== Testing edge cases ===")
++# Test with regular string/int values (should still work)
++my_object2 = MyObject.objects.create(
++    my_str_value="first",  # Direct string value
++    my_int_value=1         # Direct int value
++)
++print(f"Direct string value: {repr(my_object2.my_str_value)} (type: {type(my_object2.my_str_value)})")
++print(f"Direct int value: {repr(my_object2.my_int_value)} (type: {type(my_object2.my_int_value)})")
++
++# Test assignment after creation
++my_object.my_str_value = MyTextChoice.SECOND_CHOICE
++my_object.my_int_value = MyIntChoice.OPTION_TWO
++print(f"After reassignment str: {repr(my_object.my_str_value)} (type: {type(my_object.my_str_value)})")
++print(f"After reassignment int: {repr(my_object.my_int_value)} (type: {type(my_object.my_int_value)})")
+diff --git a/test_no_choices.py b/test_no_choices.py
+new file mode 100644
+index 0000000000..1a5f06dc24
+--- /dev/null
++++ b/test_no_choices.py
+@@ -0,0 +1,54 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10)  # No choices
++    my_int_value = models.IntegerField()            # No choices
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyObject)
++
++# Test fields without choices
++print("=== Testing fields without choices ===")
++my_object = MyObject.objects.create(
++    my_str_value="test_string",
++    my_int_value=42
++)
++
++print(f"Created object str field: {repr(my_object.my_str_value)} (type: {type(my_object.my_str_value)})")
++print(f"Created object int field: {repr(my_object.my_int_value)} (type: {type(my_object.my_int_value)})")
++
++# Retrieve from database
++retrieved_object = MyObject.objects.last()
++print(f"Retrieved object str field: {repr(retrieved_object.my_str_value)} (type: {type(retrieved_object.my_str_value)})")
++print(f"Retrieved object int field: {repr(retrieved_object.my_int_value)} (type: {type(retrieved_object.my_int_value)})")
++
++print("Fields without choices work normally!")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..9d48ff3fbc
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,64 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyChoice.choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyObject)
++
++# Recreate the exact test from the PR description
++print("=== Recreating original PR test case ===")
++
++my_object = MyObject.objects.create(my_str_value=MyChoice.FIRST_CHOICE)
++
++def test_created_object_is_str():
++    print("Testing created object...")
++    assert isinstance(my_object.my_str_value, str), f"Expected str, got {type(my_object.my_str_value)}"
++    assert str(my_object.my_str_value) == "first", f"Expected 'first', got '{str(my_object.my_str_value)}'"
++    print("PASS Created object test passed!")
++
++def test_retrieved_object_is_str():
++    print("Testing retrieved object...")
++    retrieved_object = MyObject.objects.last()
++    assert isinstance(retrieved_object.my_str_value, str), f"Expected str, got {type(retrieved_object.my_str_value)}"
++    assert str(retrieved_object.my_str_value) == "first", f"Expected 'first', got '{str(retrieved_object.my_str_value)}'"
++    print("PASS Retrieved object test passed!")
++
++test_created_object_is_str()
++test_retrieved_object_is_str()
++
++print("\nSUCCESS: All tests passed! The original issue has been fixed!")

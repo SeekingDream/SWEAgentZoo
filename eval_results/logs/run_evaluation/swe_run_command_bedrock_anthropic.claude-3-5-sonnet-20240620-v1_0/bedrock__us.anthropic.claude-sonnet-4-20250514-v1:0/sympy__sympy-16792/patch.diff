@@ -1,0 +1,210 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4d5017f0b9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,28 @@
++from sympy.utilities.autowrap import autowrap
++from sympy import MatrixSymbol
++import numpy as np
++
++print("Testing the issue...")
++
++x = MatrixSymbol('x', 2, 1)
++expr = 1.0
++
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0, 2.0]]))
++    print(f"Result: {result}")
++    print("SUCCESS: No error occurred")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\nTesting the working case...")
++x = MatrixSymbol('x', 2, 1)
++expr = x[0,0]  # now output depends on x
++
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0, 2.0]]))
++    print(f"Result: {result}")
++    print("SUCCESS: Working case completed")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/sympy/utilities/codegen.py b/sympy/utilities/codegen.py
+index f0befb2bd7..1c37472f2c 100644
+--- a/sympy/utilities/codegen.py
++++ b/sympy/utilities/codegen.py
+@@ -739,7 +739,12 @@ def routine(self, name, expr, argument_sequence=None, global_vars=None):
+                 try:
+                     new_args.append(name_arg_dict[symbol])
+                 except KeyError:
+-                    new_args.append(InputArgument(symbol))
++                    # Check if symbol is a MatrixSymbol or has shape information
++                    if hasattr(symbol, "shape"):
++                        dims = [(S.Zero, dim - 1) for dim in symbol.shape]
++                        new_args.append(InputArgument(symbol, dimensions=dims))
++                    else:
++                        new_args.append(InputArgument(symbol))
+             arg_list = new_args
+ 
+         return Routine(name, arg_list, return_val, local_vars, global_vars)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..7dfe03ed66
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,64 @@
++from sympy.utilities.autowrap import autowrap
++from sympy import MatrixSymbol, symbols
++import numpy as np
++
++print("=== Comprehensive Test of the Fix ===")
++
++# Test 1: Original failing case - MatrixSymbol not used in expression
++print("\nTest 1: MatrixSymbol not used in expression")
++x = MatrixSymbol('x', 2, 1)
++expr = 1.0
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0], [2.0]]))
++    print(f"✓ SUCCESS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 2: MatrixSymbol used in expression (should still work)
++print("\nTest 2: MatrixSymbol used in expression")
++x = MatrixSymbol('x', 2, 1)
++expr = x[0,0]
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0], [2.0]]))
++    print(f"✓ SUCCESS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 3: Multiple MatrixSymbols, some used, some not
++print("\nTest 3: Multiple MatrixSymbols, some used, some not")
++x = MatrixSymbol('x', 2, 1)
++y = MatrixSymbol('y', 3, 1)
++expr = x[0,0] + 5.0  # y is not used
++try:
++    f = autowrap(expr, args=(x, y), backend='cython')
++    result = f(np.array([[1.0], [2.0]]), np.array([[3.0], [4.0], [5.0]]))
++    print(f"✓ SUCCESS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 4: Regular symbols (should still work)
++print("\nTest 4: Regular symbols")
++a, b = symbols('a b')
++expr = a + b
++try:
++    f = autowrap(expr, args=(a, b), backend='cython')
++    result = f(1.0, 2.0)
++    print(f"✓ SUCCESS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 5: Mix of regular symbols and unused MatrixSymbols
++print("\nTest 5: Mix of regular symbols and unused MatrixSymbols")
++a = symbols('a')
++x = MatrixSymbol('x', 2, 2)
++expr = a * 2.0  # x is not used
++try:
++    f = autowrap(expr, args=(a, x), backend='cython')
++    result = f(3.0, np.array([[1.0, 2.0], [3.0, 4.0]]))
++    print(f"✓ SUCCESS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..cb51e88836
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,40 @@
++from sympy.utilities.autowrap import autowrap
++from sympy import MatrixSymbol, symbols, Matrix
++import numpy as np
++
++print("=== Edge Case Tests ===")
++
++# Test 1: Different matrix shapes
++print("\nTest 1: Different matrix shapes")
++x = MatrixSymbol('x', 3, 2)  # 3x2 matrix
++expr = 42.0
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]))
++    print(f"✓ SUCCESS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 2: Single element matrix
++print("\nTest 2: Single element matrix")
++x = MatrixSymbol('x', 1, 1)
++expr = 10.0
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.array([[5.0]]))
++    print(f"✓ SUCCESS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 3: Large matrix
++print("\nTest 3: Large matrix")
++x = MatrixSymbol('x', 5, 5)
++expr = 100.0
++try:
++    f = autowrap(expr, args=(x,), backend='cython')
++    result = f(np.ones((5, 5)))
++    print(f"✓ SUCCESS: Result = {result}")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++print("\n=== Edge case tests completed ===")
+diff --git a/test_generated_code.py b/test_generated_code.py
+new file mode 100644
+index 0000000000..d9dfb70f34
+--- /dev/null
++++ b/test_generated_code.py
+@@ -0,0 +1,36 @@
++from sympy.utilities.autowrap import autowrap
++from sympy import MatrixSymbol
++import numpy as np
++import tempfile
++import os
++
++print("=== Testing Generated C Code ===")
++
++# Create a temporary directory to inspect generated files
++with tempfile.TemporaryDirectory() as temp_dir:
++    x = MatrixSymbol('x', 2, 1)
++    expr = 1.0
++    
++    # Generate the code and inspect the C file
++    f = autowrap(expr, args=(x,), backend='cython', tempdir=temp_dir)
++    
++    # Look for the generated C file
++    c_files = [f for f in os.listdir(temp_dir) if f.endswith('.c')]
++    if c_files:
++        c_file_path = os.path.join(temp_dir, c_files[0])
++        with open(c_file_path, 'r') as file:
++            content = file.read()
++            print("Generated C function signature:")
++            # Look for the function definition
++            lines = content.split('\n')
++            for line in lines:
++                if 'autofunc(' in line and 'double' in line:
++                    print(f"  {line.strip()}")
++                    break
++    
++    # Test that the function works
++    result = f(np.array([[1.0], [2.0]]))
++    print(f"Function result: {result}")
++    print("✓ SUCCESS: Generated code works correctly")
++
++print("\n=== Generated code test completed ===")

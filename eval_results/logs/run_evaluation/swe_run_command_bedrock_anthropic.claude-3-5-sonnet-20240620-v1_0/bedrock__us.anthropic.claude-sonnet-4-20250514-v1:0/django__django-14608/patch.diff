@@ -1,0 +1,211 @@
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index a89c35599f..1b0d4554e0 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -333,7 +333,7 @@ class BaseFormSet:
+         self._non_form_errors.
+         """
+         self._errors = []
+-        self._non_form_errors = self.error_class()
++        self._non_form_errors = self.error_class(error_class='nonform')
+         empty_forms_count = 0
+ 
+         if not self.is_bound:  # Stop further processing.
+@@ -380,7 +380,7 @@ class BaseFormSet:
+             # Give self.clean() a chance to do cross-form validation.
+             self.clean()
+         except ValidationError as e:
+-            self._non_form_errors = self.error_class(e.error_list)
++            self._non_form_errors = self.error_class(e.error_list, error_class='nonform')
+ 
+     def clean(self):
+         """
+diff --git a/test_no_nonform_errors.py b/test_no_nonform_errors.py
+new file mode 100644
+index 0000000000..6313df6555
+--- /dev/null
++++ b/test_no_nonform_errors.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formset_factory
++
++# Create a simple form for testing
++class TestForm(forms.Form):
++    name = forms.CharField(max_length=100)
++
++# Create the formset factory with default BaseFormSet (no custom clean method)
++TestFormSetFactory = formset_factory(TestForm, extra=2)
++
++# Test with valid data (no non-form errors)
++print("Testing FormSet with no non-form errors...")
++data = {
++    'form-TOTAL_FORMS': '2',
++    'form-INITIAL_FORMS': '0',
++    'form-MIN_NUM_FORMS': '0',
++    'form-MAX_NUM_FORMS': '1000',
++    'form-0-name': 'Test Name 1',
++    'form-1-name': 'Test Name 2',
++}
++
++formset = TestFormSetFactory(data)
++is_valid = formset.is_valid()
++
++print(f"FormSet is valid: {is_valid}")
++print(f"Non-form errors: {formset.non_form_errors()}")
++
++# Check the ErrorList when there are no errors
++non_form_errors = formset.non_form_errors()
++print(f"ErrorList type: {type(non_form_errors)}")
++print(f"ErrorList error_class: {getattr(non_form_errors, 'error_class', 'Not found')}")
++print(f"HTML representation: {non_form_errors}")
++print(f"Length of errors: {len(non_form_errors)}")
++
++print("\nTest completed!")
+diff --git a/test_nonform_css.py b/test_nonform_css.py
+new file mode 100644
+index 0000000000..0707dcaea6
+--- /dev/null
++++ b/test_nonform_css.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formset_factory
++from django.core.exceptions import ValidationError
++
++# Create a simple form for testing
++class TestForm(forms.Form):
++    name = forms.CharField(max_length=100)
++    
++# Create a custom formset that raises non-form errors
++class TestFormSet(forms.BaseFormSet):
++    def clean(self):
++        """Add a non-form error for testing"""
++        super().clean()
++        if any(self.errors):
++            return
++        # Raise a validation error that should get the 'nonform' CSS class
++        raise ValidationError("This is a non-form error for testing")
++
++# Create the formset factory
++TestFormSetFactory = formset_factory(TestForm, formset=TestFormSet, extra=2)
++
++# Test with invalid data to trigger non-form errors
++print("Testing FormSet with non-form errors...")
++data = {
++    'form-TOTAL_FORMS': '2',
++    'form-INITIAL_FORMS': '0',
++    'form-MIN_NUM_FORMS': '0',
++    'form-MAX_NUM_FORMS': '1000',
++    'form-0-name': 'Test Name 1',
++    'form-1-name': 'Test Name 2',
++}
++
++formset = TestFormSetFactory(data)
++is_valid = formset.is_valid()
++
++print(f"FormSet is valid: {is_valid}")
++print(f"Non-form errors: {formset.non_form_errors()}")
++
++# Check if the ErrorList has the 'nonform' CSS class
++non_form_errors = formset.non_form_errors()
++if non_form_errors:
++    print(f"ErrorList type: {type(non_form_errors)}")
++    print(f"ErrorList error_class: {getattr(non_form_errors, 'error_class', 'Not found')}")
++    print(f"HTML representation: {non_form_errors}")
++else:
++    print("No non-form errors found")
++
++print("\nTest completed!")
+diff --git a/test_validation_error.py b/test_validation_error.py
+new file mode 100644
+index 0000000000..14bed6c3ab
+--- /dev/null
++++ b/test_validation_error.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formset_factory
++from django.core.exceptions import ValidationError
++
++# Create a simple form for testing
++class TestForm(forms.Form):
++    name = forms.CharField(max_length=100, required=True)
++
++# Create formset with min_num to trigger validation error
++TestFormSetFactory = formset_factory(TestForm, extra=0, min_num=2, validate_min=True)
++
++# Test with insufficient forms to trigger ValidationError in full_clean
++print("Testing FormSet with ValidationError (min_num constraint)...")
++data = {
++    'form-TOTAL_FORMS': '1',
++    'form-INITIAL_FORMS': '0',
++    'form-MIN_NUM_FORMS': '2',
++    'form-MAX_NUM_FORMS': '1000',
++    'form-0-name': 'Test Name 1',
++}
++
++formset = TestFormSetFactory(data)
++is_valid = formset.is_valid()
++
++print(f"FormSet is valid: {is_valid}")
++print(f"Non-form errors: {formset.non_form_errors()}")
++
++# Check if the ErrorList has the 'nonform' CSS class
++non_form_errors = formset.non_form_errors()
++if non_form_errors:
++    print(f"ErrorList type: {type(non_form_errors)}")
++    print(f"ErrorList error_class: {getattr(non_form_errors, 'error_class', 'Not found')}")
++    print(f"HTML representation: {non_form_errors}")
++else:
++    print("No non-form errors found")
++
++print("\nTest completed!")

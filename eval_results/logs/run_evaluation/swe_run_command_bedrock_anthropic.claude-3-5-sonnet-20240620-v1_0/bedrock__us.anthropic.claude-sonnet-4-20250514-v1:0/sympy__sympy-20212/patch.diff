@@ -1,0 +1,155 @@
+diff --git a/check_neg_oo.py b/check_neg_oo.py
+new file mode 100644
+index 0000000000..7a65ebd5c6
+--- /dev/null
++++ b/check_neg_oo.py
+@@ -0,0 +1,9 @@
++#!/usr/bin/env python3
++import sympy as sp
++
++neg_oo = -sp.oo
++print(f"-oo is_negative: {neg_oo.is_negative}")
++print(f"-oo is_positive: {neg_oo.is_positive}")
++print(f"-oo is_extended_real: {neg_oo.is_extended_real}")
++print(f"-oo: {neg_oo}")
++print(f"Type: {type(neg_oo)}")
+diff --git a/debug_zero_power.py b/debug_zero_power.py
+new file mode 100644
+index 0000000000..1ab7985682
+--- /dev/null
++++ b/debug_zero_power.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++import sympy as sp
++
++# Let's trace through the Zero._eval_power logic
++zero = sp.S.Zero
++neg_oo = -sp.oo
++
++print(f"Exponent: {neg_oo}")
++print(f"expt.is_positive: {neg_oo.is_positive}")
++print(f"expt.is_negative: {neg_oo.is_negative}")
++print(f"expt.is_extended_real: {neg_oo.is_extended_real}")
++
++# Check the coeff_Mul decomposition
++coeff, terms = neg_oo.as_coeff_Mul()
++print(f"coeff: {coeff}, terms: {terms}")
++print(f"coeff.is_negative: {coeff.is_negative}")
++print(f"coeff is S.One: {coeff is sp.S.One}")
++
++# What should happen according to the current logic?
++if neg_oo.is_positive:
++    print("Would return self (0)")
++elif neg_oo.is_negative:
++    print("Would return S.ComplexInfinity")
++elif neg_oo.is_extended_real is False:
++    print("Would return S.NaN")
++else:
++    print("Falls through to coeff/terms logic")
++    if coeff.is_negative:
++        print(f"Would return S.ComplexInfinity**{terms}")
++    elif coeff is not sp.S.One:
++        print(f"Would return self**{terms}")
++    else:
++        print("No explicit return - would return None")
+diff --git a/sympy/core/numbers.py b/sympy/core/numbers.py
+index 2c50002de3..24dad29314 100644
+--- a/sympy/core/numbers.py
++++ b/sympy/core/numbers.py
+@@ -2627,6 +2627,9 @@ def _eval_power(self, expt):
+             return self
+         if expt.is_negative:
+             return S.ComplexInfinity
++        # Explicitly handle negative infinity
++        if expt is S.NegativeInfinity:
++            return S.ComplexInfinity
+         if expt.is_extended_real is False:
+             return S.NaN
+         # infinities are already handled with pos and neg
+@@ -2637,7 +2640,6 @@ def _eval_power(self, expt):
+             return S.ComplexInfinity**terms
+         if coeff is not S.One:  # there is a Number to discard
+             return self**terms
+-
+     def _eval_order(self, *symbols):
+         # Order(0,x) -> 0
+         return self
+diff --git a/test_documentation_cases.py b/test_documentation_cases.py
+new file mode 100644
+index 0000000000..9bd77455ad
+--- /dev/null
++++ b/test_documentation_cases.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++import sympy as sp
++
++# Test cases from the Pow class documentation table
++doc_cases = [
++    (sp.S.Zero, -sp.oo, sp.zoo),     # 0**-oo should be zoo
++    (sp.S.Zero, sp.oo, sp.S.Zero),   # 0**oo should be 0
++    (sp.S.Zero, -1, sp.zoo),         # 0**-1 should be zoo
++    (1, sp.oo, sp.nan),              # 1**oo should be nan
++    (1, -sp.oo, sp.nan),             # 1**-oo should be nan
++    (sp.oo, sp.oo, sp.oo),           # oo**oo should be oo
++    (sp.oo, -sp.oo, sp.S.Zero),      # oo**-oo should be 0
++]
++
++print("Testing documentation cases:")
++all_correct = True
++for base, exp, expected in doc_cases:
++    result = base ** exp
++    correct = result == expected
++    status = "✓" if correct else "✗"
++    print(f"{status} {base}**{exp} = {result} (expected {expected})")
++    if not correct:
++        all_correct = False
++
++print(f"\nAll tests passed: {all_correct}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..8414fb68f0
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,21 @@
++#!/usr/bin/env python3
++import sympy as sp
++
++# Test various cases to ensure we didn't break anything
++test_cases = [
++    (sp.S.Zero, -sp.oo),      # 0**-oo should be zoo
++    (sp.S.Zero, sp.oo),       # 0**oo should be 0
++    (sp.S.Zero, -1),          # 0**-1 should be zoo
++    (sp.S.Zero, 1),           # 0**1 should be 0
++    (sp.S.Zero, 2),           # 0**2 should be 0
++    (sp.S.Zero, -2),          # 0**-2 should be zoo
++    (sp.S.Zero, sp.I),        # 0**I should be NaN
++    (sp.S.Zero, 0),           # 0**0 should be 1
++    (1, -sp.oo),              # 1**-oo should be NaN
++    (2, -sp.oo),              # 2**-oo should be 0
++]
++
++print("Testing edge cases:")
++for base, exp in test_cases:
++    result = base ** exp
++    print(f"{base}**{exp} = {result}")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..aa9245abab
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,15 @@
++#!/usr/bin/env python3
++import sympy as sp
++
++# Test the current behavior
++result = sp.S.Zero ** (-sp.oo)
++print(f"0**-oo = {result}")
++print(f"Type: {type(result)}")
++
++# Test what we expect
++print(f"Expected: {sp.zoo}")
++print(f"zoo type: {type(sp.zoo)}")
++
++# Test some related cases
++print(f"0**oo = {sp.S.Zero ** sp.oo}")
++print(f"0**-1 = {sp.S.Zero ** (-1)}")

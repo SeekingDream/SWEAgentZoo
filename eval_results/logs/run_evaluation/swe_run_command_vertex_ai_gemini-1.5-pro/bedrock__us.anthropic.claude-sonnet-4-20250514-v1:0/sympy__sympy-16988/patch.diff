@@ -1,0 +1,229 @@
+diff --git a/sympy/sets/sets.py b/sympy/sets/sets.py
+index 03cf57a30b..77bebd69d2 100644
+--- a/sympy/sets/sets.py
++++ b/sympy/sets/sets.py
+@@ -1265,8 +1265,14 @@ def __new__(cls, *args, **kwargs):
+         # Reduce sets using known rules
+         if evaluate:
+             args = list(cls._new_args_filter(args))
++            # Remove duplicates while preserving order
++            seen = set()
++            args = [x for x in args if not (x in seen or seen.add(x))]
+             return simplify_intersection(args)
+ 
++        # Remove duplicates while preserving order
++        seen = set()
++        args = [x for x in args if not (x in seen or seen.add(x))]
+         args = list(ordered(args, Set._infimum_key))
+ 
+         obj = Basic.__new__(cls, *args)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8cb237512d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++from sympy import *
++
++print("Comprehensive intersection duplicate removal test:")
++x, y = symbols('x y')
++
++# Test case 1: Basic duplicate removal
++result1a = Intersection({1},{1},{x})
++result1b = Intersection({1},{x})
++print(f"Intersection({{1}},{{1}},{{x}}) = {result1a}")
++print(f"Intersection({{1}},{{x}}) = {result1b}")
++print(f"Equal? {result1a == result1b}")
++
++# Test case 2: Multiple duplicates
++result2a = Intersection({1},{1},{1},{x})
++result2b = Intersection({1},{x})
++print(f"\nIntersection({{1}},{{1}},{{1}},{{x}}) = {result2a}")
++print(f"Intersection({{1}},{{x}}) = {result2b}")
++print(f"Equal? {result2a == result2b}")
++
++# Test case 3: Different sets with duplicates
++result3a = Intersection({1},{2},{1},{x})
++result3b = Intersection({1},{2},{x})
++print(f"\nIntersection({{1}},{{2}},{{1}},{{x}}) = {result3a}")
++print(f"Intersection({{1}},{{2}},{{x}}) = {result3b}")
++print(f"Equal? {result3a == result3b}")
++
++# Test case 4: Symbolic duplicates
++result4a = Intersection({x},{x},{1})
++result4b = Intersection({x},{1})
++print(f"\nIntersection({{x}},{{x}},{{1}}) = {result4a}")
++print(f"Intersection({{x}},{{1}}) = {result4b}")
++print(f"Equal? {result4a == result4b}")
++
++# Test case 5: All duplicates
++result5a = Intersection({1},{1},{1})
++result5b = Intersection({1})
++print(f"\nIntersection({{1}},{{1}},{{1}}) = {result5a}")
++print(f"Intersection({{1}}) = {result5b}")
++print(f"Equal? {result5a == result5b}")
++
++# Test case 6: Empty intersection with duplicates
++result6a = Intersection({1},{2},{1},{3})
++result6b = Intersection({1},{2},{3})
++print(f"\nIntersection({{1}},{{2}},{{1}},{{3}}) = {result6a}")
++print(f"Intersection({{1}},{{2}},{{3}}) = {result6b}")
++print(f"Equal? {result6a == result6b}")
+diff --git a/test_contains.py b/test_contains.py
+new file mode 100644
+index 0000000000..a8f4a99077
+--- /dev/null
++++ b/test_contains.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++from sympy import *
++
++print("Testing contains behavior:")
++x = Symbol('x')
++
++# Create the sets
++set1 = FiniteSet(1)
++set2 = FiniteSet(x)
++
++print(f"set1 = {set1}")
++print(f"set2 = {set2}")
++
++# Test contains
++print(f"set1.contains(1) = {set1.contains(1)}")
++print(f"set2.contains(1) = {set2.contains(1)}")
++print(f"set2.contains(x) = {set2.contains(x)}")
++
++# Test fuzzy_bool
++from sympy.core.logic import fuzzy_bool
++print(f"fuzzy_bool(set1.contains(1)) = {fuzzy_bool(set1.contains(1))}")
++print(f"fuzzy_bool(set2.contains(1)) = {fuzzy_bool(set2.contains(1))}")
++
++# Test the intersection step by step
++print(f"\nIntersection step by step:")
++args = [set1, set2]
++print(f"args = {args}")
++
++# Simulate what _handle_finite_sets does
++from sympy.utilities.iterables import sift
++fs_args, other = sift(args, lambda x: x.is_FiniteSet, binary=True)
++print(f"fs_args = {fs_args}")
++print(f"other = {other}")
++
++fs_args.sort(key=len)
++s = fs_args[0]
++fs_args = fs_args[1:]
++print(f"s = {s}")
++print(f"remaining fs_args = {fs_args}")
++
++res = []
++unk = []
++for element in s:
++    print(f"\nChecking element {element}:")
++    contains_results = []
++    for o in fs_args + other:
++        contains_result = o.contains(element)
++        fuzzy_result = fuzzy_bool(contains_result)
++        print(f"  {o}.contains({element}) = {contains_result}, fuzzy = {fuzzy_result}")
++        contains_results.append(fuzzy_result)
++    
++    from sympy.core.logic import fuzzy_and
++    c = fuzzy_and(contains_results)
++    print(f"  fuzzy_and result = {c}")
++    
++    if c:
++        res.append(element)
++        print(f"  -> added to res")
++    elif c is None:
++        unk.append(element)
++        print(f"  -> added to unk")
++    else:
++        print(f"  -> dropped")
++
++print(f"\nFinal res = {res}")
++print(f"Final unk = {unk}")
+diff --git a/test_intersection_detailed.py b/test_intersection_detailed.py
+new file mode 100644
+index 0000000000..f78a981374
+--- /dev/null
++++ b/test_intersection_detailed.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++from sympy import *
++
++print("Detailed intersection behavior:")
++x = Symbol('x')
++
++# Test case 1: Intersection with duplicates
++result1 = Intersection({1},{1},{x})
++print(f"Intersection({{1}},{{1}},{{x}}) = {result1}")
++print(f"Type: {type(result1)}")
++
++# Test case 2: Intersection without duplicates  
++result2 = Intersection({1},{x})
++print(f"Intersection({{1}},{{x}}) = {result2}")
++print(f"Type: {type(result2)}")
++
++# Test case 3: Let's see what happens with different values
++result3 = Intersection({1},{2},{x})
++print(f"Intersection({{1}},{{2}},{{x}}) = {result3}")
++
++# Test case 4: Let's see what happens with x as a different symbol
++y = Symbol('y')
++result4 = Intersection({1},{y})
++print(f"Intersection({{1}},{{y}}) = {result4}")
++
++# Test case 5: Let's check if x can be 1
++print(f"Does x=1 satisfy the intersection? {result2.subs(x, 1)}")
++print(f"Does x=2 satisfy the intersection? {result2.subs(x, 2)}")
+diff --git a/test_intersection_issue.py b/test_intersection_issue.py
+new file mode 100644
+index 0000000000..85c2124801
+--- /dev/null
++++ b/test_intersection_issue.py
+@@ -0,0 +1,18 @@
++#!/usr/bin/env python3
++
++from sympy import *
++
++# Test the current behavior
++print("Current behavior:")
++x = Symbol('x')
++
++# Test case 1: Intersection with duplicates
++result1 = Intersection({1},{1},{x})
++print(f"Intersection({{1}},{{1}},{{x}}) = {result1}")
++
++# Test case 2: Intersection without duplicates  
++result2 = Intersection({1},{x})
++print(f"Intersection({{1}},{{x}}) = {result2}")
++
++# Expected behavior should be the same for both cases
++print("\nExpected: Both should give Piecewise(({1}, Eq(x, 1)), (S.EmptySet, True)) or remain unevaluated")
+diff --git a/test_no_evaluate.py b/test_no_evaluate.py
+new file mode 100644
+index 0000000000..c223c8a252
+--- /dev/null
++++ b/test_no_evaluate.py
+@@ -0,0 +1,18 @@
++#!/usr/bin/env python3
++
++from sympy import *
++
++print("Testing non-evaluation case:")
++x = Symbol('x')
++
++# Test with evaluate=False
++result1 = Intersection({1},{1},{x}, evaluate=False)
++result2 = Intersection({1},{x}, evaluate=False)
++
++print(f"Intersection({{1}},{{1}},{{x}}, evaluate=False) = {result1}")
++print(f"Intersection({{1}},{{x}}, evaluate=False) = {result2}")
++print(f"Equal? {result1 == result2}")
++
++# Check that args are properly deduplicated even without evaluation
++print(f"result1.args = {result1.args}")
++print(f"result2.args = {result2.args}")

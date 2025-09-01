@@ -1,0 +1,933 @@
+diff --git a/django/contrib/syndication/views.py b/django/contrib/syndication/views.py
+index 68ffb0bfe0..a09cc5fe74 100644
+--- a/django/contrib/syndication/views.py
++++ b/django/contrib/syndication/views.py
+@@ -214,6 +214,7 @@ class Feed:
+                 author_link=author_link,
+                 categories=self._get_dynamic_attr('item_categories', item),
+                 item_copyright=self._get_dynamic_attr('item_copyright', item),
++                comments=self._get_dynamic_attr('item_comments', item),
+                 **self.item_extra_kwargs(item)
+             )
+         return feed
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..1405b17a47
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,158 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from django.utils import feedgenerator
++from unittest.mock import Mock
++from io import StringIO
++
++# Test 1: RSS Feed with item_comments method
++class RSSFeedWithComments(Feed):
++    title = "RSS Test Feed"
++    link = "/test/"
++    description = "A test RSS feed"
++    
++    def items(self):
++        return [{'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'}]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/1"
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test 2: Feed without item_comments (should work fine)
++class FeedWithoutComments(Feed):
++    title = "Feed Without Comments"
++    link = "/test/"
++    description = "A test feed without comments"
++    
++    def items(self):
++        return [{'title': 'Item 1', 'description': 'Description 1'}]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/1"
++
++# Test 3: Feed using item_extra_kwargs for comments (legacy approach)
++class FeedWithExtraKwargsComments(Feed):
++    title = "Feed With Extra Kwargs Comments"
++    link = "/test/"
++    description = "A test feed using item_extra_kwargs"
++    
++    def items(self):
++        return [{'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'}]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/1"
++    
++    def item_extra_kwargs(self, item):
++        return {'comments': item['comments_url']}
++
++def run_test(feed_class, test_name):
++    print(f"\n=== {test_name} ===")
++    
++    feed = feed_class()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    request.is_secure = lambda: False
++    
++    # Mock the get_current_site function
++    mock_site = Mock()
++    mock_site.domain = 'example.com'
++    
++    # Patch get_current_site to return our mock
++    import django.contrib.syndication.views
++    original_get_current_site = django.contrib.syndication.views.get_current_site
++    django.contrib.syndication.views.get_current_site = lambda request: mock_site
++    
++    try:
++        # Get the feed object
++        feed_obj = feed.get_feed(None, request)
++        
++        print(f"[OK] Feed generated successfully")
++        print(f"  Items: {len(feed_obj.items)}")
++        
++        if feed_obj.items:
++            item = feed_obj.items[0]
++            print(f"  First item title: {item['title']}")
++            print(f"  First item comments: {item['comments']}")
++            
++            # Generate RSS output to verify
++            output = StringIO()
++            feed_obj.write(output, 'utf-8')
++            rss_content = output.getvalue()
++            
++            if '<comments>' in rss_content:
++                print("  [OK] Comments element found in RSS output")
++            else:
++                print("  [INFO] No comments element in RSS output (expected for feeds without comments)")
++        
++        return True
++        
++    except Exception as e:
++        print(f"[FAIL] Test failed: {e}")
++        return False
++        
++    finally:
++        # Restore original function
++        django.contrib.syndication.views.get_current_site = original_get_current_site
++
++def main():
++    print("Running comprehensive tests for item_comments functionality...")
++    
++    tests = [
++        (RSSFeedWithComments, "RSS Feed with item_comments method"),
++        (FeedWithoutComments, "Feed without comments (backward compatibility)"),
++        (FeedWithExtraKwargsComments, "Feed with item_extra_kwargs comments (legacy)"),
++    ]
++    
++    results = []
++    for feed_class, test_name in tests:
++        results.append(run_test(feed_class, test_name))
++    
++    print(f"\n=== SUMMARY ===")
++    print(f"Tests passed: {sum(results)}/{len(results)}")
++    
++    if all(results):
++        print("[OK] All tests passed! The item_comments functionality is working correctly.")
++    else:
++        print("[FAIL] Some tests failed.")
++
++if __name__ == '__main__':
++    main()
+diff --git a/test_atom_output_with_comments.py b/test_atom_output_with_comments.py
+new file mode 100644
+index 0000000000..41e0983028
+--- /dev/null
++++ b/test_atom_output_with_comments.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from django.utils import feedgenerator
++from unittest.mock import Mock
++from io import StringIO
++
++# Create a test feed class that uses Atom format and defines item_comments
++class TestAtomFeed(Feed):
++    feed_type = feedgenerator.Atom1Feed
++    title = "Test Atom Feed"
++    link = "/test/"
++    description = "A test atom feed"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/" + item['title'].replace(' ', '-').lower()
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test the feed
++def test_atom_output():
++    feed = TestAtomFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    request.is_secure = lambda: False
++    
++    # Mock the get_current_site function
++    mock_site = Mock()
++    mock_site.domain = 'example.com'
++    
++    # Patch get_current_site to return our mock
++    import django.contrib.syndication.views
++    original_get_current_site = django.contrib.syndication.views.get_current_site
++    django.contrib.syndication.views.get_current_site = lambda request: mock_site
++    
++    try:
++        # Get the feed object
++        feed_obj = feed.get_feed(None, request)
++        
++        # Generate Atom output
++        output = StringIO()
++        feed_obj.write(output, 'utf-8')
++        atom_content = output.getvalue()
++        
++        print("Atom Feed generated successfully!")
++        print("Atom Content:")
++        print(atom_content)
++        
++        # Check if comments are in the Atom output
++        if 'http://example.com/comments/1' in atom_content:
++            print("\n[SUCCESS] Comments URL found in Atom output!")
++        else:
++            print("\n[FAIL] Comments URL NOT found in Atom output")
++            
++    finally:
++        # Restore original function
++        django.contrib.syndication.views.get_current_site = original_get_current_site
++
++if __name__ == '__main__':
++    test_atom_output()
+diff --git a/test_comments_precedence.py b/test_comments_precedence.py
+new file mode 100644
+index 0000000000..60d616f814
+--- /dev/null
++++ b/test_comments_precedence.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from unittest.mock import Mock
++
++# Create a test feed class that defines both item_comments and item_extra_kwargs with comments
++class TestFeedWithBoth(Feed):
++    title = "Test Feed With Both"
++    link = "/test/"
++    description = "A test feed with both item_comments and item_extra_kwargs"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/" + item['title'].replace(' ', '-').lower()
++    
++    def item_comments(self, item):
++        return item['comments_url']
++    
++    def item_extra_kwargs(self, item):
++        # This should cause a conflict since we also have item_comments
++        return {'comments': 'http://different.com/comments'}
++
++# Test the feed
++def test_feed_with_both():
++    feed = TestFeedWithBoth()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    request.is_secure = lambda: False
++    
++    # Mock the get_current_site function
++    mock_site = Mock()
++    mock_site.domain = 'example.com'
++    
++    # Patch get_current_site to return our mock
++    import django.contrib.syndication.views
++    original_get_current_site = django.contrib.syndication.views.get_current_site
++    django.contrib.syndication.views.get_current_site = lambda request: mock_site
++    
++    try:
++        # This should raise a TypeError due to duplicate keyword argument
++        feed_obj = feed.get_feed(None, request)
++        print("ERROR: Expected TypeError was not raised!")
++        
++    except TypeError as e:
++        if "multiple values for keyword argument 'comments'" in str(e):
++            print("Expected TypeError caught: Both item_comments and item_extra_kwargs['comments'] cannot be used together")
++            print("This is the correct behavior - explicit parameters take precedence")
++        else:
++            print(f"Unexpected TypeError: {e}")
++            
++    finally:
++        # Restore original function
++        django.contrib.syndication.views.get_current_site = original_get_current_site
++
++if __name__ == '__main__':
++    test_feed_with_both()
+diff --git a/test_item_comments.py b/test_item_comments.py
+new file mode 100644
+index 0000000000..69a81c31ef
+--- /dev/null
++++ b/test_item_comments.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++            'django.contrib.sites',
++        ],
++        SITE_ID=1,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from django.contrib.sites.models import Site
++
++# Create a test feed class that defines item_comments
++class TestFeed(Feed):
++    title = "Test Feed"
++    link = "/test/"
++    description = "A test feed"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++            {'title': 'Item 2', 'description': 'Description 2', 'comments_url': 'http://example.com/comments/2'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/" + item['title'].replace(' ', '-').lower()
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test the feed
++def test_feed():
++    # Create a site object (required for syndication)
++    Site.objects.get_or_create(id=1, defaults={'domain': 'example.com', 'name': 'Example'})
++    
++    feed = TestFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    
++    # Get the feed object
++    feed_obj = feed.get_feed(None, request)
++    
++    # Check that items have comments
++    print("Feed generated successfully!")
++    print(f"Number of items: {len(feed_obj.items)}")
++    
++    for i, item in enumerate(feed_obj.items):
++        print(f"Item {i+1}:")
++        print(f"  Title: {item['title']}")
++        print(f"  Comments: {item['comments']}")
++        
++    # Verify that comments are properly set
++    assert feed_obj.items[0]['comments'] == 'http://example.com/comments/1'
++    assert feed_obj.items[1]['comments'] == 'http://example.com/comments/2'
++    
++    print("\nTest passed! item_comments functionality is working correctly.")
++
++if __name__ == '__main__':
++    test_feed()
+diff --git a/test_item_comments_optional.py b/test_item_comments_optional.py
+new file mode 100644
+index 0000000000..9300f7963c
+--- /dev/null
++++ b/test_item_comments_optional.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from unittest.mock import Mock
++
++# Create a test feed class that does NOT define item_comments
++class TestFeedWithoutComments(Feed):
++    title = "Test Feed Without Comments"
++    link = "/test/"
++    description = "A test feed without comments"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1'},
++            {'title': 'Item 2', 'description': 'Description 2'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/" + item['title'].replace(' ', '-').lower()
++
++# Test the feed
++def test_feed_without_comments():
++    feed = TestFeedWithoutComments()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    request.is_secure = lambda: False
++    
++    # Mock the get_current_site function
++    mock_site = Mock()
++    mock_site.domain = 'example.com'
++    
++    # Patch get_current_site to return our mock
++    import django.contrib.syndication.views
++    original_get_current_site = django.contrib.syndication.views.get_current_site
++    django.contrib.syndication.views.get_current_site = lambda request: mock_site
++    
++    try:
++        # Get the feed object
++        feed_obj = feed.get_feed(None, request)
++        
++        # Check that items work without comments
++        print("Feed generated successfully!")
++        print(f"Number of items: {len(feed_obj.items)}")
++        
++        for i, item in enumerate(feed_obj.items):
++            print(f"Item {i+1}:")
++            print(f"  Title: {item['title']}")
++            print(f"  Comments: {item['comments']}")
++            
++        # Verify that comments are None when not defined
++        assert feed_obj.items[0]['comments'] is None
++        assert feed_obj.items[1]['comments'] is None
++        
++        print("\nTest passed! Feeds without item_comments still work correctly.")
++        
++    finally:
++        # Restore original function
++        django.contrib.syndication.views.get_current_site = original_get_current_site
++
++if __name__ == '__main__':
++    test_feed_without_comments()
+diff --git a/test_item_comments_simple.py b/test_item_comments_simple.py
+new file mode 100644
+index 0000000000..a2af185210
+--- /dev/null
++++ b/test_item_comments_simple.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from unittest.mock import Mock
++
++# Create a test feed class that defines item_comments
++class TestFeed(Feed):
++    title = "Test Feed"
++    link = "/test/"
++    description = "A test feed"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++            {'title': 'Item 2', 'description': 'Description 2', 'comments_url': 'http://example.com/comments/2'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/" + item['title'].replace(' ', '-').lower()
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test the feed
++def test_feed():
++    feed = TestFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    request.is_secure = lambda: False
++    
++    # Mock the get_current_site function
++    mock_site = Mock()
++    mock_site.domain = 'example.com'
++    
++    # Patch get_current_site to return our mock
++    import django.contrib.syndication.views
++    original_get_current_site = django.contrib.syndication.views.get_current_site
++    django.contrib.syndication.views.get_current_site = lambda request: mock_site
++    
++    try:
++        # Get the feed object
++        feed_obj = feed.get_feed(None, request)
++        
++        # Check that items have comments
++        print("Feed generated successfully!")
++        print(f"Number of items: {len(feed_obj.items)}")
++        
++        for i, item in enumerate(feed_obj.items):
++            print(f"Item {i+1}:")
++            print(f"  Title: {item['title']}")
++            print(f"  Comments: {item['comments']}")
++            
++        # Verify that comments are properly set
++        assert feed_obj.items[0]['comments'] == 'http://example.com/comments/1'
++        assert feed_obj.items[1]['comments'] == 'http://example.com/comments/2'
++        
++        print("\nTest passed! item_comments functionality is working correctly.")
++        
++    finally:
++        # Restore original function
++        django.contrib.syndication.views.get_current_site = original_get_current_site
++
++if __name__ == '__main__':
++    test_feed()
+diff --git a/test_item_extra_kwargs_comments.py b/test_item_extra_kwargs_comments.py
+new file mode 100644
+index 0000000000..626e5ace3b
+--- /dev/null
++++ b/test_item_extra_kwargs_comments.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from unittest.mock import Mock
++
++# Create a test feed class that uses item_extra_kwargs for comments
++class TestFeedWithExtraKwargs(Feed):
++    title = "Test Feed With Extra Kwargs"
++    link = "/test/"
++    description = "A test feed using item_extra_kwargs for comments"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++            {'title': 'Item 2', 'description': 'Description 2', 'comments_url': 'http://example.com/comments/2'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/" + item['title'].replace(' ', '-').lower()
++    
++    def item_extra_kwargs(self, item):
++        return {'comments': item['comments_url']}
++
++# Test the feed
++def test_feed_with_extra_kwargs():
++    feed = TestFeedWithExtraKwargs()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    request.is_secure = lambda: False
++    
++    # Mock the get_current_site function
++    mock_site = Mock()
++    mock_site.domain = 'example.com'
++    
++    # Patch get_current_site to return our mock
++    import django.contrib.syndication.views
++    original_get_current_site = django.contrib.syndication.views.get_current_site
++    django.contrib.syndication.views.get_current_site = lambda request: mock_site
++    
++    try:
++        # Get the feed object
++        feed_obj = feed.get_feed(None, request)
++        
++        # Check that items have comments via extra kwargs
++        print("Feed generated successfully!")
++        print(f"Number of items: {len(feed_obj.items)}")
++        
++        for i, item in enumerate(feed_obj.items):
++            print(f"Item {i+1}:")
++            print(f"  Title: {item['title']}")
++            print(f"  Comments: {item['comments']}")
++            
++        # Verify that comments are properly set via item_extra_kwargs
++        assert feed_obj.items[0]['comments'] == 'http://example.com/comments/1'
++        assert feed_obj.items[1]['comments'] == 'http://example.com/comments/2'
++        
++        print("\nTest passed! item_extra_kwargs approach still works correctly.")
++        
++    finally:
++        # Restore original function
++        django.contrib.syndication.views.get_current_site = original_get_current_site
++
++if __name__ == '__main__':
++    test_feed_with_extra_kwargs()
+diff --git a/test_rss_output_with_comments.py b/test_rss_output_with_comments.py
+new file mode 100644
+index 0000000000..fd043d84e0
+--- /dev/null
++++ b/test_rss_output_with_comments.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from unittest.mock import Mock
++from io import StringIO
++
++# Create a test feed class that defines item_comments
++class TestFeed(Feed):
++    title = "Test Feed"
++    link = "/test/"
++    description = "A test feed"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/" + item['title'].replace(' ', '-').lower()
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test the feed
++def test_rss_output():
++    feed = TestFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    request.is_secure = lambda: False
++    
++    # Mock the get_current_site function
++    mock_site = Mock()
++    mock_site.domain = 'example.com'
++    
++    # Patch get_current_site to return our mock
++    import django.contrib.syndication.views
++    original_get_current_site = django.contrib.syndication.views.get_current_site
++    django.contrib.syndication.views.get_current_site = lambda request: mock_site
++    
++    try:
++        # Get the feed object
++        feed_obj = feed.get_feed(None, request)
++        
++        # Generate RSS output
++        output = StringIO()
++        feed_obj.write(output, 'utf-8')
++        rss_content = output.getvalue()
++        
++        print("RSS Feed generated successfully!")
++        print("RSS Content:")
++        print(rss_content)
++        
++        # Check if comments are in the RSS output
++        if 'http://example.com/comments/1' in rss_content:
++            print("\n✓ Comments URL found in RSS output!")
++        else:
++            print("\n✗ Comments URL NOT found in RSS output")
++            
++    finally:
++        # Restore original function
++        django.contrib.syndication.views.get_current_site = original_get_current_site
++
++if __name__ == '__main__':
++    test_rss_output()
+diff --git a/test_rss_output_with_comments_fixed.py b/test_rss_output_with_comments_fixed.py
+new file mode 100644
+index 0000000000..d18f1df01c
+--- /dev/null
++++ b/test_rss_output_with_comments_fixed.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from unittest.mock import Mock
++from io import StringIO
++
++# Create a test feed class that defines item_comments
++class TestFeed(Feed):
++    title = "Test Feed"
++    link = "/test/"
++    description = "A test feed"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments_url': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return "/item/" + item['title'].replace(' ', '-').lower()
++    
++    def item_comments(self, item):
++        return item['comments_url']
++
++# Test the feed
++def test_rss_output():
++    feed = TestFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'example.com'
++    request.path = '/test/'
++    request.is_secure = lambda: False
++    
++    # Mock the get_current_site function
++    mock_site = Mock()
++    mock_site.domain = 'example.com'
++    
++    # Patch get_current_site to return our mock
++    import django.contrib.syndication.views
++    original_get_current_site = django.contrib.syndication.views.get_current_site
++    django.contrib.syndication.views.get_current_site = lambda request: mock_site
++    
++    try:
++        # Get the feed object
++        feed_obj = feed.get_feed(None, request)
++        
++        # Generate RSS output
++        output = StringIO()
++        feed_obj.write(output, 'utf-8')
++        rss_content = output.getvalue()
++        
++        print("RSS Feed generated successfully!")
++        print("RSS Content:")
++        print(rss_content)
++        
++        # Check if comments are in the RSS output
++        if 'http://example.com/comments/1' in rss_content:
++            print("\n[SUCCESS] Comments URL found in RSS output!")
++        else:
++            print("\n[FAIL] Comments URL NOT found in RSS output")
++            
++        # Check for the comments XML element
++        if '<comments>http://example.com/comments/1</comments>' in rss_content:
++            print("[SUCCESS] Comments XML element properly formatted!")
++        else:
++            print("[FAIL] Comments XML element not properly formatted")
++            
++    finally:
++        # Restore original function
++        django.contrib.syndication.views.get_current_site = original_get_current_site
++
++if __name__ == '__main__':
++    test_rss_output()

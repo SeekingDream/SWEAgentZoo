@@ -1,0 +1,176 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 8837881579..47c26d10b7 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -678,7 +678,7 @@ class Query(BaseExpression):
+         "target", and the model and list of fields being added for that model.
+         """
+         field_names, defer = self.deferred_loading
+-        if not field_names:
++        if not field_names and defer:
+             return
+         orig_opts = self.get_meta()
+         seen = {}
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..cee0223b9d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,89 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Company(models.Model):
++    name = models.CharField(max_length=100)
++    trade_number = models.CharField(max_length=50)
++    country = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Company)
++
++def test_query(qs, description, expected_fields):
++    print(f"\n{description}")
++    sql, params = qs.query.sql_with_params()
++    print(f"SQL: {sql}")
++    
++    # Check if expected fields are in the SQL
++    for field in expected_fields:
++        if field in sql:
++            print(f"✓ Field '{field}' found in SQL")
++        else:
++            print(f"✗ Field '{field}' NOT found in SQL")
++    
++    # Check deferred_loading state
++    existing, defer = qs.query.deferred_loading
++    print(f"Deferred loading state: existing={existing}, defer={defer}")
++
++# Test cases from the PR description (should only load 'id')
++test_query(Company.objects.only("name").defer("name"), 
++          "Case 1: only('name').defer('name')", ["id"])
++
++test_query(Company.objects.only("name").defer("name").defer("country"), 
++          "Case 2: only('name').defer('name').defer('country')", ["id"])
++
++# Test case that was already working (should load 'id' and 'country')
++test_query(Company.objects.only("name", "country").defer("name"), 
++          "Case 3: only('name', 'country').defer('name')", ["id", "country"])
++
++# Additional test cases to ensure we didn't break anything
++
++# Test normal defer (should load all except deferred)
++test_query(Company.objects.defer("name"), 
++          "Case 4: defer('name') - should load id, trade_number, country", 
++          ["id", "trade_number", "country"])
++
++# Test normal only (should load only specified + id)
++test_query(Company.objects.only("name"), 
++          "Case 5: only('name') - should load id, name", 
++          ["id", "name"])
++
++# Test defer with None (should clear all deferrals)
++test_query(Company.objects.defer("name").defer(None), 
++          "Case 6: defer('name').defer(None) - should load all fields", 
++          ["id", "name", "trade_number", "country"])
++
++# Test multiple defers
++test_query(Company.objects.defer("name", "country"), 
++          "Case 7: defer('name', 'country') - should load id, trade_number", 
++          ["id", "trade_number"])
++
++print("\n" + "="*50)
++print("All tests completed!")
+diff --git a/test_defer_only.py b/test_defer_only.py
+new file mode 100644
+index 0000000000..be47bc354e
+--- /dev/null
++++ b/test_defer_only.py
+@@ -0,0 +1,62 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Company(models.Model):
++    name = models.CharField(max_length=100)
++    trade_number = models.CharField(max_length=50)
++    country = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Company)
++
++# Test the issue
++from django.db import connection
++
++def test_query(qs, description):
++    print(f"\n{description}")
++    print(f"QuerySet: {qs}")
++    
++    # Get the SQL query
++    sql, params = qs.query.sql_with_params()
++    print(f"SQL: {sql}")
++    
++    # Check deferred_loading state
++    existing, defer = qs.query.deferred_loading
++    print(f"Deferred loading state: existing={existing}, defer={defer}")
++
++# Test cases from the PR description
++test_query(Company.objects.only("name").defer("name"), 
++          "Case 1: Company.objects.only('name').defer('name')")
++
++test_query(Company.objects.only("name").defer("name").defer("country"), 
++          "Case 2: Company.objects.only('name').defer('name').defer('country')")
++
++test_query(Company.objects.only("name", "country").defer("name"), 
++          "Case 3: Company.objects.only('name', 'country').defer('name')")

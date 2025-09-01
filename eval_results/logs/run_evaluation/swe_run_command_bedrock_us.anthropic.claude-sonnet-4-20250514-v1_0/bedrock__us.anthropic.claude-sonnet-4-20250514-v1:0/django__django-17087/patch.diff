@@ -1,0 +1,280 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index d88cda6e20..06657ebaab 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -168,7 +168,7 @@ class FunctionTypeSerializer(BaseSerializer):
+         ):
+             klass = self.value.__self__
+             module = klass.__module__
+-            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {
++            return "%s.%s.%s" % (module, klass.__qualname__, self.value.__name__), {
+                 "import %s" % module
+             }
+         # Further error checking
+diff --git a/test_comprehensive_nested_class.py b/test_comprehensive_nested_class.py
+new file mode 100644
+index 0000000000..27f8c3fecf
+--- /dev/null
++++ b/test_comprehensive_nested_class.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import FunctionTypeSerializer
++
++# Test case 1: Single level nesting (original issue)
++class Profile(models.Model):
++    class Capability(models.TextChoices):
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls):
++            return [cls.BASIC]
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Test case 2: Multiple level nesting
++class OuterClass:
++    class MiddleClass:
++        class InnerClass:
++            @classmethod
++            def nested_method(cls):
++                return "nested"
++
++# Test case 3: Regular class method (not nested)
++class RegularClass:
++    @classmethod
++    def regular_method(cls):
++        return "regular"
++
++def test_serializer(method, expected_pattern, test_name):
++    serializer = FunctionTypeSerializer(method)
++    result, imports = serializer.serialize()
++    print(f"\n{test_name}:")
++    print(f"  Result: {result}")
++    print(f"  Expected pattern: {expected_pattern}")
++    print(f"  Test passed: {expected_pattern in result}")
++    return expected_pattern in result
++
++# Run tests
++all_passed = True
++
++all_passed &= test_serializer(
++    Profile.Capability.default,
++    "Profile.Capability.default",
++    "Test 1: Single level nesting"
++)
++
++all_passed &= test_serializer(
++    OuterClass.MiddleClass.InnerClass.nested_method,
++    "OuterClass.MiddleClass.InnerClass.nested_method",
++    "Test 2: Multiple level nesting"
++)
++
++all_passed &= test_serializer(
++    RegularClass.regular_method,
++    "RegularClass.regular_method",
++    "Test 3: Regular class method"
++)
++
++print(f"\nAll tests passed: {all_passed}")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..4cadc4b3bb
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import FunctionTypeSerializer
++
++# Test the exact scenario from the PR description
++class Profile(models.Model):
++    class Capability(models.TextChoices):
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls):
++            return [cls.BASIC]
++    
++    class Meta:
++        app_label = 'appname'
++
++# Test regular class method (should still work)
++class RegularModel(models.Model):
++    @classmethod
++    def regular_default(cls):
++        return "default"
++    
++    class Meta:
++        app_label = 'appname'
++
++def test_pr_scenario():
++    """Test the exact scenario described in the PR"""
++    method = Profile.Capability.default
++    serializer = FunctionTypeSerializer(method)
++    result, imports = serializer.serialize()
++    
++    print("=== PR Scenario Test ===")
++    print(f"Method: {method}")
++    print(f"Result: {result}")
++    print(f"Expected pattern: appname.models.Profile.Capability.default")
++    
++    # The result should contain the full qualified name
++    expected_parts = ["Profile", "Capability", "default"]
++    success = all(part in result for part in expected_parts)
++    print(f"✓ Contains all expected parts: {success}")
++    
++    # Should not be the old incorrect format
++    incorrect_pattern = "appname.models.Capability.default"
++    not_incorrect = incorrect_pattern not in result
++    print(f"✓ Not the old incorrect format: {not_incorrect}")
++    
++    return success and not_incorrect
++
++def test_regular_method():
++    """Test that regular class methods still work"""
++    method = RegularModel.regular_default
++    serializer = FunctionTypeSerializer(method)
++    result, imports = serializer.serialize()
++    
++    print("\n=== Regular Method Test ===")
++    print(f"Method: {method}")
++    print(f"Result: {result}")
++    
++    expected_parts = ["RegularModel", "regular_default"]
++    success = all(part in result for part in expected_parts)
++    print(f"✓ Contains expected parts: {success}")
++    
++    return success
++
++# Run tests
++pr_test_passed = test_pr_scenario()
++regular_test_passed = test_regular_method()
++
++print(f"\n=== Summary ===")
++print(f"PR scenario test passed: {pr_test_passed}")
++print(f"Regular method test passed: {regular_test_passed}")
++print(f"All tests passed: {pr_test_passed and regular_test_passed}")
++
++if pr_test_passed and regular_test_passed:
++    print("\n✅ Fix is working correctly!")
++else:
++    print("\n❌ Fix has issues!")
++    sys.exit(1)
+diff --git a/test_nested_class_issue.py b/test_nested_class_issue.py
+new file mode 100644
+index 0000000000..5fdd6967fd
+--- /dev/null
++++ b/test_nested_class_issue.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import FunctionTypeSerializer
++
++# Reproduce the issue
++class Profile(models.Model):
++    class Capability(models.TextChoices):
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls):
++            return [cls.BASIC]
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Test the serializer
++method = Profile.Capability.default
++serializer = FunctionTypeSerializer(method)
++result, imports = serializer.serialize()
++
++print(f"Current result: {result}")
++print(f"Expected result should contain: Profile.Capability.default")
++print(f"Issue reproduced: {'Profile.Capability' not in result}")
++
++# Show the class details
++print(f"\nClass details:")
++print(f"method.__self__: {method.__self__}")
++print(f"method.__self__.__name__: {method.__self__.__name__}")
++print(f"method.__self__.__qualname__: {method.__self__.__qualname__}")
++print(f"method.__self__.__module__: {method.__self__.__module__}")
++print(f"method.__name__: {method.__name__}")

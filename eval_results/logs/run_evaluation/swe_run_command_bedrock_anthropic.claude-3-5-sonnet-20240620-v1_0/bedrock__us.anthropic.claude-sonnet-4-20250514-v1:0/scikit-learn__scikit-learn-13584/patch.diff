@@ -1,0 +1,228 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..fa695ad8e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,6 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++sklearn.set_config(print_changed_only=True)
++print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
+diff --git a/sklearn/utils/_pprint.py b/sklearn/utils/_pprint.py
+index b8686dba5..b2ddb454f 100644
+--- a/sklearn/utils/_pprint.py
++++ b/sklearn/utils/_pprint.py
+@@ -65,12 +65,30 @@ BaseEstimator.__repr__ for pretty-printing estimators"""
+ 
+ from inspect import signature
+ import pprint
++import numpy as np
+ from collections import OrderedDict
+ 
+ from ..base import BaseEstimator
+ from .._config import get_config
+ from . import is_scalar_nan
+ 
++def _safe_compare(a, b):
++    """Safely compare two values that might be numpy arrays."""
++    try:
++        # For numpy arrays, use array_equal
++        if hasattr(a, "shape") and hasattr(b, "shape"):
++            return not np.array_equal(a, b)
++        elif hasattr(a, "shape") or hasattr(b, "shape"):
++            # One is array, one is not - they are different
++            return True
++        else:
++            # Regular comparison for non-arrays
++            return a != b
++    except (ValueError, TypeError):
++        # If comparison fails, assume they are different
++        return True
++
++
+ 
+ class KeyValTuple(tuple):
+     """Dummy class for correctly rendering key-value tuples from dicts."""
+@@ -95,7 +113,7 @@ def _changed_params(estimator):
+     init_params = signature(init_func).parameters
+     init_params = {name: param.default for name, param in init_params.items()}
+     for k, v in params.items():
+-        if (v != init_params[k] and
++        if (_safe_compare(v, init_params[k]) and
+                 not (is_scalar_nan(init_params[k]) and is_scalar_nan(v))):
+             filtered_params[k] = v
+     return filtered_params
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..bfe53bc4a
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,31 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++from sklearn.ensemble import RandomForestClassifier
++
++# Test the original issue
++sklearn.set_config(print_changed_only=True)
++print("=== Test 1: Original issue ===")
++print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
++
++print("\n=== Test 2: Different numpy array ===")
++print(LogisticRegressionCV(Cs=np.array([0.01, 0.1, 1, 10])))
++
++print("\n=== Test 3: Mixed parameters ===")
++print(LogisticRegressionCV(Cs=np.array([0.1, 1]), cv=5, max_iter=200))
++
++print("\n=== Test 4: Regular parameters (no arrays) ===")
++print(RandomForestClassifier(n_estimators=50, max_depth=5))
++
++print("\n=== Test 5: Empty array ===")
++try:
++    print(LogisticRegressionCV(Cs=np.array([])))
++except Exception as e:
++    print(f"Expected error with empty array: {e}")
++
++print("\n=== Test 6: Single element array ===")
++print(LogisticRegressionCV(Cs=np.array([1.0])))
++
++print("\n=== Test 7: print_changed_only=False ===")
++sklearn.set_config(print_changed_only=False)
++print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
+diff --git a/test_numpy_array_bug.py b/test_numpy_array_bug.py
+new file mode 100644
+index 000000000..dc31040ef
+--- /dev/null
++++ b/test_numpy_array_bug.py
+@@ -0,0 +1,26 @@
++"""Test case for the numpy array bug in print_changed_only"""
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++from sklearn import set_config
++
++def test_numpy_array_in_print_changed_only():
++    """Test that numpy arrays work with print_changed_only=True"""
++    # This should not raise a ValueError
++    set_config(print_changed_only=True)
++    
++    # Test with numpy array parameter
++    estimator = LogisticRegressionCV(Cs=np.array([0.1, 1]))
++    repr_str = repr(estimator)
++    
++    # Should contain the parameter
++    assert 'Cs=array([0.1, 1. ])' in repr_str
++    
++    # Test with different array shapes
++    estimator2 = LogisticRegressionCV(Cs=np.array([0.01, 0.1, 1, 10]))
++    repr_str2 = repr(estimator2)
++    assert 'Cs=array([ 0.01,  0.1 ,  1.  , 10.  ])' in repr_str2
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_numpy_array_in_print_changed_only()
+diff --git a/test_other_estimators.py b/test_other_estimators.py
+new file mode 100644
+index 000000000..37f4b6cf1
+--- /dev/null
++++ b/test_other_estimators.py
+@@ -0,0 +1,22 @@
++"""Test other estimators with numpy array parameters"""
++import numpy as np
++from sklearn import set_config
++from sklearn.svm import SVC
++from sklearn.ensemble import RandomForestClassifier
++
++set_config(print_changed_only=True)
++
++# Test SVC with numpy array parameters (if any)
++print("=== SVC ===")
++try:
++    svc = SVC(gamma=np.array([0.1]))  # This might not be valid, but let's test
++    print(repr(svc))
++except Exception as e:
++    print(f"SVC test failed as expected: {e}")
++
++# Test with class_weight as array-like
++print("\n=== RandomForest with sample_weight ===")
++rf = RandomForestClassifier(n_estimators=10, max_features=np.array([2]))
++print(repr(rf))
++
++print("\n=== Test completed successfully ===")
+diff --git a/test_performance.py b/test_performance.py
+new file mode 100644
+index 000000000..df3707085
+--- /dev/null
++++ b/test_performance.py
+@@ -0,0 +1,21 @@
++"""Test performance with larger arrays"""
++import numpy as np
++from sklearn import set_config
++from sklearn.linear_model import LogisticRegressionCV
++import time
++
++set_config(print_changed_only=True)
++
++# Test with larger arrays
++large_array = np.logspace(-4, 4, 100)  # 100 elements from 0.0001 to 10000
++print("=== Large array test ===")
++start_time = time.time()
++estimator = LogisticRegressionCV(Cs=large_array)
++repr_str = repr(estimator)
++end_time = time.time()
++
++print(f"Representation generated in {end_time - start_time:.4f} seconds")
++print(f"Length of representation: {len(repr_str)} characters")
++print("First 200 characters:", repr_str[:200] + "..." if len(repr_str) > 200 else repr_str)
++
++print("\n=== Test completed successfully ===")
+diff --git a/test_safe_compare.py b/test_safe_compare.py
+new file mode 100644
+index 000000000..7fb211d9b
+--- /dev/null
++++ b/test_safe_compare.py
+@@ -0,0 +1,42 @@
++"""Test the _safe_compare function directly"""
++import numpy as np
++import sys
++sys.path.insert(0, '/testbed')
++from sklearn.utils._pprint import _safe_compare
++
++def test_safe_compare():
++    """Test _safe_compare function with various inputs"""
++    
++    # Test regular values
++    assert _safe_compare(1, 2) == True
++    assert _safe_compare(1, 1) == False
++    assert _safe_compare("a", "b") == True
++    assert _safe_compare("a", "a") == False
++    
++    # Test numpy arrays
++    arr1 = np.array([1, 2, 3])
++    arr2 = np.array([1, 2, 3])
++    arr3 = np.array([1, 2, 4])
++    
++    assert _safe_compare(arr1, arr2) == False  # Same arrays
++    assert _safe_compare(arr1, arr3) == True   # Different arrays
++    
++    # Test array vs non-array
++    assert _safe_compare(arr1, [1, 2, 3]) == True  # Array vs list
++    assert _safe_compare([1, 2, 3], arr1) == True  # List vs array
++    assert _safe_compare(arr1, 5) == True          # Array vs scalar
++    
++    # Test empty arrays
++    empty1 = np.array([])
++    empty2 = np.array([])
++    assert _safe_compare(empty1, empty2) == False  # Same empty arrays
++    
++    # Test different shapes
++    arr_2d = np.array([[1, 2], [3, 4]])
++    arr_1d = np.array([1, 2, 3, 4])
++    assert _safe_compare(arr_2d, arr_1d) == True  # Different shapes
++    
++    print("All _safe_compare tests passed!")
++
++if __name__ == "__main__":
++    test_safe_compare()

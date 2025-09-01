@@ -1,0 +1,367 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 2d4610aac4..bce69f27f6 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -158,7 +158,7 @@ class RegexPattern(CheckURLMixin):
+             # If there are any named groups, use those as kwargs, ignoring
+             # non-named groups. Otherwise, pass all non-named arguments as
+             # positional arguments.
+-            kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++            kwargs = match.groupdict()
+             args = () if kwargs else match.groups()
+             return path[match.end():], args, kwargs
+         return None
+diff --git a/test_django_fix.py b/test_django_fix.py
+new file mode 100644
+index 0000000000..53528e6150
+--- /dev/null
++++ b/test_django_fix.py
+@@ -0,0 +1,72 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.urls import re_path
++from django.http import HttpResponse
++from django.test import RequestFactory
++from django.urls.resolvers import URLResolver, RegexPattern
++
++# Create a test view function like in the PR
++def modules(request, format='html'):
++    return HttpResponse(f"modules called with format={format}")
++
++# Create URL patterns like in the PR
++urlpatterns = [
++    re_path(r'^module/(?P<format>(html|json|xml))?/?$', modules, name='modules'),
++]
++
++# Create a URL resolver
++resolver = URLResolver(RegexPattern(r'^/'), urlpatterns)
++
++# Test the problematic URL
++factory = RequestFactory()
++
++print("=== Testing Django URL Resolution with Fix ===")
++
++test_urls = [
++    '/module/',           # This was failing before the fix
++    '/module/html/',      # This was working before
++    '/module/json/',      # This was working before
++]
++
++for url in test_urls:
++    print(f"\nTesting URL: {url}")
++    try:
++        # Resolve the URL
++        match = resolver.resolve(url)
++        print(f"  Resolved to: {match.func.__name__}")
++        print(f"  Args: {match.args}")
++        print(f"  Kwargs: {match.kwargs}")
++        
++        # Create a request and call the view
++        request = factory.get(url)
++        response = match.func(request, *match.args, **match.kwargs)
++        print(f"  Response: {response.content.decode()}")
++        print("  SUCCESS!")
++        
++    except Exception as e:
++        print(f"  ERROR: {e}")
++
++print("\n=== Test completed ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..80d240deb8
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,90 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.urls import re_path, path
++from django.http import HttpResponse
++from django.test import RequestFactory
++from django.urls.resolvers import URLResolver, RegexPattern
++
++# Test different types of URL patterns
++
++# 1. Multiple optional parameters
++def multi_optional(request, param1='default1', param2='default2'):
++    return HttpResponse(f"multi_optional: param1={param1}, param2={param2}")
++
++# 2. Mixed required and optional parameters
++def mixed_params(request, required, optional='default'):
++    return HttpResponse(f"mixed_params: required={required}, optional={optional}")
++
++# 3. No named groups (should still use positional args)
++def positional_view(request, arg1, arg2):
++    return HttpResponse(f"positional: arg1={arg1}, arg2={arg2}")
++
++urlpatterns = [
++    # Multiple optional named groups
++    re_path(r'^multi/(?P<param1>\w+)?/?(?P<param2>\w+)?/?$', multi_optional, name='multi'),
++    
++    # Mixed required and optional
++    re_path(r'^mixed/(?P<required>\w+)/(?P<optional>\w+)?/?$', mixed_params, name='mixed'),
++    
++    # No named groups (should use positional args)
++    re_path(r'^pos/(\w+)/(\w+)/?$', positional_view, name='positional'),
++]
++
++resolver = URLResolver(RegexPattern(r'^/'), urlpatterns)
++factory = RequestFactory()
++
++print("=== Testing Edge Cases ===")
++
++test_cases = [
++    # Multiple optional parameters
++    ('/multi/', "Should work with both params None"),
++    ('/multi/val1/', "Should work with param1=val1, param2=None"),
++    
++    # Mixed required and optional
++    ('/mixed/req/', "Should work with required=req, optional=None"),
++    ('/mixed/req/opt/', "Should work with required=req, optional=opt"),
++    
++    # Positional args (no named groups)
++    ('/pos/arg1/arg2/', "Should work with positional args"),
++]
++
++for url, description in test_cases:
++    print(f"\nTesting: {url}")
++    print(f"Expected: {description}")
++    try:
++        match = resolver.resolve(url)
++        print(f"  Args: {match.args}")
++        print(f"  Kwargs: {match.kwargs}")
++        
++        request = factory.get(url)
++        response = match.func(request, *match.args, **match.kwargs)
++        print(f"  Response: {response.content.decode()}")
++        print("  SUCCESS!")
++        
++    except Exception as e:
++        print(f"  ERROR: {e}")
++
++print("\n=== Edge case testing completed ===")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..a53a5b5204
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,50 @@
++import re
++
++# Simulate the fixed regex pattern matching logic
++def match_fixed(pattern, path):
++    match = pattern.search(path)
++    if match:
++        # Fixed logic: use groupdict() without filtering None values
++        kwargs = match.groupdict()
++        args = () if kwargs else match.groups()
++        return path[match.end():], args, kwargs
++    return None
++
++# Simulate the original (broken) logic
++def match_original(pattern, path):
++    match = pattern.search(path)
++    if match:
++        # Original logic: filter out None values from kwargs
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if kwargs else match.groups()
++        return path[match.end():], args, kwargs
++    return None
++
++# Test the regex pattern from the PR
++pattern = re.compile(r'^module/(?P<format>(html|json|xml))?/?$')
++
++test_urls = [
++    'module/',           # Should match with format=None (optional param not provided)
++    'module/html/',      # Should match with format='html'
++    'module/json/',      # Should match with format='json'
++]
++
++print("=== ORIGINAL (BROKEN) LOGIC ===")
++for url in test_urls:
++    result = match_original(pattern, url)
++    if result:
++        remaining_path, args, kwargs = result
++        print(f"URL: {url}")
++        print(f"  args: {args} (length: {len(args)})")
++        print(f"  kwargs: {kwargs}")
++        print()
++
++print("=== FIXED LOGIC ===")
++for url in test_urls:
++    result = match_fixed(pattern, url)
++    if result:
++        remaining_path, args, kwargs = result
++        print(f"URL: {url}")
++        print(f"  args: {args} (length: {len(args)})")
++        print(f"  kwargs: {kwargs}")
++        print()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..7f0fe6b86e
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,26 @@
++import re
++
++# Simulate the regex pattern from the PR
++pattern = re.compile(r'^module/(?P<format>(html|json|xml))?/?$')
++
++# Test cases
++test_urls = [
++    'module/',           # Should match with format=None (optional param not provided)
++    'module/html/',      # Should match with format='html'
++    'module/json/',      # Should match with format='json'
++]
++
++for url in test_urls:
++    match = pattern.search(url)
++    if match:
++        print(f"URL: {url}")
++        print(f"  groups(): {match.groups()}")
++        print(f"  groupdict(): {match.groupdict()}")
++        
++        # Current Django logic
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if kwargs else match.groups()
++        
++        print(f"  kwargs: {kwargs}")
++        print(f"  args: {args}")
++        print()
+diff --git a/test_view_call.py b/test_view_call.py
+new file mode 100644
+index 0000000000..7f77e71523
+--- /dev/null
++++ b/test_view_call.py
+@@ -0,0 +1,86 @@
++import re
++
++def match_fixed(pattern, path):
++    match = pattern.search(path)
++    if match:
++        kwargs = match.groupdict()
++        args = () if kwargs else match.groups()
++        return path[match.end():], args, kwargs
++    return None
++
++def match_original(pattern, path):
++    match = pattern.search(path)
++    if match:
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if kwargs else match.groups()
++        return path[match.end():], args, kwargs
++    return None
++
++# Simulate the view function from the PR
++def modules(request, format='html'):
++    return f"modules called with format={format}"
++
++# Mock request object
++class MockRequest:
++    pass
++
++request = MockRequest()
++
++# Test the regex pattern from the PR
++pattern = re.compile(r'^module/(?P<format>(html|json|xml))?/?$')
++
++print("=== TESTING VIEW FUNCTION CALLS ===")
++
++# Test case that was failing: /module/
++url = 'module/'
++
++print(f"\nTesting URL: {url}")
++
++print("\n1. Original (broken) logic:")
++try:
++    result = match_original(pattern, url)
++    if result:
++        remaining_path, args, kwargs = result
++        print(f"  Calling modules(request, *{args}, **{kwargs})")
++        response = modules(request, *args, **kwargs)
++        print(f"  Success: {response}")
++except Exception as e:
++    print(f"  Error: {e}")
++
++print("\n2. Fixed logic:")
++try:
++    result = match_fixed(pattern, url)
++    if result:
++        remaining_path, args, kwargs = result
++        print(f"  Calling modules(request, *{args}, **{kwargs})")
++        response = modules(request, *args, **kwargs)
++        print(f"  Success: {response}")
++except Exception as e:
++    print(f"  Error: {e}")
++
++# Test case that was working: /module/html/
++url = 'module/html/'
++
++print(f"\nTesting URL: {url}")
++
++print("\n1. Original logic:")
++try:
++    result = match_original(pattern, url)
++    if result:
++        remaining_path, args, kwargs = result
++        print(f"  Calling modules(request, *{args}, **{kwargs})")
++        response = modules(request, *args, **kwargs)
++        print(f"  Success: {response}")
++except Exception as e:
++    print(f"  Error: {e}")
++
++print("\n2. Fixed logic:")
++try:
++    result = match_fixed(pattern, url)
++    if result:
++        remaining_path, args, kwargs = result
++        print(f"  Calling modules(request, *{args}, **{kwargs})")
++        response = modules(request, *args, **kwargs)
++        print(f"  Success: {response}")
++except Exception as e:
++    print(f"  Error: {e}")

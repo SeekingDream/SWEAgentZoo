@@ -1,0 +1,182 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..145eacd355
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++import sympy as sp
++from sympy.polys.orderings import monomial_key
++
++x1, x2, x3 = sp.symbols('x1, x2, x3')
++states = [x1, x2, x3]
++max_degrees = 3
++min_degrees = 3
++
++print("Current behavior:")
++monomials = sorted(sp.itermonomials(states, max_degrees, min_degrees=min_degrees), 
++                   key=monomial_key('grlex', states))
++print(monomials)
++print(f"Number of monomials: {len(monomials)}")
++
++print("\nExpected behavior should include monomials like x1*x2**2, x1**2*x2, x2*x3**2, etc.")
++print("All monomials with total degree exactly 3:")
++
++# Let's also test what happens without min_degrees to see all degree 3 monomials
++all_degree_3 = [m for m in sp.itermonomials(states, max_degrees) if sum(sp.degree_list(m, states)) == 3]
++print("All degree 3 monomials (for reference):")
++print(sorted(all_degree_3, key=monomial_key('grlex', states)))
++print(f"Number of degree 3 monomials: {len(all_degree_3)}")
+diff --git a/sympy/polys/monomials.py b/sympy/polys/monomials.py
+index 0e84403307..2ff762f563 100644
+--- a/sympy/polys/monomials.py
++++ b/sympy/polys/monomials.py
+@@ -127,7 +127,7 @@ def itermonomials(variables, max_degrees, min_degrees=None):
+                 for variable in item:
+                     if variable != 1:
+                         powers[variable] += 1
+-                if max(powers.values()) >= min_degree:
++                if min_degree <= sum(powers.values()) <= max_degree:
+                     monomials_list_comm.append(Mul(*item))
+             yield from set(monomials_list_comm)
+         else:
+@@ -139,7 +139,7 @@ def itermonomials(variables, max_degrees, min_degrees=None):
+                 for variable in item:
+                     if variable != 1:
+                         powers[variable] += 1
+-                if max(powers.values()) >= min_degree:
++                if min_degree <= sum(powers.values()) <= max_degree:
+                     monomials_list_non_comm.append(Mul(*item))
+             yield from set(monomials_list_non_comm)
+     else:
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..e9c5eaf962
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,18 @@
++import sympy as sp
++
++x1, x2 = sp.symbols('x1, x2')
++
++print("Test edge case: min_degrees > max_degrees (should return empty)")
++monomials = list(sp.itermonomials([x1, x2], 2, min_degrees=3))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
++
++print("\nTest edge case: min_degrees = max_degrees = 0")
++monomials = list(sp.itermonomials([x1, x2], 0, min_degrees=0))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
++
++print("\nTest edge case: empty variables list")
++monomials = list(sp.itermonomials([], 2, min_degrees=1))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..f965b12b5d
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,46 @@
++import sympy as sp
++from sympy.polys.orderings import monomial_key
++
++x1, x2, x3 = sp.symbols('x1, x2, x3')
++states = [x1, x2, x3]
++
++print("Test 1: min_degrees = max_degrees = 3")
++monomials = sorted(sp.itermonomials(states, 3, min_degrees=3), 
++                   key=monomial_key('grlex', states))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
++print()
++
++print("Test 2: min_degrees = 2, max_degrees = 3")
++monomials = sorted(sp.itermonomials(states, 3, min_degrees=2), 
++                   key=monomial_key('grlex', states))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
++print()
++
++print("Test 3: min_degrees = 1, max_degrees = 2")
++monomials = sorted(sp.itermonomials(states, 2, min_degrees=1), 
++                   key=monomial_key('grlex', states))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
++print()
++
++print("Test 4: Edge case - min_degrees = 0, max_degrees = 1")
++monomials = sorted(sp.itermonomials(states, 1, min_degrees=0), 
++                   key=monomial_key('grlex', states))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
++print()
++
++print("Test 5: Single variable case")
++monomials = sorted(sp.itermonomials([x1], 3, min_degrees=2), 
++                   key=monomial_key('grlex', [x1]))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
++print()
++
++# Verify total degrees are correct
++print("Verification: Check total degrees for Test 2")
++for m in sp.itermonomials(states, 3, min_degrees=2):
++    total_deg = sum(sp.degree_list(m, states))
++    print(f"{m}: total degree = {total_deg}")
+diff --git a/test_noncommutative.py b/test_noncommutative.py
+new file mode 100644
+index 0000000000..3314c36ae5
+--- /dev/null
++++ b/test_noncommutative.py
+@@ -0,0 +1,22 @@
++import sympy as sp
++from sympy.polys.orderings import monomial_key
++
++# Test non-commutative variables
++a, b = sp.symbols('a, b', commutative=False)
++x = sp.symbols('x')  # Mix with commutative variable
++
++print("Test non-commutative case: min_degrees = 2, max_degrees = 2")
++monomials = list(sp.itermonomials([a, b, x], 2, min_degrees=2))
++print(f"Monomials: {monomials}")
++print(f"Count: {len(monomials)}")
++
++# Verify total degrees
++print("\nVerification: Check total degrees")
++for m in monomials:
++    # For non-commutative, we need to count the degree manually
++    if m == 1:
++        total_deg = 0
++    else:
++        # Count the number of variables in the product
++        total_deg = len(m.args) if hasattr(m, 'args') and m.args else 1
++    print(f"{m}: total degree = {total_deg}")
+diff --git a/test_original_example.py b/test_original_example.py
+new file mode 100644
+index 0000000000..4c9559c2e1
+--- /dev/null
++++ b/test_original_example.py
+@@ -0,0 +1,22 @@
++import sympy as sp
++from sympy.polys.orderings import monomial_key
++
++# Original example from PR description
++x1, x2, x3 = sp.symbols('x1, x2, x3')
++states = [x1, x2, x3]
++max_degrees = 3
++min_degrees = 3
++monomials = sorted(sp.itermonomials(states, max_degrees, min_degrees=min_degrees), 
++                   key=monomial_key('grlex', states))
++print("Original example result:")
++print(monomials)
++print(f"Count: {len(monomials)}")
++
++# Check that it includes the expected monomials mentioned in the PR
++expected_monomials = [x1*x2**2, x2*x3**2, x1**2*x2, x2**2*x3, x1*x3**2, x1**2*x3]
++print(f"\nChecking if expected monomials are included:")
++for expected in expected_monomials:
++    if expected in monomials:
++        print(f"✓ {expected} is included")
++    else:
++        print(f"✗ {expected} is missing")

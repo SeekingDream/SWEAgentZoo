@@ -1,0 +1,395 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..0e0608246c
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-reproduction',
++        PASSWORD_RESET_TIMEOUT=3600,  # 1 hour
++        DEFAULT_HASHING_ALGORITHM='sha256',
++    )
++
++django.setup()
++
++from django.core.management import call_command
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import default_token_generator
++
++def setup_database():
++    """Create the necessary database tables."""
++    call_command('migrate', verbosity=0, interactive=False)
++
++def test_comprehensive_scenarios():
++    print("Running comprehensive tests for password reset token security...")
++    
++    # Setup database
++    setup_database()
++    
++    # Test 1: Normal email change scenario
++    print("\n=== Test 1: Email change vulnerability ===")
++    user1 = User.objects.create_user(
++        username='user1',
++        email='original@example.com',
++        password='testpassword123'
++    )
++    
++    token1 = default_token_generator.make_token(user1)
++    print(f"Token valid with original email: {default_token_generator.check_token(user1, token1)}")
++    
++    user1.email = 'changed@example.com'
++    user1.save()
++    print(f"Token valid after email change: {default_token_generator.check_token(user1, token1)}")
++    
++    # Test 2: Empty email scenario
++    print("\n=== Test 2: Empty email scenario ===")
++    user2 = User.objects.create_user(
++        username='user2',
++        email='',  # Empty email
++        password='testpassword123'
++    )
++    
++    token2 = default_token_generator.make_token(user2)
++    print(f"Token valid with empty email: {default_token_generator.check_token(user2, token2)}")
++    
++    # Test 3: Password change should still invalidate token
++    print("\n=== Test 3: Password change invalidation ===")
++    user3 = User.objects.create_user(
++        username='user3',
++        email='test@example.com',
++        password='testpassword123'
++    )
++    
++    token3 = default_token_generator.make_token(user3)
++    print(f"Token valid before password change: {default_token_generator.check_token(user3, token3)}")
++    
++    user3.set_password('newpassword456')
++    user3.save()
++    print(f"Token valid after password change: {default_token_generator.check_token(user3, token3)}")
++    
++    # Test 4: Same email should keep token valid
++    print("\n=== Test 4: Same email keeps token valid ===")
++    user4 = User.objects.create_user(
++        username='user4',
++        email='same@example.com',
++        password='testpassword123'
++    )
++    
++    token4 = default_token_generator.make_token(user4)
++    print(f"Token valid initially: {default_token_generator.check_token(user4, token4)}")
++    
++    # Set the same email (should not invalidate)
++    user4.email = 'same@example.com'
++    user4.save()
++    print(f"Token valid after setting same email: {default_token_generator.check_token(user4, token4)}")
++    
++    print("\n=== All tests completed ===")
++
++if __name__ == '__main__':
++    test_comprehensive_scenarios()
+diff --git a/django/contrib/auth/tokens.py b/django/contrib/auth/tokens.py
+index 93e2d71af2..ddfe985247 100644
+--- a/django/contrib/auth/tokens.py
++++ b/django/contrib/auth/tokens.py
+@@ -85,6 +85,7 @@ class PasswordResetTokenGenerator:
+            same password is chosen, due to password salting).
+         2. The last_login field will usually be updated very shortly after
+            a password reset.
++        3. The email field will change if the user changes their email address.
+         Failing those things, settings.PASSWORD_RESET_TIMEOUT eventually
+         invalidates the token.
+ 
+@@ -94,7 +95,7 @@ class PasswordResetTokenGenerator:
+         # Truncate microseconds so that tokens are consistent even if the
+         # database doesn't support microseconds.
+         login_timestamp = '' if user.last_login is None else user.last_login.replace(microsecond=0, tzinfo=None)
+-        return str(user.pk) + user.password + str(login_timestamp) + str(timestamp)
++        return str(user.pk) + user.password + str(login_timestamp) + str(timestamp) + str(getattr(user, "email", ""))
+ 
+     def _num_seconds(self, dt):
+         return int((dt - datetime(2001, 1, 1)).total_seconds())
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5f2b4ee293
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-reproduction',
++        PASSWORD_RESET_TIMEOUT=3600,  # 1 hour
++        DEFAULT_HASHING_ALGORITHM='sha256',
++    )
++
++django.setup()
++
++from django.core.management import execute_from_command_line
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import default_token_generator
++
++def setup_database():
++    """Create the necessary database tables."""
++    from django.core.management import call_command
++    call_command('migrate', verbosity=0, interactive=False)
++
++def test_email_change_vulnerability():
++    print("Testing password reset token vulnerability when email changes...")
++    
++    # Setup database
++    setup_database()
++    
++    # Create a user with initial email
++    user = User.objects.create_user(
++        username='testuser',
++        email='foo@example.com',
++        password='testpassword123'
++    )
++    print(f"Created user with email: {user.email}")
++    
++    # Generate a password reset token
++    token = default_token_generator.make_token(user)
++    print(f"Generated token: {token}")
++    
++    # Verify token is valid with original email
++    is_valid_before = default_token_generator.check_token(user, token)
++    print(f"Token valid with original email: {is_valid_before}")
++    
++    # Change user's email address
++    user.email = 'bar@example.com'
++    user.save()
++    print(f"Changed user email to: {user.email}")
++    
++    # Check if token is still valid (it shouldn't be, but currently is)
++    is_valid_after = default_token_generator.check_token(user, token)
++    print(f"Token valid after email change: {is_valid_after}")
++    
++    if is_valid_after:
++        print("VULNERABILITY CONFIRMED: Token is still valid after email change!")
++        return False
++    else:
++        print("SECURE: Token is invalid after email change!")
++        return True
++
++if __name__ == '__main__':
++    test_email_change_vulnerability()
+diff --git a/run_existing_tests.py b/run_existing_tests.py
+new file mode 100644
+index 0000000000..bc572a1bce
+--- /dev/null
++++ b/run_existing_tests.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-reproduction',
++        PASSWORD_RESET_TIMEOUT=3600,  # 1 hour
++        DEFAULT_HASHING_ALGORITHM='sha256',
++    )
++
++django.setup()
++
++from django.core.management import call_command
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import PasswordResetTokenGenerator
++from datetime import datetime, timedelta
++
++def setup_database():
++    """Create the necessary database tables."""
++    call_command('migrate', verbosity=0, interactive=False)
++
++class MockedPasswordResetTokenGenerator(PasswordResetTokenGenerator):
++    def __init__(self, now):
++        self._now_val = now
++        super().__init__()
++
++    def _now(self):
++        return self._now_val
++
++def test_existing_functionality():
++    print("Testing existing token functionality to ensure no regression...")
++    
++    setup_database()
++    
++    # Test 1: Basic token generation and validation
++    print("\n=== Test 1: Basic token functionality ===")
++    user = User.objects.create_user('tokentestuser', 'test2@example.com', 'testpw')
++    p0 = PasswordResetTokenGenerator()
++    tk1 = p0.make_token(user)
++    result1 = p0.check_token(user, tk1)
++    print(f"Basic token validation: {result1}")
++    assert result1 == True, "Basic token validation failed"
++    
++    # Test 2: Token timeout functionality
++    print("\n=== Test 2: Token timeout ===")
++    user2 = User.objects.create_user('tokentestuser2', 'test3@example.com', 'testpw')
++    now = datetime.now()
++    p1 = MockedPasswordResetTokenGenerator(now)
++    tk2 = p1.make_token(user2)
++    
++    # Test within timeout
++    p2 = MockedPasswordResetTokenGenerator(now + timedelta(seconds=settings.PASSWORD_RESET_TIMEOUT))
++    result2 = p2.check_token(user2, tk2)
++    print(f"Token valid within timeout: {result2}")
++    assert result2 == True, "Token should be valid within timeout"
++    
++    # Test beyond timeout
++    p3 = MockedPasswordResetTokenGenerator(now + timedelta(seconds=(settings.PASSWORD_RESET_TIMEOUT + 1)))
++    result3 = p3.check_token(user2, tk2)
++    print(f"Token invalid beyond timeout: {result3}")
++    assert result3 == False, "Token should be invalid beyond timeout"
++    
++    # Test 3: Invalid token/user combinations
++    print("\n=== Test 3: Invalid combinations ===")
++    user3 = User.objects.create_user('tokentestuser3', 'test4@example.com', 'testpw')
++    p4 = PasswordResetTokenGenerator()
++    tk3 = p4.make_token(user3)
++    
++    result4 = p4.check_token(None, tk3)
++    result5 = p4.check_token(user3, None)
++    print(f"Token with None user: {result4}")
++    print(f"None token with valid user: {result5}")
++    assert result4 == False, "Token should be invalid with None user"
++    assert result5 == False, "None token should be invalid"
++    
++    print("\n=== All existing functionality tests passed! ===")
++
++if __name__ == '__main__':
++    test_existing_functionality()
+diff --git a/test_no_email.py b/test_no_email.py
+new file mode 100644
+index 0000000000..6ecf641d2e
+--- /dev/null
++++ b/test_no_email.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-reproduction',
++        PASSWORD_RESET_TIMEOUT=3600,  # 1 hour
++        DEFAULT_HASHING_ALGORITHM='sha256',
++    )
++
++django.setup()
++
++from django.core.management import call_command
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import default_token_generator
++
++def setup_database():
++    """Create the necessary database tables."""
++    call_command('migrate', verbosity=0, interactive=False)
++
++def test_user_without_email():
++    print("Testing token generation for user without email...")
++    
++    # Setup database
++    setup_database()
++    
++    # Create a user without email
++    user = User.objects.create_user(
++        username='testuser_no_email',
++        email='',  # Empty email
++        password='testpassword123'
++    )
++    print(f"Created user with email: '{user.email}'")
++    
++    # Generate a password reset token
++    token = default_token_generator.make_token(user)
++    print(f"Generated token: {token}")
++    
++    # Verify token is valid
++    is_valid = default_token_generator.check_token(user, token)
++    print(f"Token valid: {is_valid}")
++    
++    # Test with user that has no email attribute at all
++    user.email = None
++    user.save()
++    print(f"Set user email to None")
++    
++    # Generate another token
++    token2 = default_token_generator.make_token(user)
++    print(f"Generated token with None email: {token2}")
++    
++    # Verify token is valid
++    is_valid2 = default_token_generator.check_token(user, token2)
++    print(f"Token valid with None email: {is_valid2}")
++    
++    print("Test completed successfully!")
++
++if __name__ == '__main__':
++    test_user_without_email()

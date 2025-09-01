@@ -1,0 +1,204 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..6f86542b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++# Try to reproduce the issue
++try:
++    # This should fail in seaborn 0.11.1 according to the PR
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.show()
++    print("SUCCESS: pairplot worked without error")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/seaborn/_oldcore.py b/seaborn/_oldcore.py
+index c9218c1f..a86d4864 100644
+--- a/seaborn/_oldcore.py
++++ b/seaborn/_oldcore.py
+@@ -153,8 +153,9 @@ class HueMapping(SemanticMapping):
+             # (e.g. in the context of making a continuous legend)
+             try:
+                 normed = self.norm(key)
+-            except TypeError as err:
+-                if np.isnan(key):
++            except (TypeError, AttributeError) as err:
++                # For categorical data or when norm is None, return transparent for unknown keys
++                if self.norm is None or pd.isna(key) or (isinstance(key, (int, float)) and np.isnan(key)):
+                     value = (0, 0, 0, 0)
+                 else:
+                     raise err
+@@ -1093,7 +1094,7 @@ class VectorPlotter:
+                 parts = []
+                 grouped = self.plot_data[var].groupby(self.converters[var], sort=False)
+                 for converter, orig in grouped:
+-                    with pd.option_context('mode.use_inf_as_null', True):
++                    with pd.option_context('mode.use_inf_as_na', True):
+                         orig = orig.dropna()
+                         if var in self.var_levels:
+                             # TODO this should happen in some centralized location
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..f596d9a4
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,61 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++import pandas as pd
++import numpy as np
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++print("Testing various hue_order scenarios...")
++
++# Test 1: Original issue - hue_order with subset of values
++print("\nTest 1: hue_order with subset of values")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot with subset hue_order worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 2: hue_order with all values (should still work)
++print("\nTest 2: hue_order with all values")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor", "virginica"])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot with complete hue_order worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 3: hue_order with different order
++print("\nTest 3: hue_order with different order")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["virginica", "setosa"])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot with reordered hue_order worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 4: No hue_order (should still work)
++print("\nTest 4: No hue_order specified")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species")
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot without hue_order worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 5: Single value in hue_order
++print("\nTest 5: Single value in hue_order")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa"])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot with single value hue_order worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..d04d8c05
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,35 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++import pandas as pd
++import numpy as np
++
++print("Testing edge cases...")
++
++# Test with NaN values in hue
++print("\nTest: hue with NaN values")
++iris = sns.load_dataset("iris")
++iris_with_nan = iris.copy()
++iris_with_nan.loc[iris_with_nan.index[:10], 'species'] = np.nan
++
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris_with_nan, hue="species", hue_order=["setosa", "versicolor"])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot with NaN values worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test with numeric hue
++print("\nTest: numeric hue with hue_order subset")
++iris_numeric = iris.copy()
++iris_numeric['species_num'] = iris_numeric['species'].map({'setosa': 1, 'versicolor': 2, 'virginica': 3})
++
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris_numeric, hue="species_num", hue_order=[1, 2])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot with numeric hue worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++print("\nEdge case tests completed!")
+diff --git a/test_other_plots.py b/test_other_plots.py
+new file mode 100644
+index 00000000..d5813833
+--- /dev/null
++++ b/test_other_plots.py
+@@ -0,0 +1,43 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++import pandas as pd
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++print("Testing other plot types with hue_order subset...")
++
++# Test scatterplot
++print("\nTest: scatterplot with subset hue_order")
++try:
++    fig, ax = plt.subplots()
++    sns.scatterplot(data=iris, x="sepal_length", y="sepal_width", 
++                   hue="species", hue_order=["setosa", "versicolor"], ax=ax)
++    plt.close(fig)
++    print("✓ SUCCESS: scatterplot worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test lineplot
++print("\nTest: lineplot with subset hue_order")
++try:
++    fig, ax = plt.subplots()
++    sns.lineplot(data=iris, x="sepal_length", y="sepal_width", 
++                hue="species", hue_order=["setosa", "versicolor"], ax=ax)
++    plt.close(fig)
++    print("✓ SUCCESS: lineplot worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test boxplot
++print("\nTest: boxplot with subset hue_order")
++try:
++    fig, ax = plt.subplots()
++    sns.boxplot(data=iris, x="species", y="sepal_length", 
++               hue="species", hue_order=["setosa", "versicolor"], ax=ax)
++    plt.close(fig)
++    print("✓ SUCCESS: boxplot worked")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++print("\nOther plot tests completed!")

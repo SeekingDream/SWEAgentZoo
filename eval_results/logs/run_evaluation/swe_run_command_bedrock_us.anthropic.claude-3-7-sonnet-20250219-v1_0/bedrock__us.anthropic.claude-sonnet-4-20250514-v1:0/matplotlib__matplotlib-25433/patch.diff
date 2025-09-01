@@ -1,0 +1,384 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..c77355e7c9
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,59 @@
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++# Track callback calls and test results
++callback_calls = []
++test_results = []
++
++def onchanged(values):
++    print(f"RangeSlider callback called with values: {values}")
++    callback_calls.append(('slider', values))
++    # This should not cause issues anymore
++    try:
++        pyplot.clf()
++        addElements()
++        pyplot.draw()
++        test_results.append("SUCCESS: clf() in callback worked without issues")
++    except Exception as e:
++        test_results.append(f"FAILED: clf() in callback caused error: {e}")
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++
++# Test the fix
++print("=== Testing RangeSlider Fix ===")
++addElements()
++
++print("\nTest 1: Normal operation (should work)")
++slider.set_val((2, 8))
++
++print("\nTest 2: Simulated drag operation")
++callback_calls.clear()
++test_results.clear()
++
++# Simulate drag state
++slider.drag_active = True
++slider.set_val((3, 7))
++print(f"Callbacks during drag: {len(callback_calls)} (should be 0)")
++print(f"Has pending callback: {hasattr(slider, '_pending_callback_val')}")
++
++# End drag and trigger callback
++slider.drag_active = False
++if slider.eventson and hasattr(slider, "_pending_callback_val"):
++    slider._observers.process("changed", slider._pending_callback_val)
++    if hasattr(slider, "_pending_callback_val"):
++        delattr(slider, "_pending_callback_val")
++
++print(f"Callbacks after drag end: {len(callback_calls)} (should be 1)")
++
++print("\n=== Test Results ===")
++for result in test_results:
++    print(result)
++
++print(f"\nTotal callback executions: {len(callback_calls)}")
++print("Fix verification completed!")
+diff --git a/lib/matplotlib/widgets.py b/lib/matplotlib/widgets.py
+index ebe5da43e2..371ca93a92 100644
+--- a/lib/matplotlib/widgets.py
++++ b/lib/matplotlib/widgets.py
+@@ -875,13 +875,18 @@ class RangeSlider(SliderBase):
+ 
+         if not self.drag_active:
+             return
+-
+         elif (event.name == "button_release_event") or (
+             event.name == "button_press_event" and event.inaxes != self.ax
+         ):
+             self.drag_active = False
+             event.canvas.release_mouse(self.ax)
+             self._active_handle = None
++            # Trigger any pending callback after drag operation completes
++            if self.eventson and hasattr(self, "_pending_callback_val"):
++                self._observers.process("changed", self._pending_callback_val)
++                delattr(self, "_pending_callback_val")
++            return
++            self._active_handle = None
+             return
+ 
+         # determine which handle was grabbed
+@@ -962,11 +967,17 @@ class RangeSlider(SliderBase):
+ 
+         self.valtext.set_text(self._format((vmin, vmax)))
+ 
++        if self.drawon:
++            self.ax.figure.canvas.draw_idle()
+         if self.drawon:
+             self.ax.figure.canvas.draw_idle()
+         self.val = (vmin, vmax)
+         if self.eventson:
+-            self._observers.process("changed", (vmin, vmax))
++            # Defer callback during drag operations to avoid issues with clf()
++            if getattr(self, "drag_active", False):
++                self._pending_callback_val = (vmin, vmax)
++            else:
++                self._observers.process("changed", (vmin, vmax))
+ 
+     def on_changed(self, func):
+         """
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..299336a616
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++def onchanged(values):
++    print("on changed")
++    print(values)
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def onclick(e):
++    print("on click")
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++    ax = pyplot.axes([0.1, 0.30, 0.8, 0.1])
++    global button
++    button = widgets.Button(ax, "Test")
++    button.on_clicked(onclick)
++
++addElements()
++
++pyplot.show()
+diff --git a/test_deferred_callback.py b/test_deferred_callback.py
+new file mode 100644
+index 0000000000..ec59dbcd19
+--- /dev/null
++++ b/test_deferred_callback.py
+@@ -0,0 +1,55 @@
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++# Track callback calls
++callback_calls = []
++
++def onchanged(values):
++    print(f"RangeSlider callback called with values: {values}")
++    callback_calls.append(('slider', values))
++    # This should not cause issues anymore
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++
++# Test the fix
++addElements()
++
++print("Testing deferred callback mechanism...")
++
++# Test 1: Normal operation (not during drag) - should trigger callback immediately
++print("\nTest 1: Normal set_val (not during drag)")
++slider.set_val((2, 8))
++print(f"Callbacks after normal set_val: {len(callback_calls)}")
++
++# Test 2: Simulate drag operation - should defer callback
++print("\nTest 2: set_val during simulated drag")
++callback_calls.clear()
++slider.drag_active = True  # Simulate drag state
++slider.set_val((3, 7))
++print(f"Callbacks during drag: {len(callback_calls)}")
++print(f"Has pending callback: {hasattr(slider, '_pending_callback_val')}")
++if hasattr(slider, '_pending_callback_val'):
++    print(f"Pending callback value: {slider._pending_callback_val}")
++
++# Test 3: End drag - should trigger deferred callback
++print("\nTest 3: End drag operation")
++slider.drag_active = False
++# Simulate what happens in button release
++if slider.eventson and hasattr(slider, "_pending_callback_val"):
++    slider._observers.process("changed", slider._pending_callback_val)
++    delattr(slider, "_pending_callback_val")
++print(f"Callbacks after drag end: {len(callback_calls)}")
++
++for i, call in enumerate(callback_calls):
++    print(f"  Callback {i+1}: {call}")
++
++print("\nDeferred callback test completed successfully!")
+diff --git a/test_drag_simulation.py b/test_drag_simulation.py
+new file mode 100644
+index 0000000000..549009b09d
+--- /dev/null
++++ b/test_drag_simulation.py
+@@ -0,0 +1,54 @@
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++import matplotlib.backend_bases as backend_bases
++
++# Track callback calls
++callback_calls = []
++
++def onchanged(values):
++    print(f"RangeSlider callback called with values: {values}")
++    callback_calls.append(('slider', values))
++    # This should not cause issues anymore
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++
++# Test the fix with simulated drag operation
++addElements()
++
++print("Testing simulated drag operation...")
++
++# Simulate mouse press (start drag)
++press_event = backend_bases.MouseEvent('button_press_event', slider.ax.figure.canvas, 50, 50, 1)
++press_event.inaxes = slider.ax
++slider._update(press_event)
++print(f"After press: drag_active = {getattr(slider, 'drag_active', False)}")
++
++# Simulate mouse motion during drag (this should defer the callback)
++motion_event = backend_bases.MouseEvent('motion_notify_event', slider.ax.figure.canvas, 60, 50, 1)
++motion_event.inaxes = slider.ax
++motion_event.xdata = 3.0  # Move to position 3
++motion_event.ydata = 0.5
++slider._update(motion_event)
++print(f"After motion: callbacks so far = {len(callback_calls)}")
++print(f"Pending callback: {hasattr(slider, '_pending_callback_val')}")
++
++# Simulate mouse release (end drag - should trigger callback)
++release_event = backend_bases.MouseEvent('button_release_event', slider.ax.figure.canvas, 60, 50, 1)
++release_event.inaxes = slider.ax
++slider._update(release_event)
++print(f"After release: drag_active = {getattr(slider, 'drag_active', False)}")
++print(f"Final callbacks: {len(callback_calls)}")
++
++for call in callback_calls:
++    print(f"  {call}")
++
++print("Drag simulation test completed successfully!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..72354f88dc
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,53 @@
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++# Track callback calls
++callback_calls = []
++
++def onchanged(values):
++    print(f"RangeSlider callback called with values: {values}")
++    callback_calls.append(('slider', values))
++    # This should not cause issues anymore
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def onclick(e):
++    print(f"Button callback called")
++    callback_calls.append(('button', None))
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++    ax = pyplot.axes([0.1, 0.30, 0.8, 0.1])
++    global button
++    button = widgets.Button(ax, "Test")
++    button.on_clicked(onclick)
++
++# Test the fix
++addElements()
++
++# Simulate a drag operation on the slider
++print("Testing RangeSlider drag operation...")
++slider.set_val((2, 8))  # This should trigger the callback
++
++print("Testing Button click...")
++# Simulate button click
++import matplotlib.backend_bases as backend_bases
++event = backend_bases.MouseEvent('button_press_event', slider.ax.figure.canvas, 0, 0, 1)
++button._click(event)
++event = backend_bases.MouseEvent('button_release_event', slider.ax.figure.canvas, 0, 0, 1)
++button._release(event)
++
++print(f"Total callback calls: {len(callback_calls)}")
++for call in callback_calls:
++    print(f"  {call}")
++
++print("Test completed successfully!")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..3f38d320d1
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,55 @@
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++print("=== Testing Original Issue Reproduction ===")
++
++def onchanged(values):
++    print("RangeSlider on_changed callback")
++    print(f"Values: {values}")
++    try:
++        pyplot.clf()
++        addElements()
++        pyplot.draw()
++        print("SUCCESS: clf() and redraw completed without issues")
++    except Exception as e:
++        print(f"ERROR: {e}")
++
++def onclick(e):
++    print("Button on_clicked callback")
++    try:
++        pyplot.clf()
++        addElements()
++        pyplot.draw()
++        print("SUCCESS: Button callback completed without issues")
++    except Exception as e:
++        print(f"ERROR: {e}")
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++    ax = pyplot.axes([0.1, 0.30, 0.8, 0.1])
++    global button
++    button = widgets.Button(ax, "Test")
++    button.on_clicked(onclick)
++
++# Initialize
++addElements()
++
++# Test RangeSlider callback (this was the problematic case)
++print("\nTesting RangeSlider callback:")
++slider.set_val((3, 8))
++
++# Test Button callback (this always worked)
++print("\nTesting Button callback:")
++import matplotlib.backend_bases as backend_bases
++event = backend_bases.MouseEvent('button_press_event', button.ax.figure.canvas, 0, 0, 1)
++button._click(event)
++event = backend_bases.MouseEvent('button_release_event', button.ax.figure.canvas, 0, 0, 1)
++button._release(event)
++
++print("\n=== Original Issue Test Completed ===")
++print("Both RangeSlider and Button callbacks now work correctly with clf()!")

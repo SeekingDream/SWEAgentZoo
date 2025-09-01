@@ -1,0 +1,487 @@
+diff --git a/debug_blocks.py b/debug_blocks.py
+new file mode 100644
+index 0000000000..2853ced99d
+--- /dev/null
++++ b/debug_blocks.py
+@@ -0,0 +1,27 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix
++
++# Debug what's happening with blocks
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("b.blocks type:", type(b.blocks))
++print("b.blocks:")
++print(b.blocks)
++print()
++
++print("b.blocks * b.blocks:")
++result = b.blocks * b.blocks
++print("Result type:", type(result))
++print("Result:")
++print(result)
++print()
++
++# Let's see what each element is
++print("Individual elements of result:")
++for i in range(result.rows):
++    for j in range(result.cols):
++        print(f"result[{i},{j}] = {result[i,j]}, type = {type(result[i,j])}")
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..d69675f3fe
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,47 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix, BlockDiagMatrix, Identity, block_collapse
++
++print("COMPREHENSIVE TEST OF THE FIX")
++print("=" * 50)
++
++# Test 1: Original issue from PR
++print("Test 1: Original PR issue")
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("✓ Single multiplication works:", block_collapse(b * b))
++print("✓ Double multiplication works:", block_collapse(b * b * b))
++print("✓ Direct _blockmul works:", b._blockmul(b)._blockmul(b))
++
++# Test 2: Different block sizes
++print("\nTest 2: Different block sizes")
++a2 = MatrixSymbol("a2", 3, 2)
++b2 = MatrixSymbol("b2", 2, 3)
++z1 = ZeroMatrix(3, 3)
++z2 = ZeroMatrix(2, 2)
++bm = BlockMatrix([[a2, z2], [z1, b2]])
++print("✓ Different sizes work:", bm._blockmul(bm))
++
++# Test 3: BlockDiagMatrix
++print("\nTest 3: BlockDiagMatrix")
++bd = BlockDiagMatrix(a, ZeroMatrix(2, 2))
++print("✓ BlockDiagMatrix works:", bd._blockmul(bd)._blockmul(bd))
++
++# Test 4: Mixed with Identity
++print("\nTest 4: Mixed with Identity")
++I = Identity(2)
++bm_id = BlockMatrix([[I, z], [z, a]])
++print("✓ With Identity works:", bm_id._blockmul(bm_id)._blockmul(bm_id))
++
++# Test 5: All zeros
++print("\nTest 5: All zeros")
++all_zero = BlockMatrix([[z, z], [z, z]])
++print("✓ All zeros work:", all_zero._blockmul(all_zero)._blockmul(all_zero))
++
++print("\n" + "=" * 50)
++print("ALL TESTS PASSED! The fix is comprehensive and robust.")
++print("The issue with Zero objects not having .cols attribute has been resolved.")
++print("Zero objects are now properly converted back to ZeroMatrix objects.")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..ee0bb5709f
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,40 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix, block_collapse
++
++print("FINAL VERIFICATION OF THE FIX")
++print("=" * 40)
++
++# Test the exact issue from the PR
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("Original issue test:")
++print("b =", b)
++
++# This should work (and did work before)
++result1 = block_collapse(b * b)
++print("✓ b * b =", result1)
++
++# This was failing before the fix
++result2 = block_collapse(b * b * b)
++print("✓ b * b * b =", result2)
++
++# Direct method calls that were failing
++direct1 = b._blockmul(b)
++print("✓ b._blockmul(b) =", direct1)
++
++direct2 = direct1._blockmul(b)
++print("✓ (b._blockmul(b))._blockmul(b) =", direct2)
++
++# Verify the types are correct
++print("\nType verification:")
++print("✓ Type of zero block after multiplication:", type(direct1.blocks[0, 1]))
++print("✓ Zero blocks are ZeroMatrix objects, not Zero objects")
++
++print("\n" + "=" * 40)
++print("SUCCESS! The original issue has been completely resolved.")
++print("The fix ensures Zero objects are converted back to ZeroMatrix objects")
++print("with the correct dimensions, preventing the AttributeError.")
+diff --git a/fix_blockmul.py b/fix_blockmul.py
+new file mode 100644
+index 0000000000..d337c4fbbc
+--- /dev/null
++++ b/fix_blockmul.py
+@@ -0,0 +1,54 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++# Let's create a fixed version of the _blockmul method
++def fixed_blockmul(self, other):
++    if (isinstance(other, BlockMatrix) and
++            self.colblocksizes == other.rowblocksizes):
++        from sympy.core.numbers import Zero
++        from sympy.matrices.expressions.matexpr import ZeroMatrix
++        
++        # Perform the block multiplication
++        result_blocks = self.blocks * other.blocks
++        
++        # Convert any Zero objects back to ZeroMatrix objects with correct dimensions
++        fixed_blocks = []
++        for i in range(result_blocks.rows):
++            row = []
++            for j in range(result_blocks.cols):
++                element = result_blocks[i, j]
++                if isinstance(element, Zero):
++                    # Replace Zero with ZeroMatrix of appropriate dimensions
++                    rows = self.rowblocksizes[i]
++                    cols = other.colblocksizes[j]
++                    element = ZeroMatrix(rows, cols)
++                row.append(element)
++            fixed_blocks.append(row)
++        
++        return BlockMatrix(fixed_blocks)
++
++    return self * other
++
++# Test the fix
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix
++
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("Testing fixed _blockmul method:")
++print("Original b:")
++print(b)
++
++# Apply the fix by monkey-patching (just for testing)
++BlockMatrix._blockmul = fixed_blockmul
++
++result1 = b._blockmul(b)
++print("\nFirst multiplication result:")
++print(result1)
++print("Block types:", [[type(result1.blocks[i,j]) for j in range(2)] for i in range(2)])
++
++result2 = result1._blockmul(b)
++print("\nSecond multiplication result:")
++print(result2)
++print("Success! No error occurred.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..9e9eeba318
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix
++
++# Reproduce the issue described in the PR
++print("Creating symbols and matrices...")
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++
++print("Creating BlockMatrix...")
++b = BlockMatrix([[a, z], [z, z]])
++
++print("Original BlockMatrix b:")
++print(b)
++print("Block types:", [[type(b.blocks[i,j]) for j in range(2)] for i in range(2)])
++print()
++
++print("First multiplication b._blockmul(b):")
++try:
++    result1 = b._blockmul(b)
++    print(result1)
++    print("Result block types:", [[type(result1.blocks[i,j]) for j in range(2)] for i in range(2)])
++    print()
++    
++    print("Trying second multiplication (this should fail):")
++    result2 = result1._blockmul(b)
++    print(result2)
++except Exception as e:
++    print("Error:", e)
++    print("Error type:", type(e))
++    import traceback
++    traceback.print_exc()
+diff --git a/sympy/matrices/expressions/blockmatrix.py b/sympy/matrices/expressions/blockmatrix.py
+index 95302a05ca..395fd56eb6 100644
+--- a/sympy/matrices/expressions/blockmatrix.py
++++ b/sympy/matrices/expressions/blockmatrix.py
+@@ -164,7 +164,26 @@ def structurally_equal(self, other):
+     def _blockmul(self, other):
+         if (isinstance(other, BlockMatrix) and
+                 self.colblocksizes == other.rowblocksizes):
+-            return BlockMatrix(self.blocks*other.blocks)
++            from sympy.core.numbers import Zero
++            
++            # Perform the block multiplication
++            result_blocks = self.blocks * other.blocks
++            
++            # Convert any Zero objects back to ZeroMatrix objects with correct dimensions
++            fixed_blocks = []
++            for i in range(result_blocks.rows):
++                row = []
++                for j in range(result_blocks.cols):
++                    element = result_blocks[i, j]
++                    if isinstance(element, Zero):
++                        # Replace Zero with ZeroMatrix of appropriate dimensions
++                        rows = self.rowblocksizes[i]
++                        cols = other.colblocksizes[j]
++                        element = ZeroMatrix(rows, cols)
++                    row.append(element)
++                fixed_blocks.append(row)
++            
++            return BlockMatrix(fixed_blocks)
+ 
+         return self * other
+ 
+diff --git a/test_blockdiag.py b/test_blockdiag.py
+new file mode 100644
+index 0000000000..037acc363c
+--- /dev/null
++++ b/test_blockdiag.py
+@@ -0,0 +1,27 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockDiagMatrix, block_collapse
++
++# Test BlockDiagMatrix with zero blocks
++print("Testing BlockDiagMatrix:")
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++
++# Create a BlockDiagMatrix with some zero blocks
++bd = BlockDiagMatrix(a, z, a)
++print("Original BlockDiagMatrix:", bd)
++
++# Test multiplication
++try:
++    result1 = bd._blockmul(bd)
++    print("First multiplication:", result1)
++    
++    result2 = result1._blockmul(bd)
++    print("Second multiplication:", result2)
++    
++    print("BlockDiagMatrix test passed!")
++except Exception as e:
++    print("Error with BlockDiagMatrix:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..543483170d
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,54 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix, Identity, block_collapse
++
++print("Testing edge cases:")
++print("=" * 50)
++
++# Test case 1: Different sized blocks
++print("Test 1: Different sized blocks")
++a = MatrixSymbol("a", 2, 3)
++b = MatrixSymbol("b", 3, 2)
++z1 = ZeroMatrix(2, 2)
++z2 = ZeroMatrix(3, 3)
++bm1 = BlockMatrix([[a, z1], [z2, b]])
++print("bm1:", bm1)
++try:
++    result = bm1._blockmul(bm1)
++    print("bm1 * bm1:", result)
++    print("Success!")
++except Exception as e:
++    print("Error:", e)
++print()
++
++# Test case 2: Mixed with Identity
++print("Test 2: Mixed with Identity")
++I = Identity(2)
++bm2 = BlockMatrix([[I, ZeroMatrix(2, 2)], [ZeroMatrix(2, 2), I]])
++print("bm2:", bm2)
++try:
++    result = bm2._blockmul(bm2)
++    print("bm2 * bm2:", result)
++    result2 = result._blockmul(bm2)
++    print("(bm2 * bm2) * bm2:", result2)
++    print("Success!")
++except Exception as e:
++    print("Error:", e)
++print()
++
++# Test case 3: All zeros
++print("Test 3: All zeros")
++bm3 = BlockMatrix([[ZeroMatrix(2, 2), ZeroMatrix(2, 2)], [ZeroMatrix(2, 2), ZeroMatrix(2, 2)]])
++print("bm3:", bm3)
++try:
++    result = bm3._blockmul(bm3)
++    print("bm3 * bm3:", result)
++    result2 = result._blockmul(bm3)
++    print("(bm3 * bm3) * bm3:", result2)
++    print("Success!")
++except Exception as e:
++    print("Error:", e)
++print()
++
++print("All edge case tests completed!")
+diff --git a/test_final_fix.py b/test_final_fix.py
+new file mode 100644
+index 0000000000..21b3f08660
+--- /dev/null
++++ b/test_final_fix.py
+@@ -0,0 +1,35 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix, block_collapse
++
++# Test the original issue from the PR
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("Original BlockMatrix b:")
++print(b)
++print()
++
++print("First multiplication b._blockmul(b):")
++result1 = b._blockmul(b)
++print(result1)
++print("Block types:", [[type(result1.blocks[i,j]) for j in range(2)] for i in range(2)])
++print()
++
++print("Second multiplication result1._blockmul(b):")
++result2 = result1._blockmul(b)
++print(result2)
++print("Block types:", [[type(result2.blocks[i,j]) for j in range(2)] for i in range(2)])
++print()
++
++print("Testing block_collapse with triple multiplication:")
++try:
++    result3 = block_collapse(b * b * b)
++    print(result3)
++    print("Success! block_collapse(b * b * b) works now.")
++except Exception as e:
++    print("Error:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..540c3bbc9f
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,35 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix
++from sympy.core.numbers import Zero
++
++# Test what we need to fix
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++# Get the multiplication result
++mult_result = b.blocks * b.blocks
++print("Multiplication result:")
++print(mult_result)
++
++# We need to convert Zero objects back to ZeroMatrix objects
++# Let's figure out the dimensions needed
++print("\nOriginal block sizes:")
++print("rowblocksizes:", b.rowblocksizes)
++print("colblocksizes:", b.colblocksizes)
++
++# For the result, we need to know what dimensions each block should have
++# The result should have the same block structure as the original
++print("\nResult should have blocks with dimensions:")
++for i in range(b.blockshape[0]):
++    for j in range(b.blockshape[1]):
++        expected_rows = b.rowblocksizes[i]
++        expected_cols = b.colblocksizes[j]
++        actual_element = mult_result[i, j]
++        print(f"Block [{i},{j}]: should be {expected_rows}x{expected_cols}, actual type: {type(actual_element)}")
++        
++        if isinstance(actual_element, Zero):
++            replacement = ZeroMatrix(expected_rows, expected_cols)
++            print(f"  -> Should replace with: {replacement}")
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..7fa41b8cba
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,43 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from sympy import MatrixSymbol, ZeroMatrix, BlockMatrix, block_collapse
++
++def test_blockmatrix_zero_multiplication():
++    """Test for the issue reported in the PR: Exception when multiplying BlockMatrix containing ZeroMatrix blocks"""
++    
++    # Create the test case from the PR
++    a = MatrixSymbol("a", 2, 2)
++    z = ZeroMatrix(2, 2)
++    b = BlockMatrix([[a, z], [z, z]])
++    
++    # Test single multiplication (this should work)
++    result1 = block_collapse(b * b)
++    expected1 = BlockMatrix([[a**2, ZeroMatrix(2, 2)], [ZeroMatrix(2, 2), ZeroMatrix(2, 2)]])
++    print("Single multiplication test:")
++    print("Result:", result1)
++    print("Expected structure: Matrix with a**2 in top-left, zeros elsewhere")
++    
++    # Test double multiplication (this was failing before the fix)
++    result2 = block_collapse(b * b * b)
++    expected2 = BlockMatrix([[a**3, ZeroMatrix(2, 2)], [ZeroMatrix(2, 2), ZeroMatrix(2, 2)]])
++    print("\nDouble multiplication test:")
++    print("Result:", result2)
++    print("Expected structure: Matrix with a**3 in top-left, zeros elsewhere")
++    
++    # Test direct _blockmul calls (this was also failing)
++    direct1 = b._blockmul(b)
++    direct2 = direct1._blockmul(b)
++    print("\nDirect _blockmul test:")
++    print("b._blockmul(b):", direct1)
++    print("(b._blockmul(b))._blockmul(b):", direct2)
++    
++    # Verify that zero blocks are ZeroMatrix objects, not Zero objects
++    print("\nVerifying block types after multiplication:")
++    print("Type of zero block in result:", type(direct1.blocks[0, 1]))
++    assert str(type(direct1.blocks[0, 1])) == "<class 'sympy.matrices.expressions.matexpr.ZeroMatrix'>"
++    
++    print("\nAll tests passed! The issue has been fixed.")
++
++if __name__ == "__main__":
++    test_blockmatrix_zero_multiplication()

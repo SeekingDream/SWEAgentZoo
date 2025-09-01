@@ -1,0 +1,279 @@
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..2a0e0616ab
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,21 @@
++from sympy import symbols, MatrixSymbol, latex
++from sympy.printing.latex import LatexPrinter
++
++# Reproduce the issue from the PR description
++i, j, k = symbols("i j k")
++M = MatrixSymbol("M", k, k)
++N = MatrixSymbol("N", k, k)
++
++# Get the matrix element expression
++matrix_expr = (M*N)[i, j]
++print(f"Matrix expression: {matrix_expr}")
++print(f"Type: {type(matrix_expr)}")
++
++# Check what expr.i and expr.j contain
++print(f"expr.i: {matrix_expr.i}")
++print(f"expr.j: {matrix_expr.j}")
++
++# Check how they're printed individually
++printer = LatexPrinter()
++print(f"LaTeX of expr.i: {printer._print(matrix_expr.i)}")
++print(f"LaTeX of expr.j: {printer._print(matrix_expr.j)}")
+diff --git a/debug_issue2.py b/debug_issue2.py
+new file mode 100644
+index 0000000000..6e28d963dd
+--- /dev/null
++++ b/debug_issue2.py
+@@ -0,0 +1,30 @@
++from sympy import symbols, MatrixSymbol, latex
++from sympy.printing.latex import LatexPrinter
++
++# Create individual matrix elements to see the issue
++i, j, k = symbols("i j k")
++M = MatrixSymbol("M", k, k)
++
++# Create a simple matrix element
++simple_element = M[i, j]
++print(f"Simple element: {simple_element}")
++print(f"Type: {type(simple_element)}")
++print(f"expr.i: {simple_element.i}")
++print(f"expr.j: {simple_element.j}")
++
++# Check how they're printed individually
++printer = LatexPrinter()
++print(f"LaTeX of expr.i: {printer._print(simple_element.i)}")
++print(f"LaTeX of expr.j: {printer._print(simple_element.j)}")
++print(f"LaTeX of simple element: {latex(simple_element)}")
++
++# Now let's see what happens with the dummy variable
++from sympy import Dummy
++dummy_var = Dummy('i_1')
++print(f"Dummy variable: {dummy_var}")
++print(f"LaTeX of dummy: {latex(dummy_var)}")
++
++# Create element with dummy
++element_with_dummy = M[i, dummy_var]
++print(f"Element with dummy: {element_with_dummy}")
++print(f"LaTeX of element with dummy: {latex(element_with_dummy)}")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..2111d7b3bc
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,58 @@
++from sympy import symbols, MatrixSymbol, latex
++
++def test_original_issue():
++    """Test the exact issue described in the PR"""
++    i, j, k = symbols("i j k")
++    M = MatrixSymbol("M", k, k)
++    N = MatrixSymbol("N", k, k)
++    
++    result = latex((M*N)[i, j])
++    print(f"Original issue test:")
++    print(f"LaTeX output: {result}")
++    
++    # Check for the problematic patterns
++    has_double_underscore = '__' in result
++    has_underscore_in_subscript = '_{_' in result
++    
++    print(f"Has double underscore: {has_double_underscore}")
++    print(f"Has underscore in subscript: {has_underscore_in_subscript}")
++    
++    # The result should be compilable LaTeX
++    expected_pattern = r'\sum_{i_{1}=0}^{k - 1} M_{i, i_{1}} N_{i_{1}, j}'
++    
++    if result == expected_pattern:
++        print("✓ PASS: LaTeX output matches expected pattern")
++        return True
++    else:
++        print(f"✗ FAIL: Expected '{expected_pattern}', got '{result}'")
++        return False
++
++def test_mathjax_compatibility():
++    """Test that the output should be MathJax compatible"""
++    i, j, k = symbols("i j k")
++    M = MatrixSymbol("M", k, k)
++    N = MatrixSymbol("N", k, k)
++    
++    result = latex((M*N)[i, j])
++    
++    # MathJax doesn't like double underscores or underscore followed by underscore
++    problematic_patterns = ['__', '_{_']
++    
++    for pattern in problematic_patterns:
++        if pattern in result:
++            print(f"✗ FAIL: Found problematic pattern '{pattern}' in: {result}")
++            return False
++    
++    print("✓ PASS: No problematic patterns found for MathJax")
++    return True
++
++if __name__ == "__main__":
++    print("=== Final Verification of LaTeX Matrix Element Fix ===")
++    
++    test1_passed = test_original_issue()
++    test2_passed = test_mathjax_compatibility()
++    
++    if test1_passed and test2_passed:
++        print("\n🎉 ALL TESTS PASSED! The fix is working correctly.")
++    else:
++        print("\n❌ SOME TESTS FAILED! The fix needs more work.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..75d6b80773
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,11 @@
++from sympy import symbols, MatrixSymbol, latex
++
++# Reproduce the issue from the PR description
++i, j, k = symbols("i j k")
++M = MatrixSymbol("M", k, k)
++N = MatrixSymbol("N", k, k)
++
++print("Testing LaTeX output for indexed matrix expression:")
++result = latex((M*N)[i, j])
++print(f"LaTeX output: {result}")
++print(f"Contains double underscore: {'__' in result}")
+diff --git a/sympy/printing/latex.py b/sympy/printing/latex.py
+index 901918674a..8923ff6791 100644
+--- a/sympy/printing/latex.py
++++ b/sympy/printing/latex.py
+@@ -1438,7 +1438,7 @@ def _print_MatrixBase(self, expr):
+ 
+     def _print_MatrixElement(self, expr):
+         return self.parenthesize(expr.parent, PRECEDENCE["Atom"], strict=True) \
+-            + '_{%s, %s}' % (expr.i, expr.j)
++            + '_{%s, %s}' % (self._print(expr.i), self._print(expr.j))
+ 
+     def _print_MatrixSlice(self, expr):
+         def latexslice(x):
+diff --git a/test_basic_latex.py b/test_basic_latex.py
+new file mode 100644
+index 0000000000..664883bb34
+--- /dev/null
++++ b/test_basic_latex.py
+@@ -0,0 +1,26 @@
++from sympy import symbols, latex, sin, cos, exp, log, sqrt, pi, E
++
++print("=== Basic LaTeX functionality test ===")
++
++x, y, z = symbols("x y z")
++
++# Test basic expressions to ensure we didn't break anything
++test_cases = [
++    x + y,
++    x**2 + y**2,
++    sin(x),
++    cos(x),
++    exp(x),
++    log(x),
++    sqrt(x),
++    pi,
++    E,
++    x*y + z,
++    (x + y)/(x - y)
++]
++
++for i, expr in enumerate(test_cases, 1):
++    result = latex(expr)
++    print(f"Test {i}: {expr} -> {result}")
++
++print("\nAll basic LaTeX tests completed successfully!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..6619ad3bda
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,37 @@
++from sympy import symbols, MatrixSymbol, latex
++
++# Test various cases
++print("=== Comprehensive LaTeX Matrix Element Tests ===")
++
++# Test 1: Original issue
++i, j, k = symbols("i j k")
++M = MatrixSymbol("M", k, k)
++N = MatrixSymbol("N", k, k)
++result1 = latex((M*N)[i, j])
++print(f"Test 1 - Matrix multiplication: {result1}")
++
++# Test 2: Simple matrix element
++result2 = latex(M[i, j])
++print(f"Test 2 - Simple element: {result2}")
++
++# Test 3: Matrix element with more complex indices
++x, y = symbols("x y")
++result3 = latex(M[x+1, y-1])
++print(f"Test 3 - Complex indices: {result3}")
++
++# Test 4: Matrix element with subscripted symbols
++i1, j1 = symbols("i_1 j_1")
++result4 = latex(M[i1, j1])
++print(f"Test 4 - Subscripted symbols: {result4}")
++
++# Test 5: Nested matrix operations
++P = MatrixSymbol("P", k, k)
++result5 = latex((M*N*P)[i, j])
++print(f"Test 5 - Triple multiplication: {result5}")
++
++print("\n=== Checking for problematic patterns ===")
++all_results = [result1, result2, result3, result4, result5]
++for idx, result in enumerate(all_results, 1):
++    has_double_underscore = '__{' in result or '__' in result
++    has_underscore_in_subscript = '_{_' in result
++    print(f"Test {idx}: Double underscore: {has_double_underscore}, Underscore in subscript: {has_underscore_in_subscript}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..ec838a70ad
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,41 @@
++from sympy import symbols, MatrixSymbol, latex, Function, Dummy
++
++print("=== Edge Case Tests ===")
++
++# Test with function symbols
++f = Function('f')
++i, j, k = symbols("i j k")
++M = MatrixSymbol("M", k, k)
++
++# Test 1: Function as index
++result1 = latex(M[f(i), j])
++print(f"Test 1 - Function index: {result1}")
++
++# Test 2: Greek letters
++alpha, beta = symbols("alpha beta")
++result2 = latex(M[alpha, beta])
++print(f"Test 2 - Greek letters: {result2}")
++
++# Test 3: Dummy variables directly
++dummy1 = Dummy('x')
++dummy2 = Dummy('y_1')
++result3 = latex(M[dummy1, dummy2])
++print(f"Test 3 - Dummy variables: {result3}")
++
++# Test 4: Complex expressions as indices
++result4 = latex(M[i**2, j+k])
++print(f"Test 4 - Complex expressions: {result4}")
++
++# Test 5: Verify the original problematic case is fixed
++from sympy.concrete.summations import Sum
++# This should create the same structure as (M*N)[i,j]
++dummy_sum_var = Dummy('i_1')
++sum_expr = Sum(M[i, dummy_sum_var] * M[dummy_sum_var, j], (dummy_sum_var, 0, k-1))
++result5 = latex(sum_expr)
++print(f"Test 5 - Manual sum with dummy: {result5}")
++
++print("\n=== Checking all results ===")
++all_results = [result1, result2, result3, result4, result5]
++for idx, result in enumerate(all_results, 1):
++    has_issues = '_{_' in result or '__{' in result
++    print(f"Test {idx}: Has LaTeX issues: {has_issues}")

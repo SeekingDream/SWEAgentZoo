@@ -1,0 +1,288 @@
+diff --git a/setup.py b/setup.py
+index a427d5493..978e3d8e0 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/ext/napoleon/docstring.py b/sphinx/ext/napoleon/docstring.py
+index 11409e6f6..964a16d22 100644
+--- a/sphinx/ext/napoleon/docstring.py
++++ b/sphinx/ext/napoleon/docstring.py
+@@ -225,7 +225,7 @@ class GoogleDocstring:
+             line = self._line_iter.peek()
+         return lines
+ 
+-    def _consume_field(self, parse_type: bool = True, prefer_type: bool = False
++    def _consume_field(self, parse_type: bool = True, prefer_type: bool = False, escape_trailing_underscore: bool = True
+                        ) -> Tuple[str, str, List[str]]:
+         line = next(self._line_iter)
+ 
+@@ -238,7 +238,8 @@ class GoogleDocstring:
+                 _name = match.group(1)
+                 _type = match.group(2)
+ 
+-        _name = self._escape_args_and_kwargs(_name)
++        if escape_trailing_underscore:
++            _name = self._escape_args_and_kwargs(_name)
+ 
+         if prefer_type and not _type:
+             _type, _name = _name, _type
+@@ -247,12 +248,12 @@ class GoogleDocstring:
+         _descs = self.__class__(_descs, self._config).lines()
+         return _name, _type, _descs
+ 
+-    def _consume_fields(self, parse_type: bool = True, prefer_type: bool = False
++    def _consume_fields(self, parse_type: bool = True, prefer_type: bool = False, escape_trailing_underscore: bool = True
+                         ) -> List[Tuple[str, str, List[str]]]:
+         self._consume_empty()
+         fields = []
+         while not self._is_section_break():
+-            _name, _type, _desc = self._consume_field(parse_type, prefer_type)
++            _name, _type, _desc = self._consume_field(parse_type, prefer_type, escape_trailing_underscore)
+             if _name or _type or _desc:
+                 fields.append((_name, _type, _desc,))
+         return fields
+@@ -577,7 +578,7 @@ class GoogleDocstring:
+ 
+     def _parse_attributes_section(self, section: str) -> List[str]:
+         lines = []
+-        for _name, _type, _desc in self._consume_fields():
++        for _name, _type, _desc in self._consume_fields(escape_trailing_underscore=False):
+             if self._config.napoleon_use_ivar:
+                 _name = self._qualify_name(_name, self._obj)
+                 field = ':ivar %s: ' % _name
+@@ -876,7 +877,7 @@ class NumpyDocstring(GoogleDocstring):
+         self._directive_sections = ['.. index::']
+         super().__init__(docstring, config, app, what, name, obj, options)
+ 
+-    def _consume_field(self, parse_type: bool = True, prefer_type: bool = False
++    def _consume_field(self, parse_type: bool = True, prefer_type: bool = False, escape_trailing_underscore: bool = True
+                        ) -> Tuple[str, str, List[str]]:
+         line = next(self._line_iter)
+         if parse_type:
+@@ -884,7 +885,8 @@ class NumpyDocstring(GoogleDocstring):
+         else:
+             _name, _type = line, ''
+         _name, _type = _name.strip(), _type.strip()
+-        _name = self._escape_args_and_kwargs(_name)
++        if escape_trailing_underscore:
++            _name = self._escape_args_and_kwargs(_name)
+ 
+         if prefer_type and not _type:
+             _type, _name = _name, _type
+diff --git a/test_reproduction/__init__.py b/test_reproduction/__init__.py
+new file mode 100644
+index 000000000..e69de29bb
+diff --git a/test_reproduction/a.py b/test_reproduction/a.py
+new file mode 100644
+index 000000000..6c26651d6
+--- /dev/null
++++ b/test_reproduction/a.py
+@@ -0,0 +1,8 @@
++class A:
++    """
++    Attributes
++    ----------
++    hello_: int
++        hi
++    """
++    pass
+diff --git a/test_reproduction/comprehensive_test.py b/test_reproduction/comprehensive_test.py
+new file mode 100644
+index 000000000..d5e192f9a
+--- /dev/null
++++ b/test_reproduction/comprehensive_test.py
+@@ -0,0 +1,50 @@
++import sys
++sys.path.insert(0, '..')
++
++from sphinx.ext.napoleon.docstring import GoogleDocstring, NumpyDocstring
++
++# Test 1: Attributes with trailing underscore (should NOT be escaped)
++print("=== Test 1: Attributes (should NOT escape trailing underscore) ===")
++docstring1 = '''
++Attributes
++----------
++hello_: int
++    hi
++world_: str
++    another attribute
++'''
++parsed1 = NumpyDocstring(docstring1)
++print(str(parsed1))
++
++# Test 2: Parameters with trailing underscore (should be escaped)
++print("=== Test 2: Parameters (should escape trailing underscore) ===")
++docstring2 = '''
++Parameters
++----------
++hello_: int
++    hi
++world_: str
++    another parameter
++'''
++parsed2 = NumpyDocstring(docstring2)
++print(str(parsed2))
++
++# Test 3: Google style attributes (should NOT be escaped)
++print("=== Test 3: Google style attributes (should NOT escape trailing underscore) ===")
++docstring3 = '''
++Attributes:
++    hello_ (int): hi
++    world_ (str): another attribute
++'''
++parsed3 = GoogleDocstring(docstring3)
++print(str(parsed3))
++
++# Test 4: Google style args (should be escaped)
++print("=== Test 4: Google style args (should escape trailing underscore) ===")
++docstring4 = '''
++Args:
++    hello_ (int): hi
++    world_ (str): another parameter
++'''
++parsed4 = GoogleDocstring(docstring4)
++print(str(parsed4))
+diff --git a/test_reproduction/edge_case_test.py b/test_reproduction/edge_case_test.py
+new file mode 100644
+index 000000000..19a48b9a0
+--- /dev/null
++++ b/test_reproduction/edge_case_test.py
+@@ -0,0 +1,33 @@
++import sys
++sys.path.insert(0, '..')
++
++from sphinx.ext.napoleon.docstring import NumpyDocstring
++
++# Test edge cases
++print("=== Edge Case Tests ===")
++
++# Test with multiple underscores
++docstring1 = '''
++Attributes
++----------
++hello__: int
++    double underscore
++hello___: str
++    triple underscore
++'''
++parsed1 = NumpyDocstring(docstring1)
++print("Multiple underscores:")
++print(str(parsed1))
++
++# Test with *args and **kwargs (should still be escaped)
++docstring2 = '''
++Parameters
++----------
++*args_: tuple
++    args with underscore
++**kwargs_: dict
++    kwargs with underscore
++'''
++parsed2 = NumpyDocstring(docstring2)
++print("Args and kwargs:")
++print(str(parsed2))
+diff --git a/test_reproduction/final_test.py b/test_reproduction/final_test.py
+new file mode 100644
+index 000000000..452597497
+--- /dev/null
++++ b/test_reproduction/final_test.py
+@@ -0,0 +1,30 @@
++import sys
++sys.path.insert(0, '..')
++
++from sphinx.ext.napoleon.docstring import NumpyDocstring
++
++# Test other section types to ensure no regression
++docstring = '''
++Attributes
++----------
++attr_: int
++    An attribute with trailing underscore
++
++Parameters
++----------
++param_: str
++    A parameter with trailing underscore
++
++Returns
++-------
++result_: bool
++    A return value with trailing underscore
++
++Raises
++------
++ValueError_: 
++    An exception with trailing underscore
++'''
++
++parsed = NumpyDocstring(docstring)
++print(str(parsed))
+diff --git a/test_reproduction/test_napoleon.py b/test_reproduction/test_napoleon.py
+new file mode 100644
+index 000000000..1fd13bd53
+--- /dev/null
++++ b/test_reproduction/test_napoleon.py
+@@ -0,0 +1,20 @@
++import sys
++sys.path.insert(0, '..')
++
++from sphinx.ext.napoleon.docstring import GoogleDocstring, NumpyDocstring
++
++# Test the docstring parsing
++docstring = '''
++Attributes
++----------
++hello_: int
++    hi
++'''
++
++# Parse with Napoleon
++parsed = NumpyDocstring(docstring)
++print("Parsed docstring:")
++print(str(parsed))
++print("\nLines:")
++for line in parsed.lines():
++    print(repr(line))
+diff --git a/tox.ini b/tox.ini
+index d9f040544..bf39854b6 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ extras =
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+ commands=
+-    pytest --durations 25 {posargs}
++    pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

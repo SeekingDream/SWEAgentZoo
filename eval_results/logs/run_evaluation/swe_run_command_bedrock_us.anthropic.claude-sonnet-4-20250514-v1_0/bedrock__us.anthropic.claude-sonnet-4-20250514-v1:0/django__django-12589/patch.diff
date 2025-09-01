@@ -1,0 +1,402 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 84960d77e1..5adfa361f7 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -1051,17 +1051,15 @@ class Subquery(Expression):
+ 
+     def get_group_by_cols(self, alias=None):
+         if alias:
+-            return [Ref(alias, self)]
++            return [self]
+         external_cols = self.query.get_external_cols()
+         if any(col.possibly_multivalued for col in external_cols):
+             return [self]
+         return external_cols
+ 
+-
+ class Exists(Subquery):
+     template = 'EXISTS(%(subquery)s)'
+     output_field = fields.BooleanField()
+-
+     def __init__(self, queryset, negated=False, **kwargs):
+         # As a performance optimization, remove ordering since EXISTS doesn't
+         # care about it, just whether or not a row matches.
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..0e187966c5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,86 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, Count, OuterRef, Subquery
++
++# Define the models as described in the PR
++class A(models.Model):
++    bs = models.ManyToManyField('B', related_name="a", through="AB")
++    
++    class Meta:
++        app_label = '__main__'
++
++class B(models.Model):
++    class Meta:
++        app_label = '__main__'
++
++class AB(models.Model):
++    a = models.ForeignKey(A, on_delete=models.CASCADE, related_name="ab_a")
++    b = models.ForeignKey(B, on_delete=models.CASCADE, related_name="ab_b")
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++class C(models.Model):
++    a = models.ForeignKey(
++        A,
++        null=True,
++        blank=True,
++        on_delete=models.SET_NULL,
++        related_name="c",
++    )
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(A)
++    schema_editor.create_model(B)
++    schema_editor.create_model(AB)
++    schema_editor.create_model(C)
++
++# Reproduce the issue
++try:
++    ab_query = AB.objects.filter(a=OuterRef("pk"), b=1)
++    filter_conditions = Q(pk=1) | Q(ab_a__b=1)
++    query = A.objects.\
++        filter(filter_conditions).\
++        annotate(
++            status=Subquery(ab_query.values("status")),
++            c_count=Count("c"),
++    )
++    answer = query.values("status").annotate(total_count=Count("status"))
++    print("Generated SQL:")
++    print(answer.query)
++    print("\nTrying to execute query...")
++    list(answer)  # This should trigger the error
++    print("Query executed successfully!")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..a083df2e99
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,126 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, Count, OuterRef, Subquery
++
++# Define the models as described in the PR
++class A(models.Model):
++    bs = models.ManyToManyField('B', related_name="a", through="AB")
++    
++    class Meta:
++        app_label = '__main__'
++
++class B(models.Model):
++    class Meta:
++        app_label = '__main__'
++
++class AB(models.Model):
++    a = models.ForeignKey(A, on_delete=models.CASCADE, related_name="ab_a")
++    b = models.ForeignKey(B, on_delete=models.CASCADE, related_name="ab_b")
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++class C(models.Model):
++    a = models.ForeignKey(
++        A,
++        null=True,
++        blank=True,
++        on_delete=models.SET_NULL,
++        related_name="c",
++    )
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(A)
++    schema_editor.create_model(B)
++    schema_editor.create_model(AB)
++    schema_editor.create_model(C)
++
++print("=== Test 1: Original issue reproduction ===")
++try:
++    ab_query = AB.objects.filter(a=OuterRef("pk"), b=1)
++    filter_conditions = Q(pk=1) | Q(ab_a__b=1)
++    query = A.objects.\
++        filter(filter_conditions).\
++        annotate(
++            status=Subquery(ab_query.values("status")),
++            c_count=Count("c"),
++    )
++    answer = query.values("status").annotate(total_count=Count("status"))
++    print("Generated SQL:")
++    print(answer.query)
++    print("\nTrying to execute query...")
++    list(answer)  # This should trigger the error
++    print("SUCCESS: Query executed successfully!")
++except Exception as e:
++    print(f"ERROR: Error occurred: {e}")
++
++print("\n=== Test 2: Simple subquery without values() ===")
++try:
++    ab_query = AB.objects.filter(a=OuterRef("pk"), b=1)
++    query = A.objects.annotate(status=Subquery(ab_query.values("status")))
++    print("Generated SQL:")
++    print(query.query)
++    list(query)
++    print("SUCCESS: Query executed successfully!")
++except Exception as e:
++    print(f"ERROR: Error occurred: {e}")
++
++print("\n=== Test 3: Subquery with aggregation ===")
++try:
++    ab_query = AB.objects.filter(a=OuterRef("pk"), b=1)
++    query = A.objects.annotate(
++        status=Subquery(ab_query.values("status")),
++    ).annotate(total_count=Count("id"))
++    print("Generated SQL:")
++    print(query.query)
++    list(query)
++    print("SUCCESS: Query executed successfully!")
++except Exception as e:
++    print(f"ERROR: Error occurred: {e}")
++
++print("\n=== Test 4: Multiple subqueries ===")
++try:
++    ab_query1 = AB.objects.filter(a=OuterRef("pk"), b=1)
++    ab_query2 = AB.objects.filter(a=OuterRef("pk"), b=2)
++    query = A.objects.annotate(
++        status1=Subquery(ab_query1.values("status")),
++        status2=Subquery(ab_query2.values("status")),
++    ).values("status1", "status2").annotate(count=Count("id"))
++    print("Generated SQL:")
++    print(query.query)
++    list(query)
++    print("SUCCESS: Query executed successfully!")
++except Exception as e:
++    print(f"ERROR: Error occurred: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_postgresql_style.py b/test_postgresql_style.py
+new file mode 100644
+index 0000000000..ed07ae6a80
+--- /dev/null
++++ b/test_postgresql_style.py
+@@ -0,0 +1,97 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings with PostgreSQL-like behavior
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, Count, OuterRef, Subquery
++
++# Test the exact scenario from the PR description
++class A(models.Model):
++    bs = models.ManyToManyField('B', related_name="a", through="AB")
++    
++    class Meta:
++        app_label = '__main__'
++
++class B(models.Model):
++    class Meta:
++        app_label = '__main__'
++
++class AB(models.Model):
++    a = models.ForeignKey(A, on_delete=models.CASCADE, related_name="ab_a")
++    b = models.ForeignKey(B, on_delete=models.CASCADE, related_name="ab_b")
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++class C(models.Model):
++    a = models.ForeignKey(
++        A,
++        null=True,
++        blank=True,
++        on_delete=models.SET_NULL,
++        related_name="c",
++    )
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(A)
++    schema_editor.create_model(B)
++    schema_editor.create_model(AB)
++    schema_editor.create_model(C)
++
++print("=== Testing exact PR scenario ===")
++
++# This is the exact code from the PR description
++ab_query = AB.objects.filter(a=OuterRef("pk"), b=1)
++filter_conditions = Q(pk=1) | Q(ab_a__b=1)
++query = A.objects.\
++    filter(filter_conditions).\
++    annotate(
++        status=Subquery(ab_query.values("status")),
++        c_count=Count("c"),
++)
++answer = query.values("status").annotate(total_count=Count("status"))
++
++print("Generated SQL:")
++print(answer.query)
++
++# Check that the GROUP BY contains the full subquery, not just "status"
++sql_str = str(answer.query)
++if 'GROUP BY "status"' in sql_str:
++    print("ERROR: GROUP BY still contains ambiguous 'status' reference!")
++elif 'GROUP BY (SELECT' in sql_str:
++    print("SUCCESS: GROUP BY contains full subquery expression!")
++else:
++    print("WARNING: Unexpected GROUP BY format")
++
++try:
++    result = list(answer)
++    print("SUCCESS: Query executed without errors!")
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"ERROR: Query execution failed: {e}")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..b6376ad359
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,46 @@
++import os
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++
++print("=== Test: Simple GROUP BY without subqueries ===")
++try:
++    query = SimpleModel.objects.values("status").annotate(count=Count("id"))
++    print("Generated SQL:")
++    print(query.query)
++    list(query)
++    print("SUCCESS: Query executed successfully!")
++except Exception as e:
++    print(f"ERROR: {e}")

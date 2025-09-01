@@ -1,0 +1,272 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..6a534c81a4
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++
++from sympy.combinatorics.permutations import Permutation
++
++print("=== Final Comprehensive Test ===")
++
++# Test cases from PR description
++test_cases = [
++    # Original PR case
++    ([[0,1],[0,1]], "identity", [0,1]),
++    
++    # Other non-disjoint cases
++    ([[0,1],[1,2]], "composition", [2,0,1]),
++    ([[1,2],[0,1]], "different order", [1,0,2]),
++    ([[0,1,2],[1,2,3]], "longer cycles", None),  # Don't know expected result
++    
++    # Edge cases
++    ([[1], [1,2]], "singleton + cycle", [0,2,1]),
++    ([[0,1],[0,1],[0,1]], "triple application", [1,0]),
++    ([[0,1],[0,1],[0,1],[0,1]], "quadruple application", [0,1]),
++]
++
++all_passed = True
++for cycles, description, expected in test_cases:
++    try:
++        p = Permutation(cycles)
++        result = p.array_form
++        if expected is not None:
++            if result == expected:
++                print(f"✓ {description}: {cycles} -> {result}")
++            else:
++                print(f"✗ {description}: {cycles} -> {result}, expected {expected}")
++                all_passed = False
++        else:
++            print(f"✓ {description}: {cycles} -> {result}")
++    except Exception as e:
++        print(f"✗ {description}: {cycles} failed with {e}")
++        all_passed = False
++
++# Test that array form duplicates still fail
++print("\nTesting array form duplicates still fail:")
++try:
++    p = Permutation([0,1,1])
++    print("✗ Array form duplicates should fail but didn't")
++    all_passed = False
++except ValueError:
++    print("✓ Array form duplicates correctly rejected")
++
++# Test that single cycle duplicates still fail  
++print("\nTesting single cycle duplicates still fail:")
++try:
++    p = Permutation([[0,1,0]])
++    print("✗ Single cycle duplicates should fail but didn't")
++    all_passed = False
++except ValueError:
++    print("✓ Single cycle duplicates correctly rejected")
++
++if all_passed:
++    print("\n🎉 All tests passed! The fix is working correctly.")
++else:
++    print("\n❌ Some tests failed.")
+diff --git a/sympy/combinatorics/permutations.py b/sympy/combinatorics/permutations.py
+index 136ed5a478..9913d770a1 100644
+--- a/sympy/combinatorics/permutations.py
++++ b/sympy/combinatorics/permutations.py
+@@ -897,8 +897,7 @@ def __new__(cls, *args, **kwargs):
+         temp = flatten(args)
+         if has_dups(temp):
+             if is_cycle:
+-                raise ValueError('there were repeated elements; to resolve '
+-                'cycles use Cycle%s.' % ''.join([str(tuple(c)) for c in args]))
++                pass  # Allow duplicates in cycle form for non-disjoint cycles
+             else:
+                 raise ValueError('there were repeated elements.')
+         temp = set(temp)
+diff --git a/sympy/combinatorics/tests/test_permutations.py b/sympy/combinatorics/tests/test_permutations.py
+index 7f8cd572e7..438fb5a426 100644
+--- a/sympy/combinatorics/tests/test_permutations.py
++++ b/sympy/combinatorics/tests/test_permutations.py
+@@ -349,7 +349,7 @@ def test_args():
+     raises(ValueError, lambda: Permutation([[1, 2], 0]))
+            # enclosing brackets needed on 0
+     raises(ValueError, lambda: Permutation([1, 1, 0]))
+-    raises(ValueError, lambda: Permutation([[1], [1, 2]]))
++    assert Permutation([[1], [1, 2]]) == Permutation([0, 2, 1])  # non-disjoint cycles allowed
+     raises(ValueError, lambda: Permutation([4, 5], size=10))  # where are 0-3?
+     # but this is ok because cycles imply that only those listed moved
+     assert Permutation(4, 5) == Permutation([0, 1, 2, 3, 5, 4])
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..50a61269a6
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++from sympy.combinatorics.permutations import Permutation, Cycle
++
++print("=== Comprehensive Test of Non-Disjoint Cycles ===")
++
++# Test 1: [[0,1],[0,1]] should be identity
++print("\nTest 1: [[0,1],[0,1]] should be identity")
++p1 = Permutation([[0,1],[0,1]])
++expected1 = Permutation([0,1])  # identity
++print(f"Result: {p1}")
++print(f"Expected: {expected1}")
++print(f"Match: {p1 == expected1}")
++
++# Test 2: [[0,1],[1,2]] should apply (0,1) then (1,2)
++print("\nTest 2: [[0,1],[1,2]] - apply (0,1) then (1,2)")
++p2 = Permutation([[0,1],[1,2]])
++# (0,1) maps: 0->1, 1->0, 2->2
++# Then (1,2) maps: 0->1->2, 1->0->0, 2->1->1
++# So final: 0->2, 1->0, 2->1 = [1,2,0]
++expected2 = Permutation([1,2,0])
++print(f"Result: {p2}")
++print(f"Expected: {expected2}")
++print(f"Array form: {p2.array_form}")
++print(f"Expected array: {expected2.array_form}")
++print(f"Match: {p2 == expected2}")
++
++# Test 3: Verify using Cycle composition gives same result
++print("\nTest 3: Verify Cycle composition gives same result")
++c_comp = Cycle(0,1) * Cycle(1,2)  # Note: Cycle multiplication is right-to-left
++c_manual = Cycle()
++for cycle in [[0,1],[1,2]]:
++    c_manual = c_manual(*cycle)
++print(f"Manual cycle composition: {c_manual}")
++print(f"Array form: {c_manual.list()}")
++
++# Test 4: Triple application
++print("\nTest 4: [[0,1],[0,1],[0,1]] should be (0,1)")
++p4 = Permutation([[0,1],[0,1],[0,1]])
++expected4 = Permutation([1,0])  # single swap
++print(f"Result: {p4}")
++print(f"Expected: {expected4}")
++print(f"Match: {p4 == expected4}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..a88df4c3f4
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++from sympy.combinatorics.permutations import Permutation
++
++print("=== Edge Case Tests ===")
++
++# Test 1: Original working cases should still work
++print("\nTest 1: Original working cases")
++try:
++    p1 = Permutation([0,2,1])
++    print(f"Permutation([0,2,1]): {p1} ✓")
++    
++    p2 = Permutation([[1,2,3]])
++    print(f"Permutation([[1,2,3]]): {p2} ✓")
++    
++    p3 = Permutation([[1,2],[3,4]])
++    print(f"Permutation([[1,2],[3,4]]): {p3} ✓")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 2: Array form with duplicates should still fail
++print("\nTest 2: Array form with duplicates should still fail")
++try:
++    p = Permutation([0,1,1])
++    print(f"ERROR: Should have failed but got {p}")
++except ValueError as e:
++    print(f"Correctly failed: {e} ✓")
++
++# Test 3: Empty cycles
++print("\nTest 3: Empty and single element cycles")
++try:
++    p1 = Permutation([[]])
++    print(f"Permutation([[]]): {p1}")
++    
++    p2 = Permutation([[1]])
++    print(f"Permutation([[1]]): {p2}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 4: Complex non-disjoint cycles
++print("\nTest 4: Complex non-disjoint cycles")
++try:
++    p1 = Permutation([[0,1,2],[1,2,3],[2,3,4]])
++    print(f"Permutation([[0,1,2],[1,2,3],[2,3,4]]): {p1}")
++    
++    p2 = Permutation([[0,1],[0,1],[0,1],[0,1]])  # Should be identity
++    print(f"Four applications of (0,1): {p2}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_permutation_issue.py b/test_permutation_issue.py
+new file mode 100644
+index 0000000000..db11a483c0
+--- /dev/null
++++ b/test_permutation_issue.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++
++from sympy.combinatorics.permutations import Permutation
++
++# Test case from PR description
++print("Testing Permutation([[0,1],[0,1]])...")
++try:
++    p = Permutation([[0,1],[0,1]])
++    print(f"Success: {p}")
++    print(f"Array form: {p.array_form}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Additional test cases for non-disjoint cycles
++print("\nTesting other non-disjoint cycles...")
++
++test_cases = [
++    [[0,1],[1,2]],  # Should apply (0,1) then (1,2) -> 0->1->2, 1->0, 2->1 -> [1,2,0]
++    [[0,1,2],[1,2,3]],  # More complex case
++    [[0,1],[0,1],[0,1]],  # Triple application should be identity again
++]
++
++for cycles in test_cases:
++    try:
++        p = Permutation(cycles)
++        print(f"Permutation({cycles}) = {p}")
++    except Exception as e:
++        print(f"Permutation({cycles}) failed: {e}")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..a65eb49fa4
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,32 @@
++#!/usr/bin/env python3
++
++from sympy.combinatorics.permutations import Permutation, Cycle
++
++print("=== Understanding Cycle Application Order ===")
++
++# Test the individual cycles first
++print("\nIndividual cycles:")
++c1 = Cycle(0,1)
++c2 = Cycle(1,2)
++print(f"Cycle(0,1) list: {c1.list()}")
++print(f"Cycle(1,2) list: {c2.list()}")
++
++# Test manual composition
++print("\nManual composition (left-to-right):")
++c = Cycle()
++for cycle_args in [[0,1],[1,2]]:
++    c = c(*cycle_args)
++    print(f"After applying {cycle_args}: {c}, list: {c.list()}")
++
++# Test what we get from Permutation
++print("\nPermutation result:")
++p = Permutation([[0,1],[1,2]])
++print(f"Permutation([[0,1],[1,2]]): {p}")
++print(f"Array form: {p.array_form}")
++
++# Let's trace through manually what should happen:
++print("\nManual trace:")
++print("Start with identity: [0,1,2]")
++print("Apply (0,1): 0->1, 1->0, 2->2 gives [1,0,2]")
++print("Apply (1,2): 0->0, 1->2, 2->1 gives [1,2,0]")
++print("But our result is:", p.array_form)

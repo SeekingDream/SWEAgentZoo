@@ -1,0 +1,88 @@
+diff --git a/django/db/models/fields/related.py b/django/db/models/fields/related.py
+index 8ddbb5ba68..536b3dd601 100644
+--- a/django/db/models/fields/related.py
++++ b/django/db/models/fields/related.py
+@@ -1309,7 +1309,7 @@ class ManyToManyField(RelatedField):
+                              "through_fields keyword argument.") % (self, from_model_name),
+                             hint=(
+                                 'If you want to create a recursive relationship, '
+-                                'use ForeignKey("%s", symmetrical=False, through="%s").'
++                                'use ManyToManyField("%s", through="%s").'
+                             ) % (
+                                 RECURSIVE_RELATIONSHIP_CONSTANT,
+                                 relationship_model_name,
+@@ -1329,7 +1329,7 @@ class ManyToManyField(RelatedField):
+                             "through_fields keyword argument." % (self, to_model_name),
+                             hint=(
+                                 'If you want to create a recursive relationship, '
+-                                'use ForeignKey("%s", symmetrical=False, through="%s").'
++                                'use ManyToManyField("%s", through="%s").'
+                             ) % (
+                                 RECURSIVE_RELATIONSHIP_CONSTANT,
+                                 relationship_model_name,
+diff --git a/test_recursive_hint.py b/test_recursive_hint.py
+new file mode 100644
+index 0000000000..00b6e4bcb7
+--- /dev/null
++++ b/test_recursive_hint.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++"""
++Script to test the recursive relationship hint issue.
++This script creates a scenario that would trigger the incorrect hint.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.checks import run_checks
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create models that would trigger the error
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self', through='Friendship')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Friendship(models.Model):
++    from_person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='friendships_from')
++    to_person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='friendships_to')
++    # Adding extra ForeignKeys to trigger the ambiguity error
++    extra_from = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='extra_from')
++    extra_to = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='extra_to')
++    created_at = models.DateTimeField(auto_now_add=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++if __name__ == '__main__':
++    # Run checks to see the error messages
++    errors = run_checks()
++    for error in errors:
++        if hasattr(error, 'hint') and error.hint and 'recursive relationship' in error.hint:
++            print(f"Error ID: {error.id}")
++            print(f"Message: {error.msg}")
++            print(f"Hint: {error.hint}")
++            print("---")

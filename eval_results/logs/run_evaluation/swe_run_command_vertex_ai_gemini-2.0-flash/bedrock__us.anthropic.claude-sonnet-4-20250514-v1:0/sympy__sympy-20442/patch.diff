@@ -1,0 +1,362 @@
+diff --git a/debug_conversion.py b/debug_conversion.py
+new file mode 100644
+index 0000000000..9db0457a53
+--- /dev/null
++++ b/debug_conversion.py
+@@ -0,0 +1,37 @@
++from sympy.physics.units import joule, second, convert_to, kg, m, s
++from sympy.physics.units.util import _get_conversion_matrix_for_expr
++from sympy.physics.units import UnitSystem
++
++# Test the problematic case
++expr = joule*second
++target_units = [joule]
++unit_system = UnitSystem.get_unit_system("SI")
++
++print("Debug information for convert_to(joule*second, joule):")
++print(f"Expression: {expr}")
++print(f"Target units: {target_units}")
++
++# Check what _get_conversion_matrix_for_expr returns
++depmat = _get_conversion_matrix_for_expr(expr, target_units, unit_system)
++print(f"Conversion matrix result: {depmat}")
++
++# Check dimensions
++dimension_system = unit_system.get_dimension_system()
++from sympy.physics.units.dimensions import Dimension
++
++expr_dim = Dimension(unit_system.get_dimensional_expr(expr))
++print(f"Expression dimension: {expr_dim}")
++
++dim_dependencies = dimension_system.get_dimensional_dependencies(expr_dim, mark_dimensionless=True)
++print(f"Expression dimensional dependencies: {dim_dependencies}")
++
++target_dims = [Dimension(unit_system.get_dimensional_expr(x)) for x in target_units]
++print(f"Target dimensions: {target_dims}")
++
++canon_dim_units = [i for x in target_dims for i in dimension_system.get_dimensional_dependencies(x, mark_dimensionless=True)]
++print(f"Canon dim units: {canon_dim_units}")
++
++canon_expr_units = {i for i in dim_dependencies}
++print(f"Canon expr units: {canon_expr_units}")
++
++print(f"Is subset check: {canon_expr_units.issubset(set(canon_dim_units))}")
+diff --git a/debug_dimensions.py b/debug_dimensions.py
+new file mode 100644
+index 0000000000..7bcd3d52ef
+--- /dev/null
++++ b/debug_dimensions.py
+@@ -0,0 +1,27 @@
++from sympy.physics.units import joule, second, convert_to, kg, m, s
++from sympy.physics.units import UnitSystem
++from sympy.physics.units.dimensions import Dimension
++
++unit_system = UnitSystem.get_unit_system("SI")
++dimension_system = unit_system.get_dimension_system()
++
++# Check individual dimensions
++print("Individual dimensional dependencies:")
++joule_dim = Dimension(unit_system.get_dimensional_expr(joule))
++second_dim = Dimension(unit_system.get_dimensional_expr(second))
++joule_second_dim = Dimension(unit_system.get_dimensional_expr(joule*second))
++
++print(f"joule dimension: {joule_dim}")
++print(f"joule dependencies: {dimension_system.get_dimensional_dependencies(joule_dim, mark_dimensionless=True)}")
++
++print(f"second dimension: {second_dim}")
++print(f"second dependencies: {dimension_system.get_dimensional_dependencies(second_dim, mark_dimensionless=True)}")
++
++print(f"joule*second dimension: {joule_second_dim}")
++print(f"joule*second dependencies: {dimension_system.get_dimensional_dependencies(joule_second_dim, mark_dimensionless=True)}")
++
++# Let's also check what happens with a compatible conversion
++print("\nCompatible conversion (joule*second to kg*m**2/s):")
++target_dim = Dimension(unit_system.get_dimensional_expr(kg*m**2/s))
++print(f"kg*m**2/s dimension: {target_dim}")
++print(f"kg*m**2/s dependencies: {dimension_system.get_dimensional_dependencies(target_dim, mark_dimensionless=True)}")
+diff --git a/debug_matrix.py b/debug_matrix.py
+new file mode 100644
+index 0000000000..46f796cd5e
+--- /dev/null
++++ b/debug_matrix.py
+@@ -0,0 +1,46 @@
++from sympy.physics.units import joule, second, convert_to, kg, m, s
++from sympy.physics.units.util import _get_conversion_matrix_for_expr
++from sympy.physics.units import UnitSystem
++from sympy import Matrix
++
++# Test the problematic case
++expr = joule*second
++target_units = [joule]
++unit_system = UnitSystem.get_unit_system("SI")
++
++dimension_system = unit_system.get_dimension_system()
++from sympy.physics.units.dimensions import Dimension
++
++expr_dim = Dimension(unit_system.get_dimensional_expr(expr))
++dim_dependencies = dimension_system.get_dimensional_dependencies(expr_dim, mark_dimensionless=True)
++target_dims = [Dimension(unit_system.get_dimensional_expr(x)) for x in target_units]
++canon_dim_units = [i for x in target_dims for i in dimension_system.get_dimensional_dependencies(x, mark_dimensionless=True)]
++canon_expr_units = {i for i in dim_dependencies}
++
++seen = set()
++canon_dim_units = [i for i in canon_dim_units if not (i in seen or seen.add(i))]
++
++print("Matrix calculation details:")
++print(f"canon_dim_units: {canon_dim_units}")
++print(f"target_dims: {target_dims}")
++print(f"dim_dependencies: {dim_dependencies}")
++
++# Build the matrices manually to see what's happening
++camat = Matrix([[dimension_system.get_dimensional_dependencies(i, mark_dimensionless=True).get(j, 0) for i in target_dims] for j in canon_dim_units])
++exprmat = Matrix([dim_dependencies.get(k, 0) for k in canon_dim_units])
++
++print(f"Conversion matrix (camat): {camat}")
++print(f"Expression matrix (exprmat): {exprmat}")
++
++# Try to solve
++try:
++    res_exponents = camat.solve_least_squares(exprmat, method=None)
++    print(f"Solution (least squares): {res_exponents}")
++    
++    # Check if this is an exact solution
++    check = camat * res_exponents
++    print(f"Check (camat * solution): {check}")
++    print(f"Should equal exprmat: {exprmat}")
++    print(f"Are they equal? {check.equals(exprmat)}")
++except Exception as e:
++    print(f"Error solving: {e}")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..974f079543
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,36 @@
++from sympy.physics.units import joule, second, convert_to
++
++print("=== Final verification of the PR issue fix ===")
++
++# The original problematic case from the PR
++result = convert_to(joule*second, joule)
++print(f"convert_to(joule*second, joule) = {result}")
++
++# Check that it's NOT the problematic result
++problematic_result_str = "joule**(7/9)"
++is_problematic = problematic_result_str in str(result)
++print(f"Contains problematic 'joule**(7/9)'? {is_problematic}")
++
++# Check that it returns the original expression (expected behavior)
++returns_original = result == joule*second
++print(f"Returns original expression? {returns_original}")
++
++# Verify the working cases from the PR still work
++print("\n=== Verifying working cases still work ===")
++
++result1 = convert_to(joule*second, joule*second)
++print(f"convert_to(joule*second, joule*second) = {result1}")
++print(f"Works correctly? {result1 == joule*second}")
++
++from sympy.physics.units import kg, m, s
++result2 = convert_to(joule*second, kg*m**2/s)
++print(f"convert_to(joule*second, kg*m**2/s) = {result2}")
++print(f"Works correctly? {result2 != joule*second}")
++
++print("\n=== Summary ===")
++if not is_problematic and returns_original:
++    print("✓ PR issue has been FIXED!")
++    print("✓ convert_to now returns the original expression for incompatible dimensions")
++    print("✓ instead of the incorrect fractional power result")
++else:
++    print("✗ Issue not fully resolved")
+diff --git a/fix.py b/fix.py
+new file mode 100644
+index 0000000000..e9ec2a6c74
+--- /dev/null
++++ b/fix.py
+@@ -0,0 +1,25 @@
++# Read the current file
++with open('sympy/physics/units/util.py', 'r') as f:
++    content = f.read()
++
++# Find the function and replace it
++old_function = '''    res_exponents = camat.solve_least_squares(exprmat, method=None)
++    return res_exponents'''
++
++new_function = '''    res_exponents = camat.solve_least_squares(exprmat, method=None)
++    
++    # Check if the solution is exact by verifying camat * res_exponents == exprmat
++    # If not exact, return None to indicate conversion is not possible
++    if not (camat * res_exponents).equals(exprmat):
++        return None
++    
++    return res_exponents'''
++
++# Replace the old function with the new one
++new_content = content.replace(old_function, new_function)
++
++# Write back to file
++with open('sympy/physics/units/util.py', 'w') as f:
++    f.write(new_content)
++
++print("Fix applied successfully!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..793670af3a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,28 @@
++from sympy.physics.units import joule, second, convert_to, kg, m, s
++
++# Test the problematic case from the PR
++print("Testing convert_to(joule*second, joule):")
++result = convert_to(joule*second, joule)
++print(f"Result: {result}")
++print(f"Expected: joule*second (unchanged) or error")
++print()
++
++# Test the working cases mentioned in the PR
++print("Testing convert_to(joule*second, joule*second):")
++result = convert_to(joule*second, joule*second)
++print(f"Result: {result}")
++print()
++
++print("Testing convert_to(joule*second, kg*m**2/s):")
++result = convert_to(joule*second, kg*m**2/s)
++print(f"Result: {result}")
++print()
++
++# Let's also check what dimensions these have
++from sympy.physics.units import UnitSystem
++unit_system = UnitSystem.get_unit_system("SI")
++
++print("Dimensional analysis:")
++print(f"joule*second dimension: {unit_system.get_dimensional_expr(joule*second)}")
++print(f"joule dimension: {unit_system.get_dimensional_expr(joule)}")
++print(f"kg*m**2/s dimension: {unit_system.get_dimensional_expr(kg*m**2/s)}")
+diff --git a/run_specific_test.py b/run_specific_test.py
+new file mode 100644
+index 0000000000..54af6de939
+--- /dev/null
++++ b/run_specific_test.py
+@@ -0,0 +1,20 @@
++import sys
++sys.path.insert(0, '.')
++
++from sympy.physics.units.tests.test_util import test_convert_to_quantities, test_convert_to_tuples_of_quantities
++
++print("Running test_convert_to_quantities...")
++try:
++    test_convert_to_quantities()
++    print("✓ test_convert_to_quantities passed!")
++except Exception as e:
++    print(f"✗ test_convert_to_quantities failed: {e}")
++
++print("\nRunning test_convert_to_tuples_of_quantities...")
++try:
++    test_convert_to_tuples_of_quantities()
++    print("✓ test_convert_to_tuples_of_quantities passed!")
++except Exception as e:
++    print(f"✗ test_convert_to_tuples_of_quantities failed: {e}")
++
++print("\nAll tests completed!")
+diff --git a/sympy/physics/units/util.py b/sympy/physics/units/util.py
+index b03ed4cd88..5c1f6e1f28 100644
+--- a/sympy/physics/units/util.py
++++ b/sympy/physics/units/util.py
+@@ -31,6 +31,12 @@ def _get_conversion_matrix_for_expr(expr, target_units, unit_system):
+     exprmat = Matrix([dim_dependencies.get(k, 0) for k in canon_dim_units])
+ 
+     res_exponents = camat.solve_least_squares(exprmat, method=None)
++    
++    # Check if the solution is exact by verifying camat * res_exponents == exprmat
++    # If not exact, return None to indicate conversion is not possible
++    if not (camat * res_exponents).equals(exprmat):
++        return None
++    
+     return res_exponents
+ 
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..00a284ae32
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,42 @@
++from sympy.physics.units import joule, second, convert_to, kg, m, s, newton, kilogram, meter
++from sympy.physics.units import mile, kilometer, day, speed_of_light
++
++print("=== Testing the fix for incompatible dimensions ===")
++
++# Test cases that should return original expression (incompatible dimensions)
++test_cases_incompatible = [
++    (joule*second, joule, "energy*time -> energy"),
++    (newton*meter, second, "force*length -> time"), 
++    (kg*m, joule, "mass*length -> energy"),
++]
++
++for expr, target, description in test_cases_incompatible:
++    result = convert_to(expr, target)
++    print(f"{description}: convert_to({expr}, {target}) = {result}")
++    print(f"  Original returned? {result == expr}")
++    print()
++
++print("=== Testing that compatible conversions still work ===")
++
++# Test cases that should work (compatible dimensions)
++test_cases_compatible = [
++    (joule*second, kg*m**2/s, "energy*time -> mass*length^2/time"),
++    (newton*meter, joule, "force*length -> energy"),
++    (mile, kilometer, "length -> length"),
++    (day, second, "time -> time"),
++]
++
++for expr, target, description in test_cases_compatible:
++    result = convert_to(expr, target)
++    print(f"{description}: convert_to({expr}, {target}) = {result}")
++    print(f"  Conversion successful? {result != expr}")
++    print()
++
++print("=== Testing multiple target units ===")
++
++# Test multiple target units
++result = convert_to(speed_of_light, [meter, second])
++print(f"convert_to(speed_of_light, [meter, second]) = {result}")
++
++result = convert_to(3*newton, [kilogram, meter, second])
++print(f"convert_to(3*newton, [kilogram, meter, second]) = {result}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..dab43dcdd7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,30 @@
++from sympy.physics.units import joule, second, convert_to, kg, m, s, newton
++from sympy import symbols
++
++print("=== Testing edge cases ===")
++
++# Test with expressions involving numbers
++result = convert_to(5*joule*second, joule)
++print(f"convert_to(5*joule*second, joule) = {result}")
++print(f"Original returned? {result == 5*joule*second}")
++print()
++
++# Test with more complex expressions
++result = convert_to(joule*second**2, joule*second)
++print(f"convert_to(joule*second**2, joule*second) = {result}")
++print(f"Original returned? {result == joule*second**2}")
++print()
++
++# Test with compatible complex expressions
++result = convert_to(newton*m*second, joule*second)
++print(f"convert_to(newton*m*second, joule*second) = {result}")
++print(f"Conversion successful? {result != newton*m*second}")
++print()
++
++# Test with powers
++result = convert_to(joule**2, joule)
++print(f"convert_to(joule**2, joule) = {result}")
++print(f"Original returned? {result == joule**2}")
++print()
++
++print("All edge case tests completed!")

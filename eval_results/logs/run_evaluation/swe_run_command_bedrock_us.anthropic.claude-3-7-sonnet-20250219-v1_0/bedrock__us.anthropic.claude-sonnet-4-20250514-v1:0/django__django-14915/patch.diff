@@ -1,0 +1,348 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 5dcf923c12..bc7e6959e7 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1171,6 +1171,9 @@ class ModelChoiceIteratorValue:
+             other = other.value
+         return self.value == other
+ 
++    def __hash__(self):
++        return hash(self.value)
++
+ 
+ class ModelChoiceIterator:
+     def __init__(self, field):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1153cb7dcd
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++# Simulate the ModelChoiceIteratorValue class as it currently exists
++class ModelChoiceIteratorValue:
++    def __init__(self, value, instance):
++        self.value = value
++        self.instance = instance
++
++    def __str__(self):
++        return str(self.value)
++
++    def __eq__(self, other):
++        if isinstance(other, ModelChoiceIteratorValue):
++            other = other.value
++        return self.value == other
++
++# Test the issue
++def test_hashable():
++    # Create a ModelChoiceIteratorValue instance
++    choice_value = ModelChoiceIteratorValue(1, "some_instance")
++    
++    # Try to use it as a dictionary key (this should fail)
++    test_dict = {1: ['first_name', 'last_name']}
++    
++    try:
++        # This line should raise TypeError: unhashable type: 'ModelChoiceIteratorValue'
++        result = choice_value in test_dict
++        print(f"Test passed unexpectedly: {result}")
++    except TypeError as e:
++        print(f"Expected error occurred: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    print("Testing ModelChoiceIteratorValue hashability...")
++    test_hashable()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..cba090f06c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++# Test edge cases for the fixed ModelChoiceIteratorValue class
++class ModelChoiceIteratorValue:
++    def __init__(self, value, instance):
++        self.value = value
++        self.instance = instance
++
++    def __str__(self):
++        return str(self.value)
++
++    def __eq__(self, other):
++        if isinstance(other, ModelChoiceIteratorValue):
++            other = other.value
++        return self.value == other
++
++    def __hash__(self):
++        return hash(self.value)
++
++def test_edge_cases():
++    print("Testing edge cases...")
++    
++    # Test with different value types
++    test_cases = [
++        (1, "integer"),
++        ("string", "string"),
++        (None, "None"),
++        ((1, 2), "tuple"),
++        (1.5, "float"),
++    ]
++    
++    for value, description in test_cases:
++        try:
++            choice_value = ModelChoiceIteratorValue(value, f"instance_for_{description}")
++            
++            # Test hashability
++            hash_val = hash(choice_value)
++            print(f"✓ {description}: hash = {hash_val}")
++            
++            # Test as dict key
++            test_dict = {choice_value: f"value_for_{description}"}
++            print(f"✓ {description}: can be used as dict key")
++            
++            # Test equality
++            choice_value2 = ModelChoiceIteratorValue(value, "different_instance")
++            print(f"✓ {description}: equality works = {choice_value == choice_value2}")
++            
++        except Exception as e:
++            print(f"✗ {description}: failed with {e}")
++            return False
++    
++    # Test the original use case from the PR
++    print("\nTesting original PR use case...")
++    choice_value = ModelChoiceIteratorValue(1, "some_model_instance")
++    show_fields = {1: ['first_name', 'last_name'], 2: ['email']}
++    
++    try:
++        if choice_value in show_fields:
++            print("✓ Original use case: choice_value in show_fields works!")
++        else:
++            print("✓ Original use case: choice_value not in show_fields (expected)")
++        return True
++    except Exception as e:
++        print(f"✗ Original use case failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_edge_cases()
++    if success:
++        print("\n🎉 All edge case tests passed!")
++    else:
++        print("\n❌ Some edge case tests failed.")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..e311acc43e
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++
++# Import the fixed ModelChoiceIteratorValue from Django
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.forms.models import ModelChoiceIteratorValue
++
++def test_hashable_fixed():
++    # Create a ModelChoiceIteratorValue instance
++    choice_value = ModelChoiceIteratorValue(1, "some_instance")
++    
++    # Try to use it as a dictionary key (this should work now)
++    test_dict = {1: ['first_name', 'last_name']}
++    
++    try:
++        # This should work now
++        result = choice_value in test_dict
++        print(f"✓ Test passed: choice_value in test_dict = {result}")
++        
++        # Test using it as a dictionary key
++        hash_test = {choice_value: "test_value"}
++        print(f"✓ Test passed: Can use as dict key: {hash_test}")
++        
++        # Test hash consistency
++        choice_value2 = ModelChoiceIteratorValue(1, "different_instance")
++        print(f"✓ Test passed: Hash consistency: hash(choice_value) == hash(choice_value2) = {hash(choice_value) == hash(choice_value2)}")
++        
++        # Test equality still works
++        print(f"✓ Test passed: Equality works: choice_value == choice_value2 = {choice_value == choice_value2}")
++        print(f"✓ Test passed: Equality with int: choice_value == 1 = {choice_value == 1}")
++        
++        return True
++        
++    except Exception as e:
++        print(f"✗ Test failed with error: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing fixed ModelChoiceIteratorValue hashability...")
++    success = test_hashable_fixed()
++    if success:
++        print("\n🎉 All tests passed! The fix works correctly.")
++    else:
++        print("\n❌ Tests failed.")
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 0000000000..818469a087
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++# Test the fixed ModelChoiceIteratorValue class directly
++class ModelChoiceIteratorValue:
++    def __init__(self, value, instance):
++        self.value = value
++        self.instance = instance
++
++    def __str__(self):
++        return str(self.value)
++
++    def __eq__(self, other):
++        if isinstance(other, ModelChoiceIteratorValue):
++            other = other.value
++        return self.value == other
++
++    def __hash__(self):
++        return hash(self.value)
++
++def test_hashable_fixed():
++    # Create a ModelChoiceIteratorValue instance
++    choice_value = ModelChoiceIteratorValue(1, "some_instance")
++    
++    # Try to use it as a dictionary key (this should work now)
++    test_dict = {1: ['first_name', 'last_name']}
++    
++    try:
++        # This should work now
++        result = choice_value in test_dict
++        print(f"✓ Test passed: choice_value in test_dict = {result}")
++        
++        # Test using it as a dictionary key
++        hash_test = {choice_value: "test_value"}
++        print(f"✓ Test passed: Can use as dict key: {hash_test}")
++        
++        # Test hash consistency
++        choice_value2 = ModelChoiceIteratorValue(1, "different_instance")
++        print(f"✓ Test passed: Hash consistency: hash(choice_value) == hash(choice_value2) = {hash(choice_value) == hash(choice_value2)}")
++        
++        # Test equality still works
++        print(f"✓ Test passed: Equality works: choice_value == choice_value2 = {choice_value == choice_value2}")
++        print(f"✓ Test passed: Equality with int: choice_value == 1 = {choice_value == 1}")
++        
++        return True
++        
++    except Exception as e:
++        print(f"✗ Test failed with error: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing fixed ModelChoiceIteratorValue hashability...")
++    success = test_hashable_fixed()
++    if success:
++        print("\n🎉 All tests passed! The fix works correctly.")
++    else:
++        print("\n❌ Tests failed.")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..dfdf21ab18
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++
++# Test the exact scenario described in the PR
++class ModelChoiceIteratorValue:
++    def __init__(self, value, instance):
++        self.value = value
++        self.instance = instance
++
++    def __str__(self):
++        return str(self.value)
++
++    def __eq__(self, other):
++        if isinstance(other, ModelChoiceIteratorValue):
++            other = other.value
++        return self.value == other
++
++    def __hash__(self):
++        return hash(self.value)
++
++# Simulate the widget's create_option method from the PR
++class TestWidget:
++    def __init__(self):
++        self.show_fields = {1: ['first_name', 'last_name'], 2: ['email', 'phone']}
++    
++    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
++        # Simulate the super().create_option call
++        context = {'attrs': {}}
++        
++        if not value:
++            return context
++            
++        # This is the line that was failing in the PR
++        if value in self.show_fields:
++            import json
++            context['attrs']['data-fields'] = json.dumps(self.show_fields[value])
++            
++        return context
++
++def test_pr_scenario():
++    print("Testing the exact PR scenario...")
++    
++    widget = TestWidget()
++    
++    # Test with ModelChoiceIteratorValue (this was failing before)
++    choice_value = ModelChoiceIteratorValue(1, "some_model_instance")
++    
++    try:
++        result = widget.create_option("test", choice_value, "Test Label", False, 0)
++        print("✓ create_option with ModelChoiceIteratorValue succeeded")
++        print(f"✓ Result: {result}")
++        
++        # Test that it correctly found the value in show_fields
++        if 'data-fields' in result['attrs']:
++            print("✓ data-fields attribute was correctly added")
++            print(f"✓ data-fields value: {result['attrs']['data-fields']}")
++        else:
++            print("✗ data-fields attribute was not added")
++            return False
++            
++    except Exception as e:
++        print(f"✗ create_option failed with error: {e}")
++        return False
++    
++    # Test with regular integer (this was working before and should still work)
++    try:
++        result2 = widget.create_option("test", 2, "Test Label 2", False, 1)
++        print("✓ create_option with regular integer still works")
++        print(f"✓ Result: {result2}")
++        
++    except Exception as e:
++        print(f"✗ create_option with integer failed: {e}")
++        return False
++    
++    # Test with array scenario (this was working before and should still work)
++    allowed_values = [1, 2]
++    choice_value_for_array = ModelChoiceIteratorValue(1, "instance")
++    
++    try:
++        result3 = choice_value_for_array in allowed_values
++        print(f"✓ Array membership test works: {result3}")
++        
++    except Exception as e:
++        print(f"✗ Array membership test failed: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_pr_scenario()
++    if success:
++        print("\n🎉 PR scenario test passed! The issue is fixed.")
++    else:
++        print("\n❌ PR scenario test failed.")

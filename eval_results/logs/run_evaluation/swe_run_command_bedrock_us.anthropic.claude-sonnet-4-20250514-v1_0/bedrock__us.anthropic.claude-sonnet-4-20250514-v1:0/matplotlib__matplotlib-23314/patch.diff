@@ -1,0 +1,366 @@
+diff --git a/after_invisible.png b/after_invisible.png
+new file mode 100644
+index 0000000000..e1fbb85b1b
+Binary files /dev/null and b/after_invisible.png differ
+diff --git a/before_invisible.png b/before_invisible.png
+new file mode 100644
+index 0000000000..696e964c7f
+Binary files /dev/null and b/before_invisible.png differ
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..6ca48af516
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,77 @@
++import matplotlib.pyplot as plt
++import matplotlib
++matplotlib.use('Agg')
++
++def test_3d_visibility():
++    """Test that 3D axes visibility works correctly"""
++    
++    print("=== Testing 3D Axes Visibility Fix ===\n")
++    
++    # Test 1: Basic visibility with subplots
++    print("Test 1: Basic subplot visibility")
++    fig, (ax1, ax2) = plt.subplots(1, 2, subplot_kw={'projection': '3d'})
++    ax1.scatter([1], [1], [1], c='blue', s=100)
++    ax2.scatter([1], [1], [1], c='red', s=100)
++    
++    # Before setting invisible
++    print(f"Before: ax1.visible={ax1.get_visible()}, ax2.visible={ax2.get_visible()}")
++    
++    # Set ax1 invisible
++    ax1.set_visible(False)
++    print(f"After: ax1.visible={ax1.get_visible()}, ax2.visible={ax2.get_visible()}")
++    
++    # Test drawing
++    from matplotlib.backends.backend_agg import FigureCanvasAgg
++    canvas = FigureCanvasAgg(fig)
++    renderer = canvas.get_renderer()
++    
++    # This should return early and not draw anything
++    result1 = ax1.draw(renderer)
++    result2 = ax2.draw(renderer)
++    
++    print(f"ax1.draw() result: {result1} (should be None)")
++    print(f"ax2.draw() result: {result2} (should be None)")
++    
++    plt.savefig('test1_visibility.png')
++    plt.close()
++    
++    # Test 2: Single 3D axes
++    print("\nTest 2: Single 3D axes visibility")
++    fig = plt.figure()
++    ax = fig.add_subplot(111, projection='3d')
++    ax.plot([1, 2, 3], [1, 2, 3], [1, 2, 3])
++    
++    print(f"Before: ax.visible={ax.get_visible()}")
++    ax.set_visible(False)
++    print(f"After: ax.visible={ax.get_visible()}")
++    
++    canvas = FigureCanvasAgg(fig)
++    renderer = canvas.get_renderer()
++    result = ax.draw(renderer)
++    print(f"ax.draw() result: {result} (should be None)")
++    
++    plt.savefig('test2_single_axis.png')
++    plt.close()
++    
++    # Test 3: Toggle visibility
++    print("\nTest 3: Toggle visibility")
++    fig = plt.figure()
++    ax = fig.add_subplot(111, projection='3d')
++    ax.scatter([1, 2], [1, 2], [1, 2])
++    
++    canvas = FigureCanvasAgg(fig)
++    renderer = canvas.get_renderer()
++    
++    # Visible -> Invisible -> Visible
++    states = [True, False, True]
++    for i, visible in enumerate(states):
++        ax.set_visible(visible)
++        result = ax.draw(renderer)
++        print(f"State {i+1}: visible={visible}, draw() result={result}")
++    
++    plt.close()
++    
++    print("\n=== All tests completed ===")
++
++if __name__ == "__main__":
++    test_3d_visibility()
+diff --git a/lib/mpl_toolkits/mplot3d/axes3d.py b/lib/mpl_toolkits/mplot3d/axes3d.py
+index 9db44b7994..5479bc1af0 100644
+--- a/lib/mpl_toolkits/mplot3d/axes3d.py
++++ b/lib/mpl_toolkits/mplot3d/axes3d.py
+@@ -387,6 +387,8 @@ class Axes3D(Axes):
+ 
+     @martist.allow_rasterization
+     def draw(self, renderer):
++        if not self.get_visible():
++            return
+         self._unstale_viewLim()
+ 
+         # draw the background patch
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..89a1a6d15b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,12 @@
++import matplotlib.pyplot as plt
++from matplotlib.gridspec import GridSpec
++
++fig, (ax1, ax2) = plt.subplots(1, 2, subplot_kw={'projection': '3d'})
++ax1.scatter(1,1,1)
++ax2.scatter(1,1,1, c='r')
++ax1.set_visible(False)
++
++# Save the figure to check if ax1 is actually hidden
++plt.savefig('test_output.png')
++print("Figure saved. ax1.get_visible() =", ax1.get_visible())
++print("ax2.get_visible() =", ax2.get_visible())
+diff --git a/simple_visibility_test.py b/simple_visibility_test.py
+new file mode 100644
+index 0000000000..4a6907d251
+--- /dev/null
++++ b/simple_visibility_test.py
+@@ -0,0 +1,38 @@
++import matplotlib.pyplot as plt
++import matplotlib
++matplotlib.use('Agg')
++
++# Create a simple test
++fig, (ax1, ax2) = plt.subplots(1, 2, subplot_kw={'projection': '3d'})
++ax1.scatter([1], [1], [1], s=100, c='blue')
++ax2.scatter([1], [1], [1], s=100, c='red')
++
++# Test before setting invisible
++plt.savefig('before_invisible.png', dpi=100)
++print("Before setting invisible - both axes should be visible")
++
++# Set ax1 invisible
++ax1.set_visible(False)
++plt.savefig('after_invisible.png', dpi=100)
++print("After setting ax1 invisible - only ax2 should be visible")
++
++# Let's also test by manually calling draw
++import io
++from matplotlib.backends.backend_agg import FigureCanvasAgg
++
++# Test the draw method directly
++canvas = FigureCanvasAgg(fig)
++renderer = canvas.get_renderer()
++
++print(f"\nDirect draw test:")
++print(f"ax1.get_visible() = {ax1.get_visible()}")
++print(f"ax2.get_visible() = {ax2.get_visible()}")
++
++# Try to draw ax1 directly
++try:
++    ax1.draw(renderer)
++    print("ax1.draw() completed (this should not happen if invisible)")
++except Exception as e:
++    print(f"ax1.draw() failed or returned early: {e}")
++
++plt.close('all')
+diff --git a/test1_visibility.png b/test1_visibility.png
+new file mode 100644
+index 0000000000..e1fbb85b1b
+Binary files /dev/null and b/test1_visibility.png differ
+diff --git a/test2_single_axis.png b/test2_single_axis.png
+new file mode 100644
+index 0000000000..e2f4fdc8dd
+Binary files /dev/null and b/test2_single_axis.png differ
+diff --git a/test_normal_functionality.png b/test_normal_functionality.png
+new file mode 100644
+index 0000000000..ecb6ceafe2
+Binary files /dev/null and b/test_normal_functionality.png differ
+diff --git a/test_normal_functionality.py b/test_normal_functionality.py
+new file mode 100644
+index 0000000000..ccab5835a1
+--- /dev/null
++++ b/test_normal_functionality.py
+@@ -0,0 +1,64 @@
++import matplotlib.pyplot as plt
++import matplotlib
++matplotlib.use('Agg')
++
++def test_normal_3d_functionality():
++    """Test that normal 3D functionality still works after the fix"""
++    
++    print("=== Testing Normal 3D Functionality ===\n")
++    
++    # Test various 3D plot types with visible axes
++    fig = plt.figure(figsize=(12, 8))
++    
++    # Test 1: Scatter plot
++    ax1 = fig.add_subplot(221, projection='3d')
++    ax1.scatter([1, 2, 3], [1, 2, 3], [1, 2, 3], c=['r', 'g', 'b'])
++    ax1.set_title('Scatter Plot')
++    print(f"Scatter plot: visible={ax1.get_visible()}")
++    
++    # Test 2: Line plot
++    ax2 = fig.add_subplot(222, projection='3d')
++    ax2.plot([1, 2, 3, 4], [1, 4, 2, 3], [1, 2, 3, 4])
++    ax2.set_title('Line Plot')
++    print(f"Line plot: visible={ax2.get_visible()}")
++    
++    # Test 3: Surface plot
++    ax3 = fig.add_subplot(223, projection='3d')
++    import numpy as np
++    x = np.linspace(-1, 1, 10)
++    y = np.linspace(-1, 1, 10)
++    X, Y = np.meshgrid(x, y)
++    Z = X**2 + Y**2
++    ax3.plot_surface(X, Y, Z, alpha=0.7)
++    ax3.set_title('Surface Plot')
++    print(f"Surface plot: visible={ax3.get_visible()}")
++    
++    # Test 4: Mixed visibility
++    ax4 = fig.add_subplot(224, projection='3d')
++    ax4.scatter([1, 2], [1, 2], [1, 2])
++    ax4.set_title('This should be invisible')
++    ax4.set_visible(False)  # Make this one invisible
++    print(f"Mixed test: visible={ax4.get_visible()}")
++    
++    # Save the figure
++    plt.tight_layout()
++    plt.savefig('test_normal_functionality.png', dpi=100)
++    
++    # Test drawing each axes
++    from matplotlib.backends.backend_agg import FigureCanvasAgg
++    canvas = FigureCanvasAgg(fig)
++    renderer = canvas.get_renderer()
++    
++    results = []
++    for i, ax in enumerate([ax1, ax2, ax3, ax4], 1):
++        result = ax.draw(renderer)
++        results.append(result)
++        print(f"ax{i}.draw() result: {result}")
++    
++    plt.close()
++    
++    print(f"\nAll axes drew successfully. Results: {results}")
++    print("Normal 3D functionality test completed successfully!")
++
++if __name__ == "__main__":
++    test_normal_3d_functionality()
+diff --git a/test_output.png b/test_output.png
+new file mode 100644
+index 0000000000..02ff97e91f
+Binary files /dev/null and b/test_output.png differ
+diff --git a/test_visibility.png b/test_visibility.png
+new file mode 100644
+index 0000000000..b2b96ab1c5
+Binary files /dev/null and b/test_visibility.png differ
+diff --git a/test_visibility_fix.py b/test_visibility_fix.py
+new file mode 100644
+index 0000000000..410aa94b7f
+--- /dev/null
++++ b/test_visibility_fix.py
+@@ -0,0 +1,62 @@
++import matplotlib.pyplot as plt
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend
++
++# Test 1: Basic visibility test
++fig, (ax1, ax2) = plt.subplots(1, 2, subplot_kw={'projection': '3d'})
++ax1.scatter(1, 1, 1)
++ax2.scatter(1, 1, 1, c='r')
++ax1.set_visible(False)
++
++# Save and check
++plt.savefig('test_visibility.png', dpi=50)
++print("Test 1 - Basic visibility:")
++print(f"ax1.get_visible() = {ax1.get_visible()}")
++print(f"ax2.get_visible() = {ax2.get_visible()}")
++
++# Test 2: Check if draw method is actually being called
++class TestAxes3D:
++    def __init__(self):
++        self.draw_called = False
++        
++    def test_draw_method(self):
++        fig = plt.figure()
++        ax = fig.add_subplot(111, projection='3d')
++        ax.scatter(1, 1, 1)
++        
++        # Monkey patch to track if draw is called
++        original_draw = ax.draw
++        def tracked_draw(renderer):
++            self.draw_called = True
++            return original_draw(renderer)
++        ax.draw = tracked_draw
++        
++        # Test visible case
++        ax.set_visible(True)
++        self.draw_called = False
++        fig.canvas.draw()
++        visible_draw_called = self.draw_called
++        
++        # Test invisible case
++        ax.set_visible(False)
++        self.draw_called = False
++        fig.canvas.draw()
++        invisible_draw_called = self.draw_called
++        
++        return visible_draw_called, invisible_draw_called
++
++tester = TestAxes3D()
++visible_called, invisible_called = tester.test_draw_method()
++
++print("\nTest 2 - Draw method behavior:")
++print(f"Draw called when visible=True: {visible_called}")
++print(f"Draw called when visible=False: {invisible_called}")
++
++if visible_called and not invisible_called:
++    print("SUCCESS: Visibility fix is working correctly!")
++elif visible_called and invisible_called:
++    print("ISSUE: Draw method is still being called when invisible")
++else:
++    print("UNEXPECTED: Draw method behavior is unexpected")
++
++plt.close('all')
+diff --git a/test_with_reload.py b/test_with_reload.py
+new file mode 100644
+index 0000000000..097413333a
+--- /dev/null
++++ b/test_with_reload.py
+@@ -0,0 +1,36 @@
++import sys
++import importlib
++
++# Remove any cached modules
++modules_to_remove = [k for k in sys.modules.keys() if 'mplot3d' in k or 'matplotlib' in k]
++for module in modules_to_remove:
++    if module in sys.modules:
++        del sys.modules[module]
++
++# Now import fresh
++import matplotlib.pyplot as plt
++import matplotlib
++matplotlib.use('Agg')
++
++# Create test
++fig, (ax1, ax2) = plt.subplots(1, 2, subplot_kw={'projection': '3d'})
++ax1.scatter([1], [1], [1], s=100, c='blue')
++ax2.scatter([1], [1], [1], s=100, c='red')
++
++# Set ax1 invisible
++ax1.set_visible(False)
++
++# Test direct draw
++from matplotlib.backends.backend_agg import FigureCanvasAgg
++canvas = FigureCanvasAgg(fig)
++renderer = canvas.get_renderer()
++
++print(f"ax1.get_visible() = {ax1.get_visible()}")
++print(f"ax2.get_visible() = {ax2.get_visible()}")
++
++# Test if draw returns early
++print("Testing ax1.draw() with invisible axes...")
++result = ax1.draw(renderer)
++print(f"ax1.draw() returned: {result}")
++
++plt.close('all')

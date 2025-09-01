@@ -1,0 +1,183 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..632bddabfa
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,24 @@
++from sympy import *
++
++print("=== Final verification of the original issue ===")
++n, i = symbols('n, i', integer=True)
++A = MatrixSymbol('A', 1, 1)
++B = MatrixSymbol('B', n, 1)
++C = BlockMatrix([[A], [B]])
++
++print('Original problematic case:')
++print('C[i, 0] should NOT simplify to (A)[i, 0]')
++result = C[i, 0]
++pprint(result)
++
++# Verify it's not the wrong result
++print('\nVerification:')
++print('Type of result:', type(result))
++print('Is it a MatrixElement?', hasattr(result, 'parent'))
++if hasattr(result, 'parent'):
++    print('Parent matrix is the BlockMatrix:', result.parent == C)
++    print('Indices are preserved:', result.i == i, result.j == 0)
++
++# Test that concrete indices still work
++print('\nConcrete indices still work:')
++print('C[0, 0] =', C[0, 0])  # Should be A[0, 0]
+diff --git a/original_entry.txt b/original_entry.txt
+new file mode 100644
+index 0000000000..413f995230
+--- /dev/null
++++ b/original_entry.txt
+@@ -0,0 +1,16 @@
++    def _entry(self, i, j, **kwargs):
++        # Find row entry
++        for row_block, numrows in enumerate(self.rowblocksizes):
++            if (i < numrows) != False:
++                break
++            else:
++                i -= numrows
++        for col_block, numcols in enumerate(self.colblocksizes):
++            if (j < numcols) != False:
++                break
++            else:
++                j -= numcols
++        return self.blocks[row_block, col_block][i, j]
++
++    @property
++    def is_Identity(self):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..a406099c31
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,9 @@
++from sympy import *
++n, i = symbols('n, i', integer=True)
++A = MatrixSymbol('A', 1, 1)
++B = MatrixSymbol('B', n, 1)
++C = BlockMatrix([[A], [B]])
++print('C is')
++pprint(C)
++print('C[i, 0] is')
++pprint(C[i, 0])
+diff --git a/sympy/matrices/expressions/blockmatrix.py b/sympy/matrices/expressions/blockmatrix.py
+index b821c42845..523b3fdfd7 100644
+--- a/sympy/matrices/expressions/blockmatrix.py
++++ b/sympy/matrices/expressions/blockmatrix.py
+@@ -233,7 +233,16 @@ def transpose(self):
+         return self._eval_transpose()
+ 
+     def _entry(self, i, j, **kwargs):
++        from sympy.matrices.expressions.matexpr import MatrixElement
++        from sympy import ask, Q
++        
++        # If indices are not concrete integers, return unevaluated MatrixElement
++        if not (ask(Q.integer(i)) and ask(Q.integer(j)) and 
++                ask(Q.nonnegative(i)) and ask(Q.nonnegative(j))):
++            return MatrixElement(self, i, j)
++        
+         # Find row entry
++        orig_i, orig_j = i, j
+         for row_block, numrows in enumerate(self.rowblocksizes):
+             if (i < numrows) != False:
+                 break
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..527cb53a64
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,16 @@
++from sympy import *
++
++# Test edge case: Can we determine the block even with symbolic indices?
++print("=== Edge case: Symbolic index but determinable block ===")
++A = MatrixSymbol('A', 2, 2)
++B = MatrixSymbol('B', 3, 2)
++C = BlockMatrix([[A], [B]])
++i = symbols('i', integer=True)
++
++# Test with concrete row index that clearly falls in first block
++print('C[0, i] should potentially be evaluable to A[0, i] if i is valid')
++pprint(C[0, i])
++
++# Test with concrete row index that clearly falls in second block  
++print('C[3, i] should potentially be evaluable to B[1, i] if i is valid')
++pprint(C[3, i])
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..86b3f374a1
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,40 @@
++from sympy import *
++
++# Test case 1: Original issue - symbolic indices
++print("=== Test 1: Symbolic indices ===")
++n, i = symbols('n, i', integer=True)
++A = MatrixSymbol('A', 1, 1)
++B = MatrixSymbol('B', n, 1)
++C = BlockMatrix([[A], [B]])
++print('C is')
++pprint(C)
++print('C[i, 0] is')
++pprint(C[i, 0])
++print()
++
++# Test case 2: Concrete indices that should work
++print("=== Test 2: Concrete indices ===")
++print('C[0, 0] is (should be A[0, 0])')
++pprint(C[0, 0])
++print()
++
++# Test case 3: Concrete indices for second block
++print("=== Test 3: Concrete indices for second block ===")
++A2 = MatrixSymbol('A2', 2, 2)
++B2 = MatrixSymbol('B2', 3, 2)
++C2 = BlockMatrix([[A2], [B2]])
++print('C2 is')
++pprint(C2)
++print('C2[0, 0] is (should be A2[0, 0])')
++pprint(C2[0, 0])
++print('C2[2, 0] is (should be B2[0, 0])')
++pprint(C2[2, 0])
++print('C2[3, 1] is (should be B2[1, 1])')
++pprint(C2[3, 1])
++print()
++
++# Test case 4: Mixed symbolic and concrete
++print("=== Test 4: Mixed indices ===")
++j = symbols('j', integer=True)
++print('C2[2, j] is (should be unevaluated since j is symbolic)')
++pprint(C2[2, j])
+diff --git a/test_regression.py b/test_regression.py
+new file mode 100644
+index 0000000000..7e005f4262
+--- /dev/null
++++ b/test_regression.py
+@@ -0,0 +1,21 @@
++from sympy import *
++
++# Test various BlockMatrix configurations to ensure no regressions
++print("=== Regression Test 1: 2x2 block matrix ===")
++A = MatrixSymbol('A', 2, 2)
++B = MatrixSymbol('B', 2, 3)
++C = MatrixSymbol('C', 3, 2)
++D = MatrixSymbol('D', 3, 3)
++M = BlockMatrix([[A, B], [C, D]])
++print('M is')
++pprint(M)
++print('M[0, 0] =', M[0, 0])  # Should be A[0,0]
++print('M[1, 1] =', M[1, 1])  # Should be A[1,1]
++print('M[0, 2] =', M[0, 2])  # Should be B[0,0]
++print('M[2, 0] =', M[2, 0])  # Should be C[0,0]
++print('M[3, 3] =', M[3, 3])  # Should be D[1,1]
++
++print("\n=== Regression Test 2: Symbolic indices ===")
++i, j = symbols('i j', integer=True)
++print('M[i, j] =')
++pprint(M[i, j])  # Should be unevaluated

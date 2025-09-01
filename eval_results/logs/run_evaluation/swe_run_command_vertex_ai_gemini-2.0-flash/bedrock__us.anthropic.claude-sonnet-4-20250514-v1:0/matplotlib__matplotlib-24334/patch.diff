@@ -1,0 +1,293 @@
+diff --git a/lib/matplotlib/axis.py b/lib/matplotlib/axis.py
+index af0815d41d..2d9f706bf6 100644
+--- a/lib/matplotlib/axis.py
++++ b/lib/matplotlib/axis.py
+@@ -2021,6 +2021,23 @@ class Axis(martist.Artist):
+         other limits, you should set the limits explicitly after setting the
+         ticks.
+         """
++        # Validate kwargs behavior according to docstring
++        if kwargs:
++            if labels is None:
++                # Create a dummy Text object to validate kwargs first
++                dummy_text = mtext.Text()
++                try:
++                    dummy_text._internal_update(kwargs)
++                except Exception as e:
++                    # Re-raise with a more specific error message for invalid properties
++                    raise type(e)(str(e).replace("Text.set()", "Axis.set_ticks()")) from None
++                # If kwargs are valid Text properties but no labels provided, raise error
++                raise ValueError(
++                    "Text properties can only be used when labels are provided. "
++                    "Use tick_params() to modify tick appearance without setting labels.")
++            # If labels is provided, validation will happen in set_ticklabels
++        
++        result = self._set_tick_locations(ticks, minor=minor)
+         result = self._set_tick_locations(ticks, minor=minor)
+         if labels is not None:
+             self.set_ticklabels(labels, minor=minor, **kwargs)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..558005a4f1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,34 @@
++import matplotlib.pyplot as plt
++import matplotlib.axes
++
++# Test case from the PR description
++fig, ax = plt.subplots()
++
++# This should validate kwargs but currently doesn't
++# The 'xticklabels' parameter is invalid but gets silently ignored
++try:
++    ax.set_xticks([0, 1], xticklabels=["a", "b"])  # Invalid kwarg should be caught
++    print("ERROR: Invalid kwarg 'xticklabels' was not caught!")
++except Exception as e:
++    print(f"GOOD: Caught error as expected: {e}")
++
++# Test with valid Text properties but no labels - should validate
++try:
++    ax.set_xticks([0, 1], fontsize=12, color='red')  # Valid Text properties but no labels
++    print("WARNING: Valid Text properties passed without labels - should this be allowed?")
++except Exception as e:
++    print(f"Caught error: {e}")
++
++# Test with labels and valid kwargs - should work
++try:
++    ax.set_xticks([0, 1], labels=["a", "b"], fontsize=12, color='red')
++    print("GOOD: Valid labels with valid Text properties worked")
++except Exception as e:
++    print(f"ERROR: Valid case failed: {e}")
++
++# Test with labels and invalid kwargs - should fail
++try:
++    ax.set_xticks([0, 1], labels=["a", "b"], invalid_param="test")
++    print("ERROR: Invalid kwarg with labels was not caught!")
++except Exception as e:
++    print(f"GOOD: Invalid kwarg with labels was caught: {e}")
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..7d0c56c5de
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,26 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("Testing basic matplotlib functionality still works:")
++
++# Test basic plotting still works
++fig, ax = plt.subplots()
++x = np.linspace(0, 10, 100)
++y = np.sin(x)
++ax.plot(x, y)
++
++# Test basic tick operations still work
++ax.set_xticks([0, 5, 10])
++ax.set_yticks([-1, 0, 1])
++ax.set_xticks([0, 2.5, 5, 7.5, 10], labels=['0', '2.5', '5', '7.5', '10'])
++ax.set_yticks([-1, 0, 1], labels=['-1', '0', '1'])
++
++# Test tick_params still works (alternative to kwargs)
++ax.tick_params(axis='x', labelsize=12, colors='red')
++ax.tick_params(axis='y', labelsize=10, colors='blue')
++
++print("GOOD: All basic functionality still works!")
++
++# Test that we can still create plots and save them
++plt.savefig('/tmp/test_plot.png', dpi=50, bbox_inches='tight')
++print("GOOD: Plot saved successfully!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..984b152f59
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,38 @@
++import matplotlib.pyplot as plt
++import matplotlib.text as mtext
++
++# Test what Text properties are valid
++dummy_text = mtext.Text()
++print("Testing valid Text properties:")
++
++valid_props = ['fontsize', 'color', 'fontweight', 'fontfamily', 'alpha', 'rotation']
++for prop in valid_props:
++    try:
++        dummy_text.set(**{prop: 'test_value'})
++        print(f"  {prop}: VALID")
++    except Exception as e:
++        print(f"  {prop}: INVALID - {e}")
++
++print("\nTesting current behavior:")
++fig, ax = plt.subplots()
++
++# Test 1: Invalid kwarg without labels (should fail)
++try:
++    ax.set_xticks([0, 1], invalid_kwarg="test")
++    print("ERROR: Invalid kwarg was not caught!")
++except Exception as e:
++    print(f"GOOD: Invalid kwarg caught: {type(e).__name__}")
++
++# Test 2: Valid Text properties without labels (current behavior)
++try:
++    ax.set_xticks([0, 1], fontsize=12)
++    print("INFO: Valid Text properties without labels are accepted")
++except Exception as e:
++    print(f"INFO: Valid Text properties without labels rejected: {type(e).__name__}")
++
++# Test 3: Valid Text properties with labels (should work)
++try:
++    ax.set_xticks([0, 1], labels=["a", "b"], fontsize=12)
++    print("GOOD: Valid Text properties with labels work")
++except Exception as e:
++    print(f"ERROR: Valid case failed: {type(e).__name__}")
+diff --git a/test_error_messages.py b/test_error_messages.py
+new file mode 100644
+index 0000000000..c0e4abee65
+--- /dev/null
++++ b/test_error_messages.py
+@@ -0,0 +1,25 @@
++import matplotlib.pyplot as plt
++
++print("Testing error message clarity:")
++
++fig, ax = plt.subplots()
++
++# Test 1: Invalid kwarg without labels
++try:
++    ax.set_xticks([0, 1], xticklabels=["a", "b"])
++except Exception as e:
++    print(f"Invalid kwarg error: {e}")
++
++# Test 2: Valid kwarg without labels  
++try:
++    ax.set_xticks([0, 1], fontsize=12)
++except Exception as e:
++    print(f"Valid kwarg without labels error: {e}")
++
++# Test 3: Invalid kwarg with labels
++try:
++    ax.set_xticks([0, 1], labels=["a", "b"], invalid_param="test")
++except Exception as e:
++    print(f"Invalid kwarg with labels error: {e}")
++
++print("Error message tests completed!")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..175134e6ef
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,76 @@
++import matplotlib.pyplot as plt
++
++print("Testing comprehensive behavior of set_xticks and set_yticks:")
++
++fig, ax = plt.subplots()
++
++# Test 1: Invalid kwargs without labels should be caught
++test_cases = [
++    ("set_xticks", lambda: ax.set_xticks([0, 1], invalid_kwarg="test")),
++    ("set_yticks", lambda: ax.set_yticks([0, 1], invalid_kwarg="test")),
++]
++
++for name, func in test_cases:
++    try:
++        func()
++        print(f"ERROR: {name} with invalid kwarg was not caught!")
++    except Exception as e:
++        print(f"GOOD: {name} with invalid kwarg caught: {type(e).__name__}")
++
++# Test 2: Valid Text properties without labels should be rejected
++test_cases = [
++    ("set_xticks", lambda: ax.set_xticks([0, 1], fontsize=12)),
++    ("set_yticks", lambda: ax.set_yticks([0, 1], color='red')),
++]
++
++for name, func in test_cases:
++    try:
++        func()
++        print(f"ERROR: {name} with valid kwargs but no labels was not caught!")
++    except ValueError as e:
++        print(f"GOOD: {name} with valid kwargs but no labels rejected")
++    except Exception as e:
++        print(f"ERROR: {name} unexpected error: {type(e).__name__}: {e}")
++
++# Test 3: Valid Text properties with labels should work
++test_cases = [
++    ("set_xticks", lambda: ax.set_xticks([0, 1], labels=["a", "b"], fontsize=12)),
++    ("set_yticks", lambda: ax.set_yticks([0, 1], labels=["c", "d"], color='red')),
++]
++
++for name, func in test_cases:
++    try:
++        func()
++        print(f"GOOD: {name} with valid kwargs and labels worked")
++    except Exception as e:
++        print(f"ERROR: {name} with valid case failed: {type(e).__name__}: {e}")
++
++# Test 4: Invalid kwargs with labels should be caught
++test_cases = [
++    ("set_xticks", lambda: ax.set_xticks([0, 1], labels=["a", "b"], invalid_kwarg="test")),
++    ("set_yticks", lambda: ax.set_yticks([0, 1], labels=["c", "d"], invalid_kwarg="test")),
++]
++
++for name, func in test_cases:
++    try:
++        func()
++        print(f"ERROR: {name} with invalid kwarg and labels was not caught!")
++    except Exception as e:
++        print(f"GOOD: {name} with invalid kwarg and labels caught: {type(e).__name__}")
++
++# Test 5: No kwargs should work fine
++test_cases = [
++    ("set_xticks", lambda: ax.set_xticks([0, 1])),
++    ("set_yticks", lambda: ax.set_yticks([0, 1])),
++    ("set_xticks with labels", lambda: ax.set_xticks([0, 1], labels=["a", "b"])),
++    ("set_yticks with labels", lambda: ax.set_yticks([0, 1], labels=["c", "d"])),
++]
++
++for name, func in test_cases:
++    try:
++        func()
++        print(f"GOOD: {name} without kwargs worked")
++    except Exception as e:
++        print(f"ERROR: {name} without kwargs failed: {type(e).__name__}: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_minor_ticks.py b/test_minor_ticks.py
+new file mode 100644
+index 0000000000..544b51a929
+--- /dev/null
++++ b/test_minor_ticks.py
+@@ -0,0 +1,30 @@
++import matplotlib.pyplot as plt
++
++print("Testing minor ticks behavior:")
++
++fig, ax = plt.subplots()
++
++# Test minor ticks with invalid kwargs
++try:
++    ax.set_xticks([0, 1], minor=True, invalid_kwarg="test")
++    print("ERROR: Minor ticks with invalid kwarg was not caught!")
++except Exception as e:
++    print(f"GOOD: Minor ticks with invalid kwarg caught: {type(e).__name__}")
++
++# Test minor ticks with valid kwargs but no labels
++try:
++    ax.set_xticks([0, 1], minor=True, fontsize=12)
++    print("ERROR: Minor ticks with valid kwargs but no labels was not caught!")
++except ValueError as e:
++    print("GOOD: Minor ticks with valid kwargs but no labels rejected")
++except Exception as e:
++    print(f"ERROR: Minor ticks unexpected error: {type(e).__name__}: {e}")
++
++# Test minor ticks with valid kwargs and labels
++try:
++    ax.set_xticks([0, 1], labels=["a", "b"], minor=True, fontsize=12)
++    print("GOOD: Minor ticks with valid kwargs and labels worked")
++except Exception as e:
++    print(f"ERROR: Minor ticks with valid case failed: {type(e).__name__}: {e}")
++
++print("Minor ticks tests completed!")

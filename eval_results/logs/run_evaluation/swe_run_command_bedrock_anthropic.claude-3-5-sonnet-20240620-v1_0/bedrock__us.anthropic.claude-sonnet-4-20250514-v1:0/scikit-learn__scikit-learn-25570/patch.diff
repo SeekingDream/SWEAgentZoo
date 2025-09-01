@@ -1,0 +1,604 @@
+diff --git a/debug_fit_transform.py b/debug_fit_transform.py
+new file mode 100644
+index 000000000..76f49b101
+--- /dev/null
++++ b/debug_fit_transform.py
+@@ -0,0 +1,73 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++# Exact reproduction from the PR
++X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                 columns=["a", "b", "c", "d"])
++y = np.array([0, 1])
++categorical_features = []
++numerical_features = ["a", "b", "c"]
++
++ct = ColumnTransformer([
++    ('categorical', 'passthrough', categorical_features),
++    ('numerical', Pipeline([("scaler", RobustScaler()),
++                           ("imputer", SimpleImputer(strategy="median"))
++                           ]), numerical_features),
++], remainder='drop')
++
++# Set pandas output before fitting
++ct.set_output(transform="pandas")
++
++print("=== Debugging fit_transform directly ===")
++
++# Let's monkey patch _hstack to see what's happening
++original_hstack = ct._hstack
++
++def debug_hstack(self, Xs):
++    print(f"DEBUG _hstack called with {len(Xs)} Xs")
++    for i, x in enumerate(Xs):
++        if hasattr(x, 'columns'):
++            print(f"  Xs[{i}]: shape={x.shape}, columns={list(x.columns)}")
++        else:
++            print(f"  Xs[{i}]: shape={x.shape}, type={type(x)}")
++    
++    # Check the problematic part
++    from sklearn.utils._set_output import _get_output_config
++    config = _get_output_config("transform", self)
++    if config["dense"] == "pandas" and all(hasattr(X, "iloc") for X in Xs):
++        print("  Pandas output path taken")
++        
++        if not self.verbose_feature_names_out:
++            print("  verbose_feature_names_out=False, returning early")
++            pd = __import__('pandas')
++            return pd.concat(Xs, axis=1)
++        
++        transformer_names = [
++            t[0] for t in self._iter(fitted=True, replace_strings=True)
++        ]
++        feature_names_outs = [X.columns for X in Xs]
++        print(f"  transformer_names: {transformer_names} (len={len(transformer_names)})")
++        print(f"  feature_names_outs: {feature_names_outs} (len={len(feature_names_outs)})")
++        
++        if len(transformer_names) != len(feature_names_outs):
++            print(f"  ERROR: Length mismatch!")
++            return None
++    
++    return original_hstack(Xs)
++
++# Monkey patch
++ct._hstack = lambda Xs: debug_hstack(ct, Xs)
++
++try:
++    result = ct.fit_transform(X, y)
++    print("fit_transform succeeded!")
++    print(f"Result shape: {result.shape}")
++    print(f"Result columns: {list(result.columns)}")
++except Exception as e:
++    print(f"fit_transform failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/debug_hstack.py b/debug_hstack.py
+new file mode 100644
+index 000000000..20ccd2b0b
+--- /dev/null
++++ b/debug_hstack.py
+@@ -0,0 +1,61 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++# Exact reproduction from the PR
++X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                 columns=["a", "b", "c", "d"])
++y = np.array([0, 1])
++categorical_features = []
++numerical_features = ["a", "b", "c"]
++
++ct = ColumnTransformer([
++    ('categorical', 'passthrough', categorical_features),
++    ('numerical', Pipeline([("scaler", RobustScaler()),
++                           ("imputer", SimpleImputer(strategy="median"))
++                           ]), numerical_features),
++], remainder='drop')
++
++# Set pandas output
++ct.set_output(transform="pandas")
++
++# Fit the transformer
++ct.fit(X, y)
++
++print("=== Debugging _hstack method ===")
++
++# Let's manually call the problematic parts
++from sklearn.pipeline import _transform_one
++
++# Get Xs like in transform method
++Xs = ct._fit_transform(
++    X,
++    None,
++    _transform_one,
++    fitted=True,
++    column_as_strings=False,
++)
++
++print(f"Number of Xs: {len(Xs)}")
++for i, x in enumerate(Xs):
++    if hasattr(x, 'columns'):
++        print(f"  Xs[{i}]: shape={x.shape}, columns={list(x.columns)}")
++    else:
++        print(f"  Xs[{i}]: shape={x.shape}, type={type(x)}")
++
++# Now let's see what happens in _hstack
++print(f"\n=== _hstack debugging ===")
++
++# Check what _iter returns
++transformer_names = [
++    t[0] for t in ct._iter(fitted=True, replace_strings=True)
++]
++print(f"transformer_names: {transformer_names}")
++
++feature_names_outs = [X.columns for X in Xs]
++print(f"feature_names_outs: {feature_names_outs}")
++
++print(f"Length mismatch: transformer_names={len(transformer_names)}, feature_names_outs={len(feature_names_outs)}")
+diff --git a/debug_hstack2.py b/debug_hstack2.py
+new file mode 100644
+index 000000000..071b83f33
+--- /dev/null
++++ b/debug_hstack2.py
+@@ -0,0 +1,70 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++# Exact reproduction from the PR
++X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                 columns=["a", "b", "c", "d"])
++y = np.array([0, 1])
++categorical_features = []
++numerical_features = ["a", "b", "c"]
++
++ct = ColumnTransformer([
++    ('categorical', 'passthrough', categorical_features),
++    ('numerical', Pipeline([("scaler", RobustScaler()),
++                           ("imputer", SimpleImputer(strategy="median"))
++                           ]), numerical_features),
++], remainder='drop')
++
++# First fit without pandas output to avoid the error
++ct.fit(X, y)
++
++print("=== After fitting (without pandas output) ===")
++
++# Check what _iter returns for fitted transformers
++fitted_transformers = list(ct._iter(fitted=True, replace_strings=True))
++print(f"Fitted transformers from _iter: {len(fitted_transformers)}")
++for i, (name, trans, column, weight) in enumerate(fitted_transformers):
++    print(f"  {i}: name={name}, columns={column}")
++
++# Now let's see what happens when we transform with pandas output
++print(f"\n=== Setting pandas output and transforming ===")
++ct.set_output(transform="pandas")
++
++# Get Xs like in transform method
++from sklearn.pipeline import _transform_one
++
++Xs = ct._fit_transform(
++    X,
++    None,
++    _transform_one,
++    fitted=True,
++    column_as_strings=False,
++)
++
++print(f"Number of Xs: {len(Xs)}")
++for i, x in enumerate(Xs):
++    if hasattr(x, 'columns'):
++        print(f"  Xs[{i}]: shape={x.shape}, columns={list(x.columns)}")
++    else:
++        print(f"  Xs[{i}]: shape={x.shape}, type={type(x)}")
++
++# Check what would happen in _hstack
++transformer_names = [
++    t[0] for t in ct._iter(fitted=True, replace_strings=True)
++]
++print(f"transformer_names: {transformer_names}")
++
++feature_names_outs = [X.columns for X in Xs]
++print(f"feature_names_outs: {feature_names_outs}")
++
++print(f"Length mismatch: transformer_names={len(transformer_names)}, feature_names_outs={len(feature_names_outs)}")
++
++# Let's also check what _iter returns without fitted=True
++all_transformers = list(ct._iter(fitted=False, replace_strings=True))
++print(f"All transformers from _iter (fitted=False): {len(all_transformers)}")
++for i, (name, trans, column, weight) in enumerate(all_transformers):
++    print(f"  {i}: name={name}, columns={column}")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 000000000..d6d4a98ba
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,59 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++# Create the problematic setup
++X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                 columns=["a", "b", "c", "d"])
++y = np.array([0, 1])
++categorical_features = []  # Empty list - this causes the issue
++numerical_features = ["a", "b", "c"]
++
++ct = ColumnTransformer([
++    ('categorical', 'passthrough', categorical_features),
++    ('numerical', Pipeline([("scaler", RobustScaler()),
++                           ("imputer", SimpleImputer(strategy="median"))
++                           ]), numerical_features),
++], remainder='drop')
++
++# Fit the transformer
++ct.fit(X, y)
++
++# Now let's debug what happens during transform
++print("=== Debugging ColumnTransformer ===")
++
++# Check what _iter returns for fitted transformers
++fitted_transformers = list(ct._iter(fitted=True, replace_strings=True))
++print(f"Fitted transformers from _iter: {len(fitted_transformers)}")
++for i, (name, trans, column, weight) in enumerate(fitted_transformers):
++    print(f"  {i}: name={name}, columns={column}")
++
++# Check what happens when we transform
++print("\n=== Transform Process ===")
++try:
++    # This should fail
++    result = ct.set_output(transform="pandas").transform(X)
++    print("Transform succeeded!")
++except Exception as e:
++    print(f"Transform failed: {e}")
++    
++    # Let's manually check what Xs would contain
++    print("\n=== Manual Debug ===")
++    from sklearn.pipeline import _transform_one
++    
++    Xs = ct._fit_transform(
++        X,
++        None,
++        _transform_one,
++        fitted=True,
++        column_as_strings=False,
++    )
++    print(f"Number of Xs: {len(Xs)}")
++    for i, x in enumerate(Xs):
++        if hasattr(x, 'columns'):
++            print(f"  Xs[{i}]: shape={x.shape}, columns={list(x.columns)}")
++        else:
++            print(f"  Xs[{i}]: shape={x.shape}, type={type(x)}")
+diff --git a/debug_issue2.py b/debug_issue2.py
+new file mode 100644
+index 000000000..fd6818a4c
+--- /dev/null
++++ b/debug_issue2.py
+@@ -0,0 +1,34 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++# Exact reproduction from the PR
++X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                 columns=["a", "b", "c", "d"])
++y = np.array([0, 1])
++categorical_features = []
++numerical_features = ["a", "b", "c"]
++
++model_preprocessing = ("preprocessing",
++                       ColumnTransformer([
++                           ('categorical', 'passthrough', categorical_features),
++                           ('numerical', Pipeline([("scaler", RobustScaler()),
++                                                   ("imputer", SimpleImputer(strategy="median"))
++                                                   ]), numerical_features),
++                       ], remainder='drop'))
++
++# This is the exact setup from the PR
++pipeline = Pipeline([model_preprocessing]).set_output(transform="pandas")
++
++print("=== Debugging Pipeline with ColumnTransformer ===")
++
++try:
++    pipeline.fit(X, y)
++    print("Pipeline fit succeeded!")
++except Exception as e:
++    print(f"Pipeline fit failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/fix_patch.py b/fix_patch.py
+new file mode 100644
+index 000000000..1c4e8cf92
+--- /dev/null
++++ b/fix_patch.py
+@@ -0,0 +1,53 @@
++import re
++
++# Read the file
++with open('./sklearn/compose/_column_transformer.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic section and replace it
++old_section = '''                transformer_names = [
++                    t[0] for t in self._iter(fitted=True, replace_strings=True)
++                ]
++                feature_names_outs = [X.columns for X in Xs]
++                names_out = self._add_prefix_for_feature_names_out(
++                    list(zip(transformer_names, feature_names_outs))
++                )
++                output.columns = names_out'''
++
++new_section = '''                # Filter out empty transformers to match what _iter returns
++                fitted_transformers = list(self._iter(fitted=True, replace_strings=True))
++                transformer_names = [t[0] for t in fitted_transformers]
++                
++                # Create a mapping from transformer names to their indices in the original Xs
++                all_transformers = list(self._iter(fitted=False, replace_strings=True))
++                name_to_original_index = {name: i for i, (name, _, _, _) in enumerate(all_transformers)}
++                
++                # Filter Xs to only include non-empty transformers that appear in fitted_transformers
++                filtered_Xs = []
++                feature_names_outs = []
++                for name, _, _, _ in fitted_transformers:
++                    if name in name_to_original_index:
++                        idx = name_to_original_index[name]
++                        if idx < len(Xs):
++                            filtered_Xs.append(Xs[idx])
++                            feature_names_outs.append(Xs[idx].columns)
++                
++                # Update output to use filtered Xs
++                if filtered_Xs:
++                    output = pd.concat(filtered_Xs, axis=1)
++                    names_out = self._add_prefix_for_feature_names_out(
++                        list(zip(transformer_names, feature_names_outs))
++                    )
++                    output.columns = names_out
++                else:
++                    # No non-empty transformers, return empty DataFrame with correct index
++                    output = pd.DataFrame(index=output.index)'''
++
++# Replace the section
++new_content = content.replace(old_section, new_section)
++
++# Write back to file
++with open('./sklearn/compose/_column_transformer.py', 'w') as f:
++    f.write(new_content)
++
++print("Patch applied successfully!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..537ad276e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++# Reproduce the issue
++X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                 columns=["a", "b", "c", "d"])
++y = np.array([0, 1])
++categorical_features = []  # Empty list - this causes the issue
++numerical_features = ["a", "b", "c"]
++
++model_preprocessing = ("preprocessing",
++                       ColumnTransformer([
++                           ('categorical', 'passthrough', categorical_features),
++                           ('numerical', Pipeline([("scaler", RobustScaler()),
++                                                   ("imputer", SimpleImputer(strategy="median"))
++                                                   ]), numerical_features),
++                       ], remainder='drop'))
++
++pipeline = Pipeline([model_preprocessing]).set_output(transform="pandas")
++
++try:
++    pipeline.fit(X, y)
++    print("SUCCESS: No error occurred")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/sklearn/compose/_column_transformer.py b/sklearn/compose/_column_transformer.py
+index a26145117..6d35d6240 100644
+--- a/sklearn/compose/_column_transformer.py
++++ b/sklearn/compose/_column_transformer.py
+@@ -862,14 +862,34 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
+                 if not self.verbose_feature_names_out:
+                     return output
+ 
+-                transformer_names = [
+-                    t[0] for t in self._iter(fitted=True, replace_strings=True)
+-                ]
+-                feature_names_outs = [X.columns for X in Xs]
+-                names_out = self._add_prefix_for_feature_names_out(
+-                    list(zip(transformer_names, feature_names_outs))
+-                )
+-                output.columns = names_out
++                # Filter out empty transformers to match what _iter returns
++                fitted_transformers = list(self._iter(fitted=True, replace_strings=True))
++                transformer_names = [t[0] for t in fitted_transformers]
++                
++                # Create a mapping from transformer names to their indices in the original Xs
++                all_transformers = list(self._iter(fitted=False, replace_strings=True))
++                name_to_original_index = {name: i for i, (name, _, _, _) in enumerate(all_transformers)}
++                
++                # Filter Xs to only include non-empty transformers that appear in fitted_transformers
++                filtered_Xs = []
++                feature_names_outs = []
++                for name, _, _, _ in fitted_transformers:
++                    if name in name_to_original_index:
++                        idx = name_to_original_index[name]
++                        if idx < len(Xs):
++                            filtered_Xs.append(Xs[idx])
++                            feature_names_outs.append(Xs[idx].columns)
++                
++                # Update output to use filtered Xs
++                if filtered_Xs:
++                    output = pd.concat(filtered_Xs, axis=1)
++                    names_out = self._add_prefix_for_feature_names_out(
++                        list(zip(transformer_names, feature_names_outs))
++                    )
++                    output.columns = names_out
++                else:
++                    # No non-empty transformers, return empty DataFrame with correct index
++                    output = pd.DataFrame(index=output.index)
+                 return output
+ 
+             return np.hstack(Xs)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..92adf6dad
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,43 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++def test_case(name, categorical_features, numerical_features, expected_success=True):
++    print(f"\n=== Testing {name} ===")
++    
++    X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                     columns=["a", "b", "c", "d"])
++    y = np.array([0, 1])
++    
++    ct = ColumnTransformer([
++        ('categorical', 'passthrough', categorical_features),
++        ('numerical', Pipeline([("scaler", RobustScaler()),
++                               ("imputer", SimpleImputer(strategy="median"))
++                               ]), numerical_features),
++    ], remainder='drop')
++    
++    pipeline = Pipeline([("preprocessing", ct)]).set_output(transform="pandas")
++    
++    try:
++        result = pipeline.fit_transform(X, y)
++        print(f"  SUCCESS: Result shape: {result.shape}")
++        if hasattr(result, 'columns'):
++            print(f"  Columns: {list(result.columns)}")
++        if not expected_success:
++            print(f"  WARNING: Expected failure but got success!")
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")
++        if expected_success:
++            print(f"  WARNING: Expected success but got failure!")
++
++# Test cases
++test_case("Original issue (empty categorical)", [], ["a", "b", "c"])
++test_case("Empty numerical", ["a", "b"], [])
++test_case("Both empty", [], [])
++test_case("Normal case", ["d"], ["a", "b", "c"])
++test_case("All features in one transformer", [], ["a", "b", "c", "d"])
++
++print("\n=== All tests completed ===")
+diff --git a/test_numpy_output.py b/test_numpy_output.py
+new file mode 100644
+index 000000000..32061f23e
+--- /dev/null
++++ b/test_numpy_output.py
+@@ -0,0 +1,39 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++def test_output_type(output_type):
++    print(f"\n=== Testing output_type={output_type} ===")
++    
++    X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                     columns=["a", "b", "c", "d"])
++    y = np.array([0, 1])
++    
++    ct = ColumnTransformer([
++        ('categorical', 'passthrough', []),  # Empty categorical
++        ('numerical', Pipeline([("scaler", RobustScaler()),
++                               ("imputer", SimpleImputer(strategy="median"))
++                               ]), ["a", "b", "c"]),
++    ], remainder='drop')
++    
++    if output_type == "pandas":
++        pipeline = Pipeline([("preprocessing", ct)]).set_output(transform="pandas")
++    else:
++        pipeline = Pipeline([("preprocessing", ct)])  # Default numpy output
++    
++    try:
++        result = pipeline.fit_transform(X, y)
++        print(f"  SUCCESS: Result shape: {result.shape}, type: {type(result)}")
++        if hasattr(result, 'columns'):
++            print(f"  Columns: {list(result.columns)}")
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")
++
++# Test both output types
++test_output_type("numpy")
++test_output_type("pandas")
++
++print("\n=== Output type tests completed ===")
+diff --git a/test_verbose_false.py b/test_verbose_false.py
+new file mode 100644
+index 000000000..9d2c3b445
+--- /dev/null
++++ b/test_verbose_false.py
+@@ -0,0 +1,36 @@
++import numpy as np
++import pandas as pd
++from sklearn.compose import ColumnTransformer
++from sklearn.impute import SimpleImputer
++from sklearn.pipeline import Pipeline
++from sklearn.preprocessing import RobustScaler
++
++def test_verbose_setting(verbose_feature_names_out):
++    print(f"\n=== Testing verbose_feature_names_out={verbose_feature_names_out} ===")
++    
++    X = pd.DataFrame(data=[[1.0, 2.0, 3.0, 4.0], [4, 2, 2, 5]],
++                     columns=["a", "b", "c", "d"])
++    y = np.array([0, 1])
++    
++    ct = ColumnTransformer([
++        ('categorical', 'passthrough', []),  # Empty categorical
++        ('numerical', Pipeline([("scaler", RobustScaler()),
++                               ("imputer", SimpleImputer(strategy="median"))
++                               ]), ["a", "b", "c"]),
++    ], remainder='drop', verbose_feature_names_out=verbose_feature_names_out)
++    
++    pipeline = Pipeline([("preprocessing", ct)]).set_output(transform="pandas")
++    
++    try:
++        result = pipeline.fit_transform(X, y)
++        print(f"  SUCCESS: Result shape: {result.shape}")
++        if hasattr(result, 'columns'):
++            print(f"  Columns: {list(result.columns)}")
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")
++
++# Test both verbose settings
++test_verbose_setting(True)
++test_verbose_setting(False)
++
++print("\n=== Verbose tests completed ===")

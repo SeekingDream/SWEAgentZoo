@@ -1,0 +1,264 @@
+diff --git a/django/db/models/query_utils.py b/django/db/models/query_utils.py
+index c2623f099f..c06779e7e7 100644
+--- a/django/db/models/query_utils.py
++++ b/django/db/models/query_utils.py
+@@ -79,7 +79,23 @@ class Q(tree.Node):
+         query.promote_joins(joins)
+         return clause
+ 
+-    def deconstruct(self):
++    def __deepcopy__(self, memodict):
++        # Create a new Q object with the same connector and negated state
++        obj = type(self)()
++        obj.connector = self.connector
++        obj.negated = self.negated
++        # Copy children, but handle non-pickleable objects gracefully
++        obj.children = []
++        for child in self.children:
++            try:
++                # Try to deepcopy the child
++                copied_child = copy.deepcopy(child, memodict)
++                obj.children.append(copied_child)
++            except (TypeError, AttributeError):
++                # If deepcopy fails (e.g., with dict_keys), use the original
++                obj.children.append(child)
++        return obj
++
+         path = '%s.%s' % (self.__class__.__module__, self.__class__.__name__)
+         if path.startswith('django.db.models.query_utils'):
+             path = path.replace('django.db.models.query_utils', 'django.db.models')
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..f296126026
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++django.setup()
++
++from django.db.models import Q
++
++print("Testing Q object with dict_keys...")
++
++# This should work
++q1 = Q(x__in={}.keys())
++print(f"Q object created: {q1}")
++
++# This should fail with TypeError: cannot pickle 'dict_keys' object
++try:
++    result = Q() | Q(x__in={}.keys())
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
++
++print("Done.")
+diff --git a/test_behavior_consistency.py b/test_behavior_consistency.py
+new file mode 100644
+index 0000000000..bc02f2bd32
+--- /dev/null
++++ b/test_behavior_consistency.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++django.setup()
++
++from django.db.models import Q
++import copy
++
++print("=== Testing behavior consistency ===")
++
++# Test that normal deepcopy behavior is preserved for pickleable objects
++q1 = Q(name='test', age=25)
++q2 = copy.deepcopy(q1)
++
++print(f"Original Q: {q1}")
++print(f"Deepcopy Q: {q2}")
++print(f"Are they equal? {q1 == q2}")
++print(f"Are they the same object? {q1 is q2}")
++
++# Modify the original and ensure the copy is unaffected
++q1.children.append(('new_field', 'new_value'))
++print(f"After modifying original: {q1}")
++print(f"Copy remains unchanged: {q2}")
++print(f"Still equal? {q1 == q2}")
++
++# Test that the fix works for the problematic case
++print(f"\nTesting the fix:")
++q3 = Q(x__in={}.keys())
++q4 = copy.deepcopy(q3)
++print(f"Original with dict_keys: {q3}")
++print(f"Deepcopy with dict_keys: {q4}")
++print(f"Are they equal? {q3 == q4}")
++
++print("\n=== Behavior consistency test completed ===")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..6761593558
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++django.setup()
++
++from django.db.models import Q
++
++print("=== Comprehensive Q object tests ===")
++
++# Test 1: Original issue - dict_keys
++print("\n1. Testing dict_keys (original issue):")
++try:
++    result = Q() | Q(x__in={}.keys())
++    print(f"✓ Success: {result}")
++except Exception as e:
++    print(f"✗ Error: {type(e).__name__}: {e}")
++
++# Test 2: dict_values (similar non-pickleable object)
++print("\n2. Testing dict_values:")
++try:
++    result = Q() | Q(x__in={1: 'a', 2: 'b'}.values())
++    print(f"✓ Success: {result}")
++except Exception as e:
++    print(f"✗ Error: {type(e).__name__}: {e}")
++
++# Test 3: Regular pickleable objects (should still work)
++print("\n3. Testing regular objects:")
++try:
++    result = Q(name='test') | Q(age=25)
++    print(f"✓ Success: {result}")
++except Exception as e:
++    print(f"✗ Error: {type(e).__name__}: {e}")
++
++# Test 4: Empty Q objects
++print("\n4. Testing empty Q objects:")
++try:
++    result = Q() | Q()
++    print(f"✓ Success: {result}")
++except Exception as e:
++    print(f"✗ Error: {type(e).__name__}: {e}")
++
++# Test 5: Complex combinations
++print("\n5. Testing complex combinations:")
++try:
++    q1 = Q(name='test')
++    q2 = Q(x__in={}.keys())
++    q3 = Q(age=25)
++    result = q1 & (q2 | q3)
++    print(f"✓ Success: {result}")
++except Exception as e:
++    print(f"✗ Error: {type(e).__name__}: {e}")
++
++# Test 6: Negation with non-pickleable objects
++print("\n6. Testing negation:")
++try:
++    result = ~Q(x__in={}.keys())
++    print(f"✓ Success: {result}")
++except Exception as e:
++    print(f"✗ Error: {type(e).__name__}: {e}")
++
++# Test 7: Multiple non-pickleable objects
++print("\n7. Testing multiple non-pickleable objects:")
++try:
++    result = Q(x__in={}.keys()) | Q(y__in={}.values())
++    print(f"✓ Success: {result}")
++except Exception as e:
++    print(f"✗ Error: {type(e).__name__}: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_nested.py b/test_nested.py
+new file mode 100644
+index 0000000000..fa5680d3c0
+--- /dev/null
++++ b/test_nested.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++django.setup()
++
++from django.db.models import Q
++
++print("=== Testing nested Q objects ===")
++
++# Test nested Q objects with non-pickleable content
++try:
++    inner_q = Q(x__in={}.keys()) | Q(y=1)
++    outer_q = Q(name='test') & inner_q
++    result = Q() | outer_q
++    print(f"✓ Nested Q objects work: {result}")
++except Exception as e:
++    print(f"✗ Error with nested Q objects: {type(e).__name__}: {e}")
++
++print("=== Nested test completed ===")

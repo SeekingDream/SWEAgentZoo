@@ -1,0 +1,211 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index ce18098fd2..7e1cb71ba9 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1124,7 +1124,7 @@ class Query(BaseExpression):
+ 
+     def check_filterable(self, expression):
+         """Raise an error if expression cannot be used in a WHERE clause."""
+-        if not getattr(expression, 'filterable', True):
++        if isinstance(expression, BaseExpression) and not getattr(expression, 'filterable', True):
+             raise NotSupportedError(
+                 expression.__class__.__name__ + ' is disallowed in the filter '
+                 'clause.'
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c84abd195e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.utils import timezone
++
++# Define the models from the PR description
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False, verbose_name="filterable")
++    
++    class Meta:
++        app_label = "test_app"
++        verbose_name = "product meta data type"
++        verbose_name_plural = "product meta data types"
++    
++    def __str__(self):
++        return self.label
++
++class ProductMetaData(models.Model):
++    id = models.BigAutoField(primary_key=True)
++    value = models.TextField(null=False, blank=False)
++    date_created = models.DateTimeField(null=True, default=timezone.now)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "test_app"
++        verbose_name = "product meta data"
++        verbose_name_plural = "product meta datas"
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++# Create test data
++brand_metadata = ProductMetaDataType.objects.create(label="Brand", filterable=False)
++
++# Try to reproduce the issue
++try:
++    result = ProductMetaData.objects.filter(value="Dark Vador", metadata_type=brand_metadata)
++    print("SUCCESS: No error occurred")
++    print(f"Query executed successfully: {result.query}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..a5a5ffa8cb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.utils import timezone
++from django.db.models import F, Count, Window
++from django.db.models.expressions import WindowFrame
++
++# Test 1: Model with filterable field should work
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False, verbose_name="filterable")
++    
++    class Meta:
++        app_label = "test_app"
++
++class ProductMetaData(models.Model):
++    id = models.BigAutoField(primary_key=True)
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "test_app"
++
++# Test 2: Model for testing expressions
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    score = models.IntegerField()
++    
++    class Meta:
++        app_label = "test_app"
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++    schema_editor.create_model(TestModel)
++
++# Test 1: Model instances with filterable field should work
++print("Test 1: Model with filterable field")
++try:
++    brand_metadata = ProductMetaDataType.objects.create(label="Brand", filterable=False)
++    result = ProductMetaData.objects.filter(value="Dark Vador", metadata_type=brand_metadata)
++    print("SUCCESS: Model with filterable field works correctly")
++except Exception as e:
++    print(f"FAILED: {type(e).__name__}: {e}")
++
++# Test 2: Test with filterable=True model instance
++print("\nTest 2: Model with filterable=True")
++try:
++    brand_metadata2 = ProductMetaDataType.objects.create(label="Category", filterable=True)
++    result = ProductMetaData.objects.filter(value="Test", metadata_type=brand_metadata2)
++    print("SUCCESS: Model with filterable=True works correctly")
++except Exception as e:
++    print(f"FAILED: {type(e).__name__}: {e}")
++
++# Test 3: Regular expressions should still work
++print("\nTest 3: Regular expressions should work")
++try:
++    TestModel.objects.create(name="test1", score=100)
++    TestModel.objects.create(name="test2", score=200)
++    result = TestModel.objects.filter(score__gt=F('score') - 50)
++    print("SUCCESS: Regular expressions work correctly")
++except Exception as e:
++    print(f"FAILED: {type(e).__name__}: {e}")
++
++# Test 4: Create a custom expression with filterable=False to ensure it's still blocked
++print("\nTest 4: Custom expression with filterable=False should be blocked")
++try:
++    from django.db.models.expressions import BaseExpression
++    
++    class NonFilterableExpression(BaseExpression):
++        filterable = False
++        
++        def as_sql(self, compiler, connection):
++            return "1", []
++    
++    expr = NonFilterableExpression()
++    result = TestModel.objects.filter(score__gt=expr)
++    print("FAILED: Non-filterable expression should have been blocked")
++except Exception as e:
++    if "disallowed in the filter clause" in str(e):
++        print("SUCCESS: Non-filterable expression correctly blocked")
++    else:
++        print(f"FAILED: Unexpected error: {type(e).__name__}: {e}")
++
++print("\nAll tests completed!")

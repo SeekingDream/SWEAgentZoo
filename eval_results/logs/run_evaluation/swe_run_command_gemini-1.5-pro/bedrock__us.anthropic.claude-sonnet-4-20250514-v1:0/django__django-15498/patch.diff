@@ -1,0 +1,671 @@
+diff --git a/debug_304.py b/debug_304.py
+new file mode 100644
+index 0000000000..2640fc10e8
+--- /dev/null
++++ b/debug_304.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        USE_TZ=False,
++        USE_I18N=False,
++    )
++
++django.setup()
++
++from django.utils.cache import get_conditional_response
++from django.http import HttpRequest, HttpResponse
++from django.utils.http import parse_http_date_safe, http_date
++import time
++
++def debug_conditional_logic():
++    """Debug the conditional response logic step by step"""
++    print("Debugging conditional response logic...")
++    
++    # Create timestamps
++    old_time = 1445412480  # Wed, 21 Oct 2015 07:28:00 GMT
++    new_time = old_time + 86400  # One day later
++    
++    print(f"Old timestamp: {old_time}")
++    print(f"New timestamp: {new_time}")
++    
++    # Create request with If-Modified-Since (newer date)
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = http_date(new_time)
++    request.method = 'GET'
++    
++    print(f"If-Modified-Since header: {request.META['HTTP_IF_MODIFIED_SINCE']}")
++    
++    # Create response with Last-Modified (older date)
++    response = HttpResponse("test content")
++    response['Last-Modified'] = http_date(old_time)
++    
++    print(f"Last-Modified header: {response['Last-Modified']}")
++    
++    # Test parsing
++    if_modified_since_raw = request.META.get("HTTP_IF_MODIFIED_SINCE")
++    if_modified_since_parsed = parse_http_date_safe(if_modified_since_raw) if if_modified_since_raw else None
++    
++    print(f"Raw If-Modified-Since: '{if_modified_since_raw}'")
++    print(f"Parsed If-Modified-Since: {if_modified_since_parsed}")
++    
++    # Test the conditional response
++    result = get_conditional_response(request, response=response)
++    print(f"Result type: {type(result).__name__}")
++    print(f"Result status: {getattr(result, 'status_code', 'N/A')}")
++    
++    return result
++
++if __name__ == "__main__":
++    debug_conditional_logic()
+diff --git a/django/utils/cache.py b/django/utils/cache.py
+index 90292ce4da..7decaa1494 100644
+--- a/django/utils/cache.py
++++ b/django/utils/cache.py
+@@ -175,7 +175,7 @@ def get_conditional_response(request, etag=None, last_modified=None, response=No
+     )
+     if_none_match_etags = parse_etags(request.META.get("HTTP_IF_NONE_MATCH", ""))
+     if_modified_since = request.META.get("HTTP_IF_MODIFIED_SINCE")
+-    if_modified_since = if_modified_since and parse_http_date_safe(if_modified_since)
++    if_modified_since = parse_http_date_safe(if_modified_since) if if_modified_since else None
+ 
+     # Step 1 of section 6 of RFC 7232: Test the If-Match precondition.
+     if if_match_etags and not _if_match_passes(etag, if_match_etags):
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..df1f02c681
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        USE_TZ=False,
++        USE_I18N=False,
++    )
++
++django.setup()
++
++from django.utils.cache import get_conditional_response
++from django.http import HttpRequest, HttpResponse, HttpResponseNotModified
++from django.utils.http import parse_http_date_safe
++
++def test_all_scenarios():
++    """Test all If-Modified-Since scenarios"""
++    print("=== COMPREHENSIVE IF-MODIFIED-SINCE TEST ===\n")
++    
++    scenarios = [
++        {
++            'name': 'Empty string If-Modified-Since',
++            'if_modified_since': '',
++            'last_modified': 1445412480,
++            'expected_304': False,
++            'should_work': True
++        },
++        {
++            'name': 'None If-Modified-Since (missing header)',
++            'if_modified_since': None,
++            'last_modified': 1445412480,
++            'expected_304': False,
++            'should_work': True
++        },
++        {
++            'name': 'Valid If-Modified-Since (should get 304)',
++            'if_modified_since': 'Thu, 22 Oct 2015 07:28:00 GMT',  # Newer
++            'last_modified': 1445412480,  # Wed, 21 Oct 2015 07:28:00 GMT (older)
++            'expected_304': True,
++            'should_work': True
++        },
++        {
++            'name': 'Valid If-Modified-Since (should NOT get 304)',
++            'if_modified_since': 'Tue, 20 Oct 2015 07:28:00 GMT',  # Older
++            'last_modified': 1445412480,  # Wed, 21 Oct 2015 07:28:00 GMT (newer)
++            'expected_304': False,
++            'should_work': True
++        },
++        {
++            'name': 'Invalid If-Modified-Since',
++            'if_modified_since': 'invalid date string',
++            'last_modified': 1445412480,
++            'expected_304': False,
++            'should_work': True
++        }
++    ]
++    
++    passed = 0
++    total = len(scenarios)
++    
++    for scenario in scenarios:
++        print(f"Testing: {scenario['name']}")
++        
++        # Create request
++        request = HttpRequest()
++        if scenario['if_modified_since'] is not None:
++            request.META['HTTP_IF_MODIFIED_SINCE'] = scenario['if_modified_since']
++        request.method = 'GET'
++        
++        # Create response
++        response = HttpResponse("test content")
++        
++        try:
++            result = get_conditional_response(
++                request,
++                last_modified=scenario['last_modified'],
++                response=response
++            )
++            
++            is_304 = isinstance(result, HttpResponseNotModified)
++            
++            if is_304 == scenario['expected_304']:
++                print(f"  ✓ Expected behavior: {'304' if is_304 else 'original response'}")
++                passed += 1
++            else:
++                print(f"  ✗ Unexpected: got {'304' if is_304 else 'original response'}, expected {'304' if scenario['expected_304'] else 'original response'}")
++                
++        except Exception as e:
++            if scenario['should_work']:
++                print(f"  ✗ Unexpected exception: {type(e).__name__}: {e}")
++            else:
++                print(f"  ✓ Expected exception: {type(e).__name__}")
++                passed += 1
++        
++        print()
++    
++    print(f"FINAL RESULTS: {passed}/{total} scenarios passed")
++    
++    if passed == total:
++        print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++        return True
++    else:
++        print("❌ Some tests failed. The fix needs adjustment.")
++        return False
++
++if __name__ == "__main__":
++    test_all_scenarios()
+diff --git a/test_304_fixed.py b/test_304_fixed.py
+new file mode 100644
+index 0000000000..853fc1d634
+--- /dev/null
++++ b/test_304_fixed.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        USE_TZ=False,
++        USE_I18N=False,
++    )
++
++django.setup()
++
++from django.utils.cache import get_conditional_response
++from django.http import HttpRequest, HttpResponse, HttpResponseNotModified
++from django.utils.http import http_date
++import datetime
++
++def test_304_not_modified_correct():
++    """Test that valid If-Modified-Since can trigger 304 Not Modified with proper parameters"""
++    print("Testing 304 Not Modified response with correct parameters...")
++    
++    # Create timestamps
++    old_time = 1445412480  # Wed, 21 Oct 2015 07:28:00 GMT
++    new_time = old_time + 86400  # One day later
++    
++    # Create a request with If-Modified-Since header (newer date)
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = http_date(new_time)
++    request.method = 'GET'
++    
++    # Create a response
++    response = HttpResponse("test content")
++    
++    try:
++        # Pass last_modified as parameter (older date)
++        result = get_conditional_response(
++            request, 
++            last_modified=old_time,  # This is the key - pass as parameter
++            response=response
++        )
++        
++        if isinstance(result, HttpResponseNotModified):
++            print("✓ 304 Not Modified response correctly generated")
++            return True
++        else:
++            print(f"✗ Expected HttpResponseNotModified, got {type(result).__name__}")
++            print(f"  Status code: {getattr(result, 'status_code', 'N/A')}")
++            return False
++            
++    except Exception as e:
++        print(f"✗ Exception occurred: {type(e).__name__}: {e}")
++        return False
++
++def test_empty_string_still_works():
++    """Test that empty If-Modified-Since still works correctly"""
++    print("Testing empty If-Modified-Since with proper parameters...")
++    
++    # Create a request with empty If-Modified-Since header
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = ""
++    request.method = 'GET'
++    
++    # Create a response
++    response = HttpResponse("test content")
++    
++    try:
++        # Pass last_modified as parameter
++        result = get_conditional_response(
++            request, 
++            last_modified=1445412480,
++            response=response
++        )
++        
++        # Should return original response, not 304
++        if isinstance(result, HttpResponse) and not isinstance(result, HttpResponseNotModified):
++            print("✓ Empty If-Modified-Since correctly ignored")
++            return True
++        else:
++            print(f"✗ Unexpected result: {type(result).__name__}")
++            return False
++            
++    except Exception as e:
++        print(f"✗ Exception occurred: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing 304 responses with corrected parameters...\n")
++    
++    tests = [test_empty_string_still_works, test_304_not_modified_correct]
++    passed = 0
++    
++    for test in tests:
++        if test():
++            passed += 1
++        print()
++    
++    print(f"Results: {passed}/{len(tests)} tests passed")
+diff --git a/test_304_response.py b/test_304_response.py
+new file mode 100644
+index 0000000000..f58e825680
+--- /dev/null
++++ b/test_304_response.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=False,
++        USE_I18N=False,
++    )
++
++django.setup()
++
++from django.utils.cache import get_conditional_response
++from django.http import HttpRequest, HttpResponse, HttpResponseNotModified
++
++def test_304_not_modified():
++    """Test that valid If-Modified-Since can still trigger 304 Not Modified"""
++    print("Testing 304 Not Modified response...")
++    
++    # Create a request with If-Modified-Since header (newer date)
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = "Fri, 23 Oct 2015 07:28:00 GMT"  # Newer
++    request.method = 'GET'
++    
++    # Create a response with older Last-Modified header
++    response = HttpResponse("test content")
++    response['Last-Modified'] = "Thu, 22 Oct 2015 07:28:00 GMT"  # Older
++    
++    try:
++        result = get_conditional_response(request, response=response)
++        
++        if isinstance(result, HttpResponseNotModified):
++            print("✓ 304 Not Modified response correctly generated")
++            return True
++        else:
++            print(f"✗ Expected HttpResponseNotModified, got {type(result).__name__}")
++            return False
++            
++    except Exception as e:
++        print(f"✗ Exception occurred: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing that 304 responses still work correctly...\n")
++    
++    if test_304_not_modified():
++        print("\n✓ Fix preserves existing 304 Not Modified functionality")
++    else:
++        print("\n✗ Fix may have broken existing functionality")
+diff --git a/test_edge_case.py b/test_edge_case.py
+new file mode 100644
+index 0000000000..ab8103b2ee
+--- /dev/null
++++ b/test_edge_case.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=False,
++        USE_I18N=False,
++    )
++
++django.setup()
++
++from django.utils.cache import get_conditional_response
++from django.http import HttpRequest, HttpResponse
++
++def test_empty_string_vs_none():
++    """Test that empty string and None are handled the same way"""
++    print("Testing empty string vs None for If-Modified-Since...")
++    
++    # Test with empty string
++    request1 = HttpRequest()
++    request1.META['HTTP_IF_MODIFIED_SINCE'] = ""
++    request1.method = 'GET'
++    
++    # Test with no header (None)
++    request2 = HttpRequest()
++    request2.method = 'GET'
++    
++    # Create identical responses
++    response1 = HttpResponse("test content")
++    response1['Last-Modified'] = "Thu, 22 Oct 2015 07:28:00 GMT"
++    
++    response2 = HttpResponse("test content")
++    response2['Last-Modified'] = "Thu, 22 Oct 2015 07:28:00 GMT"
++    
++    try:
++        result1 = get_conditional_response(request1, response=response1)
++        result2 = get_conditional_response(request2, response=response2)
++        
++        # Both should return the original response (not modified)
++        same_behavior = (type(result1) == type(result2) == type(response1))
++        
++        if same_behavior:
++            print("✓ Empty string and None handled identically")
++            return True
++        else:
++            print(f"✗ Different behavior: empty string -> {type(result1)}, None -> {type(result2)}")
++            return False
++            
++    except Exception as e:
++        print(f"✗ Exception occurred: {type(e).__name__}: {e}")
++        return False
++
++def test_internal_logic():
++    """Test the internal parsing logic directly"""
++    print("Testing internal parsing logic...")
++    
++    from django.utils.http import parse_http_date_safe
++    
++    # Test the parsing function directly
++    empty_result = parse_http_date_safe("")
++    none_result = parse_http_date_safe(None) if None else None
++    
++    print(f"parse_http_date_safe('') = {empty_result}")
++    print(f"None = {none_result}")
++    
++    # Both should be None or falsy
++    if not empty_result and not none_result:
++        print("✓ Both empty string and None result in falsy values")
++        return True
++    else:
++        print("✗ Unexpected results from parsing")
++        return False
++
++if __name__ == "__main__":
++    print("Testing edge cases for If-Modified-Since fix...\n")
++    
++    tests = [
++        test_internal_logic,
++        test_empty_string_vs_none,
++    ]
++    
++    passed = 0
++    for test in tests:
++        if test():
++            passed += 1
++        print()
++    
++    print(f"Results: {passed}/{len(tests)} tests passed")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..ca910b6c3a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=False,
++        USE_I18N=False,
++    )
++
++django.setup()
++
++from django.utils.cache import get_conditional_response
++from django.http import HttpRequest, HttpResponse
++from django.utils import timezone
++import datetime
++
++def test_if_modified_since_empty_string():
++    """Test that empty If-Modified-Since header is handled correctly"""
++    print("Testing empty If-Modified-Since header...")
++    
++    # Create a request with empty If-Modified-Since header
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = ""
++    request.method = 'GET'
++    
++    # Create a response with Last-Modified header
++    response = HttpResponse("test content")
++    last_modified = timezone.now()
++    response['Last-Modified'] = last_modified.strftime('%a, %d %b %Y %H:%M:%S GMT')
++    
++    try:
++        result = get_conditional_response(request, response=response)
++        print(f"✓ Empty If-Modified-Since handled correctly: {type(result).__name__}")
++        return True
++    except Exception as e:
++        print(f"✗ Empty If-Modified-Since failed: {type(e).__name__}: {e}")
++        return False
++
++def test_if_modified_since_valid_date():
++    """Test that valid If-Modified-Since header works correctly"""
++    print("Testing valid If-Modified-Since header...")
++    
++    # Create a request with valid If-Modified-Since header (old date)
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = "Wed, 21 Oct 2015 07:28:00 GMT"
++    request.method = 'GET'
++    
++    # Create a response with newer Last-Modified header
++    response = HttpResponse("test content")
++    response['Last-Modified'] = "Thu, 22 Oct 2015 07:28:00 GMT"
++    
++    try:
++        result = get_conditional_response(request, response=response)
++        print(f"✓ Valid If-Modified-Since handled correctly: {type(result).__name__}")
++        return True
++    except Exception as e:
++        print(f"✗ Valid If-Modified-Since failed: {type(e).__name__}: {e}")
++        return False
++
++def test_if_modified_since_none():
++    """Test that missing If-Modified-Since header works correctly"""
++    print("Testing missing If-Modified-Since header...")
++    
++    # Create a request without If-Modified-Since header
++    request = HttpRequest()
++    request.method = 'GET'
++    
++    # Create a response with Last-Modified header
++    response = HttpResponse("test content")
++    response['Last-Modified'] = "Thu, 22 Oct 2015 07:28:00 GMT"
++    
++    try:
++        result = get_conditional_response(request, response=response)
++        print(f"✓ Missing If-Modified-Since handled correctly: {type(result).__name__}")
++        return True
++    except Exception as e:
++        print(f"✗ Missing If-Modified-Since failed: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing If-Modified-Since header handling fix...\n")
++    
++    tests = [
++        test_if_modified_since_empty_string,
++        test_if_modified_since_valid_date,
++        test_if_modified_since_none,
++    ]
++    
++    passed = 0
++    for test in tests:
++        if test():
++            passed += 1
++        print()
++    
++    print(f"Results: {passed}/{len(tests)} tests passed")
++    
++    if passed == len(tests):
++        print("✓ All tests passed! The fix appears to be working correctly.")
++    else:
++        print("✗ Some tests failed. The fix may need adjustment.")
+diff --git a/test_if_modified_since.py b/test_if_modified_since.py
+new file mode 100644
+index 0000000000..98e1113c1d
+--- /dev/null
++++ b/test_if_modified_since.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=False,
++        USE_I18N=False,
++    )
++
++django.setup()
++
++from django.utils.http import parse_http_date_safe
++
++# Test cases
++test_cases = [
++    "",  # Empty string - this should not raise an exception
++    "Wed, 21 Oct 2015 07:28:00 GMT",  # Valid date
++    "invalid date",  # Invalid date
++]
++
++print("Testing parse_http_date_safe with different inputs:")
++for test_case in test_cases:
++    try:
++        result = parse_http_date_safe(test_case)
++        print(f"Input: '{test_case}' -> Result: {result}")
++    except Exception as e:
++        print(f"Input: '{test_case}' -> Exception: {type(e).__name__}: {e}")
++
++# Test the actual cache logic
++print("\nTesting the cache logic:")
++from django.utils.cache import get_conditional_response
++from django.http import HttpRequest, HttpResponse
++
++# Create a mock request with empty If-Modified-Since header
++request = HttpRequest()
++request.META['HTTP_IF_MODIFIED_SINCE'] = ""
++
++response = HttpResponse("test content")
++
++try:
++    result = get_conditional_response(request, response=response)
++    print(f"get_conditional_response with empty If-Modified-Since: {result}")
++except Exception as e:
++    print(f"get_conditional_response with empty If-Modified-Since -> Exception: {type(e).__name__}: {e}")

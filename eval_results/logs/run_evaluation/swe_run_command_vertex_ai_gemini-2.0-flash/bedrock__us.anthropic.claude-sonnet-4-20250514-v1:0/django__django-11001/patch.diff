@@ -1,0 +1,236 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 7649c39262..57150f96dc 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -32,7 +32,7 @@ class SQLCompiler:
+         self.select = None
+         self.annotation_col_map = None
+         self.klass_info = None
+-        self.ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)')
++        self.ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)', re.DOTALL)
+         self._meta_ordering = None
+ 
+     def setup_query(self):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d75dfd89a4
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++
++import re
++from django.utils.hashable import make_hashable
++
++# Test edge cases to ensure the fix doesn't break existing functionality
++class MockSQLCompiler:
++    def __init__(self):
++        self.ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)', re.DOTALL)
++    
++    def test_edge_cases(self):
++        test_cases = [
++            # Single line expressions (should still work)
++            ('name ASC', 'name'),
++            ('age DESC', 'age'),
++            ('created_at ASC', 'created_at'),
++            
++            # Expressions with same content but different ordering (should be deduplicated)
++            ('name ASC', 'name'),
++            ('name DESC', 'name'),  # Same without_ordering as first
++            
++            # Multiline expressions (the main fix)
++            ('''case when status = 'active'
++                then 1 else 0 end ASC''', 
++             '''case when status = 'active'
++                then 1 else 0 end'''),
++            
++            ('''case when status = 'inactive'
++                then 1 else 0 end DESC''',
++             '''case when status = 'inactive'
++                then 1 else 0 end'''),
++        ]
++        
++        print("Testing edge cases:")
++        for sql, expected_without_ordering in test_cases:
++            match = self.ordering_parts.search(sql)
++            if match:
++                without_ordering = match.group(1)
++                print(f"OK SQL: {repr(sql[:50])}{'...' if len(sql) > 50 else ''}")
++                print(f"  Expected: {repr(expected_without_ordering)}")
++                print(f"  Got:      {repr(without_ordering)}")
++                assert without_ordering == expected_without_ordering, f"Mismatch for {sql}"
++            else:
++                print(f"FAIL No match for: {repr(sql)}")
++                return False
++        
++        print("All edge cases passed!")
++        return True
++
++# Test edge cases
++compiler = MockSQLCompiler()
++success = compiler.test_edge_cases()
++print(f"Edge case verification: {'PASSED' if success else 'FAILED'}")
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..6a32ce9a9f
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import re
++from django.utils.hashable import make_hashable
++
++# Simulate the fixed SQLCompiler behavior
++class MockSQLCompiler:
++    def __init__(self):
++        # This is the fixed version with re.DOTALL
++        self.ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)', re.DOTALL)
++    
++    def test_multiline_deduplication(self):
++        # Test cases from the PR description
++        sql_expressions = [
++            '''case when status in ('accepted', 'verification')
++				 then 2 else 1 end DESC''',
++            '''case when status in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime)
++				 else null end ASC''',
++            '''case when status not in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime, created_at)
++				 else null end DESC'''
++        ]
++        
++        seen = set()
++        results = []
++        
++        for sql in sql_expressions:
++            # Simulate the deduplication logic from get_order_by()
++            without_ordering = self.ordering_parts.search(sql).group(1)
++            params_hash = make_hashable([])  # Empty params for this test
++            
++            print(f"SQL: {repr(sql)}")
++            print(f"Without ordering: {repr(without_ordering)}")
++            
++            if (without_ordering, params_hash) in seen:
++                print("DUPLICATE - would be skipped")
++                continue
++            else:
++                print("UNIQUE - would be included")
++                seen.add((without_ordering, params_hash))
++                results.append(sql)
++            print()
++        
++        print(f"Total expressions processed: {len(sql_expressions)}")
++        print(f"Unique expressions after deduplication: {len(results)}")
++        return len(results) == len(sql_expressions)
++
++# Test the fix
++compiler = MockSQLCompiler()
++success = compiler.test_multiline_deduplication()
++print(f"Fix verification: {'PASSED' if success else 'FAILED'}")
+diff --git a/test_multiline_rawsql.py b/test_multiline_rawsql.py
+new file mode 100644
+index 0000000000..b5c7893605
+--- /dev/null
++++ b/test_multiline_rawsql.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++
++import re
++
++# Simulate the current problematic regex
++ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)')
++
++# Example multiline SQL from the PR description
++sql1 = '''case when status in ('accepted', 'verification')
++				 then 2 else 1 end DESC'''
++
++sql2 = '''case when status in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime)
++				 else null end ASC'''
++
++sql3 = '''case when status not in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime, created_at)
++				 else null end DESC'''
++
++print("Current behavior (problematic):")
++print("SQL1:", repr(ordering_parts.search(sql1).group(1)))
++print("SQL2:", repr(ordering_parts.search(sql2).group(1)))  
++print("SQL3:", repr(ordering_parts.search(sql3).group(1)))
++
++print("\nAs you can see, SQL2 and SQL3 have the same 'without_ordering' part!")
++
++# Test the proposed fix
++ordering_parts_fixed = re.compile(r'(.*)\s(ASC|DESC)(.*)', re.DOTALL)
++
++print("\nWith DOTALL flag (proposed fix):")
++print("SQL1:", repr(ordering_parts_fixed.search(sql1).group(1)))
++print("SQL2:", repr(ordering_parts_fixed.search(sql2).group(1)))
++print("SQL3:", repr(ordering_parts_fixed.search(sql3).group(1)))
++
++print("\nNow they are all different!")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..a166869c8f
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++import re
++from django.utils.hashable import make_hashable
++
++# Reproduce the exact scenario from the PR description
++class MockSQLCompiler:
++    def __init__(self):
++        # This simulates the fixed version
++        self.ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)', re.DOTALL)
++    
++    def simulate_get_order_by_deduplication(self):
++        # Exact RawSQL expressions from the PR description
++        raw_sqls = [
++            '''case when status in ('accepted', 'verification')
++				 then 2 else 1 end DESC''',
++            '''case when status in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime)
++				 else null end ASC''',
++            '''case when status not in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime, created_at)
++				 else null end DESC'''
++        ]
++        
++        print("Simulating the exact PR scenario:")
++        print("=" * 50)
++        
++        seen = set()
++        result = []
++        
++        for i, sql in enumerate(raw_sqls, 1):
++            print(f"Processing RawSQL #{i}:")
++            print(f"SQL: {repr(sql)}")
++            
++            # This is the key line that was problematic
++            without_ordering = self.ordering_parts.search(sql).group(1)
++            print(f"Without ordering: {repr(without_ordering)}")
++            
++            params_hash = make_hashable([])  # Empty params for this test
++            
++            if (without_ordering, params_hash) in seen:
++                print("STATUS: DUPLICATE - would be removed from query!")
++            else:
++                print("STATUS: UNIQUE - included in query")
++                seen.add((without_ordering, params_hash))
++                result.append(sql)
++            
++            print("-" * 30)
++        
++        print(f"RESULT: {len(result)} out of {len(raw_sqls)} expressions kept")
++        
++        # Before the fix, only 2 expressions would be kept (the bug)
++        # After the fix, all 3 expressions should be kept
++        return len(result) == 3
++
++# Test the PR scenario
++compiler = MockSQLCompiler()
++success = compiler.simulate_get_order_by_deduplication()
++print(f"\nPR scenario test: {'PASSED - Bug is FIXED!' if success else 'FAILED - Bug still exists!'}")

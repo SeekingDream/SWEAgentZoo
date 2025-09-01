@@ -1,0 +1,943 @@
+diff --git a/edge_case.py b/edge_case.py
+new file mode 100644
+index 000000000..75a1f26f2
+--- /dev/null
++++ b/edge_case.py
+@@ -0,0 +1,8 @@
++
++class BaseNoDoc:
++    """Base class."""
++    attr_no_doc: int  # No docstring comment
++
++class DerivedNoDoc(BaseNoDoc):
++    """Derived class."""
++    derived_attr: str  #: Has docstring
+diff --git a/example.py b/example.py
+new file mode 100644
+index 000000000..6bcf8f833
+--- /dev/null
++++ b/example.py
+@@ -0,0 +1,9 @@
++# example.py
++class Foo:
++    """docstring"""
++    attr1: int  #: docstring
++
++
++class Bar(Foo):
++    """docstring"""
++    attr2: str  #: docstring
+diff --git a/fix_autodoc.py b/fix_autodoc.py
+new file mode 100644
+index 000000000..03ae5f1af
+--- /dev/null
++++ b/fix_autodoc.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++
++import re
++
++# Read the file
++with open('sphinx/ext/autodoc/importer.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic section and replace it
++old_pattern = r'''    try:
++        for cls in getmro\(subject\):
++            # annotation only member \(ex\. attr: int\)
++            for name in getannotations\(cls\):
++                name = unmangle\(cls, name\)
++                if name and name not in members:
++                    members\[name\] = ObjectMember\(name, INSTANCEATTR, class_=cls\)
++
++            # append instance attributes \(cf\. self\.attr1\) if analyzer knows
++            try:
++                modname = safe_getattr\(cls, '__module__'\)
++                qualname = safe_getattr\(cls, '__qualname__'\)
++                analyzer = ModuleAnalyzer\.for_module\(modname\)
++                analyzer\.analyze\(\)
++                for \(ns, name\), docstring in analyzer\.attr_docs\.items\(\):
++                    if ns == qualname and name not in members:
++                        members\[name\] = ObjectMember\(name, INSTANCEATTR, class_=cls,
++                                                     docstring='\\n'\.join\(docstring\)\)
++            except \(AttributeError, PycodeError\):
++                pass'''
++
++new_code = '''    try:
++        for cls in getmro(subject):
++            # collect annotation only members first
++            annotations = {}
++            for name in getannotations(cls):
++                name = unmangle(cls, name)
++                if name and name not in members:
++                    annotations[name] = cls
++
++            # append instance attributes (cf. self.attr1) if analyzer knows
++            try:
++                modname = safe_getattr(cls, '__module__')
++                qualname = safe_getattr(cls, '__qualname__')
++                analyzer = ModuleAnalyzer.for_module(modname)
++                analyzer.analyze()
++                for (ns, name), docstring in analyzer.attr_docs.items():
++                    if ns == qualname:
++                        if name in annotations:
++                            # annotation-only member with docstring
++                            members[name] = ObjectMember(name, INSTANCEATTR, class_=annotations[name],
++                                                         docstring='\\n'.join(docstring))
++                            del annotations[name]
++                        elif name not in members:
++                            # instance attribute with docstring
++                            members[name] = ObjectMember(name, INSTANCEATTR, class_=cls,
++                                                         docstring='\\n'.join(docstring))
++            except (AttributeError, PycodeError):
++                pass
++
++            # add remaining annotation-only members without docstrings
++            for name, annotation_cls in annotations.items():
++                members[name] = ObjectMember(name, INSTANCEATTR, class_=annotation_cls)'''
++
++# Replace the pattern
++new_content = re.sub(old_pattern, new_code, content, flags=re.MULTILINE | re.DOTALL)
++
++# Write the file back
++with open('sphinx/ext/autodoc/importer.py', 'w') as f:
++    f.write(new_content)
++
++print("Fix applied successfully!")
+diff --git a/fix_autodoc_proper.py b/fix_autodoc_proper.py
+new file mode 100644
+index 000000000..0603c29a5
+--- /dev/null
++++ b/fix_autodoc_proper.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++
++# Read the file
++with open('sphinx/ext/autodoc/importer.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the start and end of the section to replace
++start_line = None
++end_line = None
++
++for i, line in enumerate(lines):
++    if 'for cls in getmro(subject):' in line and start_line is None:
++        start_line = i - 1  # Include the 'try:' line
++    elif start_line is not None and 'except AttributeError:' in line and 'pass' in lines[i+1]:
++        end_line = i + 2  # Include the 'pass' line
++        break
++
++if start_line is not None and end_line is not None:
++    # Create the new code block
++    new_code = [
++        '    try:\n',
++        '        for cls in getmro(subject):\n',
++        '            # collect annotation only members first\n',
++        '            annotations = {}\n',
++        '            for name in getannotations(cls):\n',
++        '                name = unmangle(cls, name)\n',
++        '                if name and name not in members:\n',
++        '                    annotations[name] = cls\n',
++        '\n',
++        '            # append instance attributes (cf. self.attr1) if analyzer knows\n',
++        '            try:\n',
++        '                modname = safe_getattr(cls, \'__module__\')\n',
++        '                qualname = safe_getattr(cls, \'__qualname__\')\n',
++        '                analyzer = ModuleAnalyzer.for_module(modname)\n',
++        '                analyzer.analyze()\n',
++        '                for (ns, name), docstring in analyzer.attr_docs.items():\n',
++        '                    if ns == qualname:\n',
++        '                        if name in annotations:\n',
++        '                            # annotation-only member with docstring\n',
++        '                            members[name] = ObjectMember(name, INSTANCEATTR, class_=annotations[name],\n',
++        '                                                         docstring=\'\\n\'.join(docstring))\n',
++        '                            del annotations[name]\n',
++        '                        elif name not in members:\n',
++        '                            # instance attribute with docstring\n',
++        '                            members[name] = ObjectMember(name, INSTANCEATTR, class_=cls,\n',
++        '                                                         docstring=\'\\n\'.join(docstring))\n',
++        '            except (AttributeError, PycodeError):\n',
++        '                pass\n',
++        '\n',
++        '            # add remaining annotation-only members without docstrings\n',
++        '            for name, annotation_cls in annotations.items():\n',
++        '                members[name] = ObjectMember(name, INSTANCEATTR, class_=annotation_cls)\n',
++        '    except AttributeError:\n',
++        '        pass\n'
++    ]
++    
++    # Replace the lines
++    new_lines = lines[:start_line] + new_code + lines[end_line:]
++    
++    # Write back to file
++    with open('sphinx/ext/autodoc/importer.py', 'w') as f:
++        f.writelines(new_lines)
++    
++    print(f"Successfully replaced lines {start_line+1}-{end_line} with new implementation")
++else:
++    print("Could not find the section to replace")
+diff --git a/setup.py b/setup.py
+index dfc80578f..b5e4452f4 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/ext/autodoc/importer.py b/sphinx/ext/autodoc/importer.py
+index 477aae247..11a28e741 100644
+--- a/sphinx/ext/autodoc/importer.py
++++ b/sphinx/ext/autodoc/importer.py
+@@ -294,11 +294,12 @@ def get_class_members(subject: Any, objpath: List[str], attrgetter: Callable
+ 
+     try:
+         for cls in getmro(subject):
+-            # annotation only member (ex. attr: int)
++            # collect annotation only members first
++            annotations = {}
+             for name in getannotations(cls):
+                 name = unmangle(cls, name)
+                 if name and name not in members:
+-                    members[name] = ObjectMember(name, INSTANCEATTR, class_=cls)
++                    annotations[name] = cls
+ 
+             # append instance attributes (cf. self.attr1) if analyzer knows
+             try:
+@@ -307,11 +308,22 @@ def get_class_members(subject: Any, objpath: List[str], attrgetter: Callable
+                 analyzer = ModuleAnalyzer.for_module(modname)
+                 analyzer.analyze()
+                 for (ns, name), docstring in analyzer.attr_docs.items():
+-                    if ns == qualname and name not in members:
+-                        members[name] = ObjectMember(name, INSTANCEATTR, class_=cls,
+-                                                     docstring='\n'.join(docstring))
++                    if ns == qualname:
++                        if name in annotations:
++                            # annotation-only member with docstring
++                            members[name] = ObjectMember(name, INSTANCEATTR, class_=annotations[name],
++                                                         docstring='\n'.join(docstring))
++                            del annotations[name]
++                        elif name not in members:
++                            # instance attribute with docstring
++                            members[name] = ObjectMember(name, INSTANCEATTR, class_=cls,
++                                                         docstring='\n'.join(docstring))
+             except (AttributeError, PycodeError):
+                 pass
++
++            # add remaining annotation-only members without docstrings
++            for name, annotation_cls in annotations.items():
++                members[name] = ObjectMember(name, INSTANCEATTR, class_=annotation_cls)
+     except AttributeError:
+         pass
+ 
+diff --git a/sphinx/ext/autodoc/importer.py.backup b/sphinx/ext/autodoc/importer.py.backup
+new file mode 100644
+index 000000000..477aae247
+--- /dev/null
++++ b/sphinx/ext/autodoc/importer.py.backup
+@@ -0,0 +1,339 @@
++"""
++    sphinx.ext.autodoc.importer
++    ~~~~~~~~~~~~~~~~~~~~~~~~~~~
++
++    Importer utilities for autodoc
++
++    :copyright: Copyright 2007-2021 by the Sphinx team, see AUTHORS.
++    :license: BSD, see LICENSE for details.
++"""
++
++import importlib
++import traceback
++import warnings
++from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
++
++from sphinx.deprecation import (RemovedInSphinx40Warning, RemovedInSphinx50Warning,
++                                deprecated_alias)
++from sphinx.ext.autodoc.mock import ismock, undecorate
++from sphinx.pycode import ModuleAnalyzer, PycodeError
++from sphinx.util import logging
++from sphinx.util.inspect import (getannotations, getmro, getslots, isclass, isenumclass,
++                                 safe_getattr)
++
++if False:
++    # For type annotation
++    from typing import Type  # NOQA
++
++    from sphinx.ext.autodoc import ObjectMember
++
++logger = logging.getLogger(__name__)
++
++
++def mangle(subject: Any, name: str) -> str:
++    """mangle the given name."""
++    try:
++        if isclass(subject) and name.startswith('__') and not name.endswith('__'):
++            return "_%s%s" % (subject.__name__, name)
++    except AttributeError:
++        pass
++
++    return name
++
++
++def unmangle(subject: Any, name: str) -> Optional[str]:
++    """unmangle the given name."""
++    try:
++        if isclass(subject) and not name.endswith('__'):
++            prefix = "_%s__" % subject.__name__
++            if name.startswith(prefix):
++                return name.replace(prefix, "__", 1)
++            else:
++                for cls in subject.__mro__:
++                    prefix = "_%s__" % cls.__name__
++                    if name.startswith(prefix):
++                        # mangled attribute defined in parent class
++                        return None
++    except AttributeError:
++        pass
++
++    return name
++
++
++def import_module(modname: str, warningiserror: bool = False) -> Any:
++    """
++    Call importlib.import_module(modname), convert exceptions to ImportError
++    """
++    try:
++        with warnings.catch_warnings():
++            warnings.filterwarnings("ignore", category=ImportWarning)
++            with logging.skip_warningiserror(not warningiserror):
++                return importlib.import_module(modname)
++    except BaseException as exc:
++        # Importing modules may cause any side effects, including
++        # SystemExit, so we need to catch all errors.
++        raise ImportError(exc, traceback.format_exc()) from exc
++
++
++def import_object(modname: str, objpath: List[str], objtype: str = '',
++                  attrgetter: Callable[[Any, str], Any] = safe_getattr,
++                  warningiserror: bool = False) -> Any:
++    if objpath:
++        logger.debug('[autodoc] from %s import %s', modname, '.'.join(objpath))
++    else:
++        logger.debug('[autodoc] import %s', modname)
++
++    try:
++        module = None
++        exc_on_importing = None
++        objpath = list(objpath)
++        while module is None:
++            try:
++                module = import_module(modname, warningiserror=warningiserror)
++                logger.debug('[autodoc] import %s => %r', modname, module)
++            except ImportError as exc:
++                logger.debug('[autodoc] import %s => failed', modname)
++                exc_on_importing = exc
++                if '.' in modname:
++                    # retry with parent module
++                    modname, name = modname.rsplit('.', 1)
++                    objpath.insert(0, name)
++                else:
++                    raise
++
++        obj = module
++        parent = None
++        object_name = None
++        for attrname in objpath:
++            parent = obj
++            logger.debug('[autodoc] getattr(_, %r)', attrname)
++            mangled_name = mangle(obj, attrname)
++            obj = attrgetter(obj, mangled_name)
++            logger.debug('[autodoc] => %r', obj)
++            object_name = attrname
++        return [module, parent, object_name, obj]
++    except (AttributeError, ImportError) as exc:
++        if isinstance(exc, AttributeError) and exc_on_importing:
++            # restore ImportError
++            exc = exc_on_importing
++
++        if objpath:
++            errmsg = ('autodoc: failed to import %s %r from module %r' %
++                      (objtype, '.'.join(objpath), modname))
++        else:
++            errmsg = 'autodoc: failed to import %s %r' % (objtype, modname)
++
++        if isinstance(exc, ImportError):
++            # import_module() raises ImportError having real exception obj and
++            # traceback
++            real_exc, traceback_msg = exc.args
++            if isinstance(real_exc, SystemExit):
++                errmsg += ('; the module executes module level statement '
++                           'and it might call sys.exit().')
++            elif isinstance(real_exc, ImportError) and real_exc.args:
++                errmsg += '; the following exception was raised:\n%s' % real_exc.args[0]
++            else:
++                errmsg += '; the following exception was raised:\n%s' % traceback_msg
++        else:
++            errmsg += '; the following exception was raised:\n%s' % traceback.format_exc()
++
++        logger.debug(errmsg)
++        raise ImportError(errmsg) from exc
++
++
++def get_module_members(module: Any) -> List[Tuple[str, Any]]:
++    """Get members of target module."""
++    from sphinx.ext.autodoc import INSTANCEATTR
++
++    warnings.warn('sphinx.ext.autodoc.importer.get_module_members() is deprecated.',
++                  RemovedInSphinx50Warning)
++
++    members = {}  # type: Dict[str, Tuple[str, Any]]
++    for name in dir(module):
++        try:
++            value = safe_getattr(module, name, None)
++            members[name] = (name, value)
++        except AttributeError:
++            continue
++
++    # annotation only member (ex. attr: int)
++    for name in getannotations(module):
++        if name not in members:
++            members[name] = (name, INSTANCEATTR)
++
++    return sorted(list(members.values()))
++
++
++Attribute = NamedTuple('Attribute', [('name', str),
++                                     ('directly_defined', bool),
++                                     ('value', Any)])
++
++
++def _getmro(obj: Any) -> Tuple["Type", ...]:
++    warnings.warn('sphinx.ext.autodoc.importer._getmro() is deprecated.',
++                  RemovedInSphinx40Warning)
++    return getmro(obj)
++
++
++def _getannotations(obj: Any) -> Mapping[str, Any]:
++    warnings.warn('sphinx.ext.autodoc.importer._getannotations() is deprecated.',
++                  RemovedInSphinx40Warning)
++    return getannotations(obj)
++
++
++def get_object_members(subject: Any, objpath: List[str], attrgetter: Callable,
++                       analyzer: ModuleAnalyzer = None) -> Dict[str, Attribute]:
++    """Get members and attributes of target object."""
++    from sphinx.ext.autodoc import INSTANCEATTR
++
++    # the members directly defined in the class
++    obj_dict = attrgetter(subject, '__dict__', {})
++
++    members = {}  # type: Dict[str, Attribute]
++
++    # enum members
++    if isenumclass(subject):
++        for name, value in subject.__members__.items():
++            if name not in members:
++                members[name] = Attribute(name, True, value)
++
++        superclass = subject.__mro__[1]
++        for name in obj_dict:
++            if name not in superclass.__dict__:
++                value = safe_getattr(subject, name)
++                members[name] = Attribute(name, True, value)
++
++    # members in __slots__
++    try:
++        __slots__ = getslots(subject)
++        if __slots__:
++            from sphinx.ext.autodoc import SLOTSATTR
++
++            for name in __slots__:
++                members[name] = Attribute(name, True, SLOTSATTR)
++    except (TypeError, ValueError):
++        pass
++
++    # other members
++    for name in dir(subject):
++        try:
++            value = attrgetter(subject, name)
++            directly_defined = name in obj_dict
++            name = unmangle(subject, name)
++            if name and name not in members:
++                members[name] = Attribute(name, directly_defined, value)
++        except AttributeError:
++            continue
++
++    # annotation only member (ex. attr: int)
++    for i, cls in enumerate(getmro(subject)):
++        for name in getannotations(cls):
++            name = unmangle(cls, name)
++            if name and name not in members:
++                members[name] = Attribute(name, i == 0, INSTANCEATTR)
++
++    if analyzer:
++        # append instance attributes (cf. self.attr1) if analyzer knows
++        namespace = '.'.join(objpath)
++        for (ns, name) in analyzer.find_attr_docs():
++            if namespace == ns and name not in members:
++                members[name] = Attribute(name, True, INSTANCEATTR)
++
++    return members
++
++
++def get_class_members(subject: Any, objpath: List[str], attrgetter: Callable
++                      ) -> Dict[str, "ObjectMember"]:
++    """Get members and attributes of target class."""
++    from sphinx.ext.autodoc import INSTANCEATTR, ObjectMember
++
++    # the members directly defined in the class
++    obj_dict = attrgetter(subject, '__dict__', {})
++
++    members = {}  # type: Dict[str, ObjectMember]
++
++    # enum members
++    if isenumclass(subject):
++        for name, value in subject.__members__.items():
++            if name not in members:
++                members[name] = ObjectMember(name, value, class_=subject)
++
++        superclass = subject.__mro__[1]
++        for name in obj_dict:
++            if name not in superclass.__dict__:
++                value = safe_getattr(subject, name)
++                members[name] = ObjectMember(name, value, class_=subject)
++
++    # members in __slots__
++    try:
++        __slots__ = getslots(subject)
++        if __slots__:
++            from sphinx.ext.autodoc import SLOTSATTR
++
++            for name, docstring in __slots__.items():
++                members[name] = ObjectMember(name, SLOTSATTR, class_=subject,
++                                             docstring=docstring)
++    except (TypeError, ValueError):
++        pass
++
++    # other members
++    for name in dir(subject):
++        try:
++            value = attrgetter(subject, name)
++            if ismock(value):
++                value = undecorate(value)
++
++            unmangled = unmangle(subject, name)
++            if unmangled and unmangled not in members:
++                if name in obj_dict:
++                    members[unmangled] = ObjectMember(unmangled, value, class_=subject)
++                else:
++                    members[unmangled] = ObjectMember(unmangled, value)
++        except AttributeError:
++            continue
++
++    try:
++        for cls in getmro(subject):
++            # annotation only member (ex. attr: int)
++            for name in getannotations(cls):
++                name = unmangle(cls, name)
++                if name and name not in members:
++                    members[name] = ObjectMember(name, INSTANCEATTR, class_=cls)
++
++            # append instance attributes (cf. self.attr1) if analyzer knows
++            try:
++                modname = safe_getattr(cls, '__module__')
++                qualname = safe_getattr(cls, '__qualname__')
++                analyzer = ModuleAnalyzer.for_module(modname)
++                analyzer.analyze()
++                for (ns, name), docstring in analyzer.attr_docs.items():
++                    if ns == qualname and name not in members:
++                        members[name] = ObjectMember(name, INSTANCEATTR, class_=cls,
++                                                     docstring='\n'.join(docstring))
++            except (AttributeError, PycodeError):
++                pass
++    except AttributeError:
++        pass
++
++    return members
++
++
++from sphinx.ext.autodoc.mock import (MockFinder, MockLoader, _MockModule, _MockObject,  # NOQA
++                                     mock)
++
++deprecated_alias('sphinx.ext.autodoc.importer',
++                 {
++                     '_MockModule': _MockModule,
++                     '_MockObject': _MockObject,
++                     'MockFinder': MockFinder,
++                     'MockLoader': MockLoader,
++                     'mock': mock,
++                 },
++                 RemovedInSphinx40Warning,
++                 {
++                     '_MockModule': 'sphinx.ext.autodoc.mock._MockModule',
++                     '_MockObject': 'sphinx.ext.autodoc.mock._MockObject',
++                     'MockFinder': 'sphinx.ext.autodoc.mock.MockFinder',
++                     'MockLoader': 'sphinx.ext.autodoc.mock.MockLoader',
++                     'mock': 'sphinx.ext.autodoc.mock.mock',
++                 })
+diff --git a/test_autodoc.py b/test_autodoc.py
+new file mode 100644
+index 000000000..22a1f3835
+--- /dev/null
++++ b/test_autodoc.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the autodoc issue with annotation-only members in superclass.
++"""
++
++import sys
++import os
++from io import StringIO
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++from docutils.core import publish_doctree
++from docutils.parsers.rst import Parser
++from docutils.utils import new_document
++from docutils.frontend import OptionParser
++
++# Add current directory to path so we can import example
++sys.path.insert(0, '.')
++
++def test_autodoc_issue():
++    """Test the autodoc issue with inherited annotation-only members."""
++    
++    # Create a minimal RST content
++    rst_content = """
++.. autoclass:: example.Bar
++   :members:
++   :inherited-members:
++"""
++    
++    # Create a temporary directory structure
++    srcdir = '/tmp/test_sphinx_src'
++    outdir = '/tmp/test_sphinx_out'
++    doctreedir = '/tmp/test_sphinx_doctree'
++    
++    os.makedirs(srcdir, exist_ok=True)
++    os.makedirs(outdir, exist_ok=True)
++    os.makedirs(doctreedir, exist_ok=True)
++    
++    # Write conf.py
++    with open(f'{srcdir}/conf.py', 'w') as f:
++        f.write("""
++extensions = ['sphinx.ext.autodoc']
++sys_path = ['.']
++""")
++    
++    # Write index.rst
++    with open(f'{srcdir}/index.rst', 'w') as f:
++        f.write(rst_content)
++    
++    # Copy example.py to srcdir
++    import shutil
++    shutil.copy('example.py', srcdir)
++    
++    try:
++        # Create Sphinx app
++        app = Sphinx(srcdir, srcdir, outdir, doctreedir, 'html')
++        
++        # Build the documentation
++        app.build()
++        
++        # Read the generated HTML to see what was documented
++        with open(f'{outdir}/index.html', 'r') as f:
++            html_content = f.read()
++            
++        print("Generated HTML content:")
++        print("=" * 50)
++        print(html_content)
++        print("=" * 50)
++        
++        # Check if attr1 is documented
++        if 'attr1' in html_content:
++            print("✓ attr1 is documented (GOOD)")
++        else:
++            print("✗ attr1 is NOT documented (BUG CONFIRMED)")
++            
++        if 'attr2' in html_content:
++            print("✓ attr2 is documented (expected)")
++        else:
++            print("✗ attr2 is NOT documented (unexpected)")
++            
++    except Exception as e:
++        print(f"Error during Sphinx build: {e}")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == '__main__':
++    test_autodoc_issue()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..8d2f715bd
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the autodoc fix with various inheritance scenarios.
++"""
++
++# Test case 1: Basic inheritance with annotation-only members
++class Base1:
++    """Base class with annotation-only member."""
++    base_attr: int  #: Base attribute with docstring
++
++class Derived1(Base1):
++    """Derived class."""
++    derived_attr: str  #: Derived attribute with docstring
++
++# Test case 2: Multiple inheritance levels
++class GrandParent:
++    """Grand parent class."""
++    grand_attr: float  #: Grand parent attribute
++
++class Parent(GrandParent):
++    """Parent class."""
++    parent_attr: bool  #: Parent attribute
++
++class Child(Parent):
++    """Child class."""
++    child_attr: list  #: Child attribute
++
++# Test case 3: Mix of annotation-only and regular attributes
++class MixedBase:
++    """Base with mixed attributes."""
++    annotated_only: int  #: Annotation only
++    
++    def __init__(self):
++        self.instance_attr = "instance"  #: Instance attribute
++
++class MixedDerived(MixedBase):
++    """Derived with mixed attributes."""
++    derived_annotated: str  #: Derived annotation only
++    
++    def method(self):
++        """A method."""
++        pass
++
++if __name__ == '__main__':
++    print("Test classes created successfully!")
++    print("Base1.base_attr annotation:", hasattr(Base1, '__annotations__'))
++    print("Derived1 inherits from Base1:", issubclass(Derived1, Base1))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..886fd1a75
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the autodoc fix.
++"""
++
++import sys
++import os
++from io import StringIO
++from sphinx.application import Sphinx
++
++# Add current directory to path
++sys.path.insert(0, '.')
++
++def test_edge_case():
++    """Test annotation-only members without docstrings."""
++    
++    # Create test file with annotation-only members without docstrings
++    with open('edge_case.py', 'w') as f:
++        f.write('''
++class BaseNoDoc:
++    """Base class."""
++    attr_no_doc: int  # No docstring comment
++
++class DerivedNoDoc(BaseNoDoc):
++    """Derived class."""
++    derived_attr: str  #: Has docstring
++''')
++    
++    # Create RST content
++    rst_content = """
++.. autoclass:: edge_case.DerivedNoDoc
++   :members:
++   :inherited-members:
++"""
++    
++    # Create temporary directories
++    srcdir = '/tmp/test_edge_src'
++    outdir = '/tmp/test_edge_out'
++    doctreedir = '/tmp/test_edge_doctree'
++    
++    os.makedirs(srcdir, exist_ok=True)
++    os.makedirs(outdir, exist_ok=True)
++    os.makedirs(doctreedir, exist_ok=True)
++    
++    # Write conf.py
++    with open(f'{srcdir}/conf.py', 'w') as f:
++        f.write("""
++extensions = ['sphinx.ext.autodoc']
++sys_path = ['.']
++""")
++    
++    # Write index.rst
++    with open(f'{srcdir}/index.rst', 'w') as f:
++        f.write(rst_content)
++    
++    # Copy edge_case.py to srcdir
++    import shutil
++    shutil.copy('edge_case.py', srcdir)
++    
++    try:
++        # Create Sphinx app
++        app = Sphinx(srcdir, srcdir, outdir, doctreedir, 'html')
++        
++        # Build the documentation
++        app.build()
++        
++        # Read the generated HTML
++        with open(f'{outdir}/index.html', 'r') as f:
++            html_content = f.read()
++            
++        print("Edge case test results:")
++        print("=" * 50)
++        
++        # Check if attr_no_doc is documented (should be, even without docstring)
++        if 'attr_no_doc' in html_content:
++            print("✓ attr_no_doc (no docstring) is documented")
++        else:
++            print("✗ attr_no_doc (no docstring) is NOT documented")
++            
++        if 'derived_attr' in html_content:
++            print("✓ derived_attr (with docstring) is documented")
++        else:
++            print("✗ derived_attr (with docstring) is NOT documented")
++            
++    except Exception as e:
++        print(f"Error during edge case test: {e}")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == '__main__':
++    test_edge_case()
+diff --git a/test_undoc_members.py b/test_undoc_members.py
+new file mode 100644
+index 000000000..8e9a972fa
+--- /dev/null
++++ b/test_undoc_members.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++"""
++Test undocumented members behavior.
++"""
++
++import sys
++import os
++from sphinx.application import Sphinx
++
++# Add current directory to path
++sys.path.insert(0, '.')
++
++def test_undoc_members():
++    """Test annotation-only members with undoc-members option."""
++    
++    # Create RST content with undoc-members option
++    rst_content = """
++.. autoclass:: edge_case.DerivedNoDoc
++   :members:
++   :inherited-members:
++   :undoc-members:
++"""
++    
++    # Create temporary directories
++    srcdir = '/tmp/test_undoc_src'
++    outdir = '/tmp/test_undoc_out'
++    doctreedir = '/tmp/test_undoc_doctree'
++    
++    os.makedirs(srcdir, exist_ok=True)
++    os.makedirs(outdir, exist_ok=True)
++    os.makedirs(doctreedir, exist_ok=True)
++    
++    # Write conf.py
++    with open(f'{srcdir}/conf.py', 'w') as f:
++        f.write("""
++extensions = ['sphinx.ext.autodoc']
++sys_path = ['.']
++""")
++    
++    # Write index.rst
++    with open(f'{srcdir}/index.rst', 'w') as f:
++        f.write(rst_content)
++    
++    # Copy edge_case.py to srcdir
++    import shutil
++    shutil.copy('edge_case.py', srcdir)
++    
++    try:
++        # Create Sphinx app
++        app = Sphinx(srcdir, srcdir, outdir, doctreedir, 'html')
++        
++        # Build the documentation
++        app.build()
++        
++        # Read the generated HTML
++        with open(f'{outdir}/index.html', 'r') as f:
++            html_content = f.read()
++            
++        print("Undoc-members test results:")
++        print("=" * 50)
++        
++        # Check if attr_no_doc is documented with undoc-members
++        if 'attr_no_doc' in html_content:
++            print("✓ attr_no_doc (no docstring) is documented with :undoc-members:")
++        else:
++            print("✗ attr_no_doc (no docstring) is NOT documented even with :undoc-members:")
++            
++        if 'derived_attr' in html_content:
++            print("✓ derived_attr (with docstring) is documented")
++        else:
++            print("✗ derived_attr (with docstring) is NOT documented")
++            
++    except Exception as e:
++        print(f"Error during undoc-members test: {e}")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == '__main__':
++    test_undoc_members()
+diff --git a/tox.ini b/tox.ini
+index 21a0faec3..be1a9127e 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils,ignore::DeprecationWarning:pip._vendor.packaging.version
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

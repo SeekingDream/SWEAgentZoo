@@ -1,0 +1,114 @@
+diff --git a/debug_patch.py b/debug_patch.py
+new file mode 100644
+index 000000000..287709c6e
+--- /dev/null
++++ b/debug_patch.py
+@@ -0,0 +1,27 @@
++# Patch to add debugging
++import sys
++sys.path.insert(0, 'src')
++
++import _pytest.skipping as skipping
++
++# Store original functions
++orig_setup = skipping.pytest_runtest_setup
++orig_makereport = skipping.pytest_runtest_makereport
++
++def debug_setup(item):
++    print(f"DEBUG SETUP: {item.name}")
++    result = orig_setup(item)
++    skipped_by_mark = item._store.get(skipping.skipped_by_mark_key, "NOT_SET")
++    print(f"DEBUG SETUP AFTER: {item.name}, skipped_by_mark_key={skipped_by_mark}")
++    return result
++
++def debug_makereport(item, call):
++    result = orig_makereport(item, call)
++    rep = result.get_result()
++    if rep.skipped:
++        skipped_by_mark = item._store.get(skipping.skipped_by_mark_key, "NOT_SET")
++        print(f"DEBUG MAKEREPORT: {item.name}, skipped_by_mark_key={skipped_by_mark}, longrepr={rep.longrepr}")
++    return result
++
++skipping.pytest_runtest_setup = debug_setup
++skipping.pytest_runtest_makereport = debug_makereport
+diff --git a/debug_skipping.py b/debug_skipping.py
+new file mode 100644
+index 000000000..f7388cce5
+--- /dev/null
++++ b/debug_skipping.py
+@@ -0,0 +1,22 @@
++import sys
++import os
++sys.path.insert(0, 'src')
++
++# Patch the skipping module to add debug output
++import _pytest.skipping as skipping
++
++original_makereport = skipping.pytest_runtest_makereport
++
++def debug_pytest_runtest_makereport(item, call):
++    result = original_makereport(item, call)
++    rep = result.get_result()
++    
++    if rep.skipped:
++        skipped_by_mark = item._store.get(skipping.skipped_by_mark_key, "NOT_SET")
++        print(f"DEBUG: Test {item.name}, skipped_by_mark_key={skipped_by_mark}, longrepr type={type(rep.longrepr)}")
++        if hasattr(rep, 'longrepr') and type(rep.longrepr) is tuple:
++            print(f"DEBUG: longrepr={rep.longrepr}")
++    
++    return result
++
++skipping.pytest_runtest_makereport = debug_pytest_runtest_makereport
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 000000000..bdf1217eb
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,5 @@
++import pytest
++
++@pytest.mark.skip
++def test_skip_location():
++    assert 0
+diff --git a/src/_pytest/skipping.py b/src/_pytest/skipping.py
+index 7bd975e5a..96bdfac77 100644
+--- a/src/_pytest/skipping.py
++++ b/src/_pytest/skipping.py
+@@ -270,6 +270,18 @@ def pytest_runtest_makereport(item: Item, call: CallInfo[None]):
+         else:
+             rep.longrepr = "Unexpected success"
+         rep.outcome = "failed"
++    elif (
++        rep.skipped
++        and type(rep.longrepr) is tuple
++        and evaluate_skip_marks(item) is not None
++    ):
++        # skipped by mark.skipif; change the location of the failure
++        # to point to the item definition, otherwise it will display
++        # the location of where the skip exception was raised within pytest
++        _, _, reason = rep.longrepr
++        filename, line = item.reportinfo()[:2]
++        assert line is not None
++        rep.longrepr = str(filename), line + 1, reason
+     elif item.config.option.runxfail:
+         pass  # don't interfere
+     elif call.excinfo and isinstance(call.excinfo.value, xfail.Exception):
+@@ -291,18 +303,6 @@ def pytest_runtest_makereport(item: Item, call: CallInfo[None]):
+             else:
+                 rep.outcome = "passed"
+                 rep.wasxfail = xfailed.reason
+-    elif (
+-        item._store.get(skipped_by_mark_key, True)
+-        and rep.skipped
+-        and type(rep.longrepr) is tuple
+-    ):
+-        # skipped by mark.skipif; change the location of the failure
+-        # to point to the item definition, otherwise it will display
+-        # the location of where the skip exception was raised within pytest
+-        _, _, reason = rep.longrepr
+-        filename, line = item.reportinfo()[:2]
+-        assert line is not None
+-        rep.longrepr = str(filename), line + 1, reason
+ 
+ 
+ def pytest_report_teststatus(report: BaseReport) -> Optional[Tuple[str, str, str]]:

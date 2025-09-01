@@ -1,0 +1,304 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..71cbe123d2
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define more comprehensive models
++class BaseModel(models.Model):
++    name = models.CharField(max_length=16)
++    description = models.TextField(default="")
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyModel(BaseModel):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class RelatedModel(models.Model):
++    base_ref = models.ForeignKey(BaseModel, on_delete=models.CASCADE, null=True)
++    proxy_ref = models.ForeignKey(ProxyModel, on_delete=models.CASCADE, null=True)
++    title = models.CharField(max_length=32, default="")
++    
++    class Meta:
++        app_label = '__main__'
++
++class AnotherRelatedModel(models.Model):
++    related_ref = models.ForeignKey(RelatedModel, on_delete=models.CASCADE, null=True)
++    value = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BaseModel)
++    schema_editor.create_model(RelatedModel)
++    schema_editor.create_model(AnotherRelatedModel)
++
++# Create some test data
++base_obj = BaseModel.objects.create(name="test_base", description="base description")
++proxy_obj = ProxyModel.objects.create(name="test_proxy", description="proxy description")
++related_obj = RelatedModel.objects.create(base_ref=base_obj, proxy_ref=proxy_obj, title="related title")
++another_obj = AnotherRelatedModel.objects.create(related_ref=related_obj, value=42)
++
++print("Testing various query combinations...")
++
++# Test 1: Original issue - select_related with proxy model and only()
++try:
++    result = list(RelatedModel.objects.select_related("proxy_ref").only("proxy_ref__name"))
++    print("✓ Test 1 passed: select_related with proxy model and only()")
++except Exception as e:
++    print(f"✗ Test 1 failed: {e}")
++
++# Test 2: Multiple levels with proxy model
++try:
++    result = list(AnotherRelatedModel.objects.select_related("related_ref__proxy_ref").only("related_ref__proxy_ref__name"))
++    print("✓ Test 2 passed: Multiple levels with proxy model")
++except Exception as e:
++    print(f"✗ Test 2 failed: {e}")
++
++# Test 3: Regular model (should still work)
++try:
++    result = list(RelatedModel.objects.select_related("base_ref").only("base_ref__name"))
++    print("✓ Test 3 passed: Regular model still works")
++except Exception as e:
++    print(f"✗ Test 3 failed: {e}")
++
++# Test 4: Mixed proxy and regular models
++try:
++    result = list(RelatedModel.objects.select_related("base_ref", "proxy_ref").only("base_ref__name", "proxy_ref__description"))
++    print("✓ Test 4 passed: Mixed proxy and regular models")
++except Exception as e:
++    print(f"✗ Test 4 failed: {e}")
++
++# Test 5: Verify data integrity
++try:
++    result = list(RelatedModel.objects.select_related("proxy_ref").only("proxy_ref__name"))
++    if result and hasattr(result[0].proxy_ref, 'name'):
++        print("✓ Test 5 passed: Data integrity maintained")
++    else:
++        print("✗ Test 5 failed: Data integrity issue")
++except Exception as e:
++    print(f"✗ Test 5 failed: {e}")
++
++print("All tests completed!")
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 33cc636b22..5036335bec 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -748,7 +748,7 @@ class Query(BaseExpression):
+                     cur_model = source.related_model
+                 else:
+                     cur_model = source.remote_field.model
+-                opts = cur_model._meta
++                opts = cur_model._meta.concrete_model._meta
+                 # Even if we're "just passing through" this model, we must add
+                 # both the current model's pk and the related reference field
+                 # (if it's not a reverse relation) to the things we select.
+diff --git a/test_inheritance_patterns.py b/test_inheritance_patterns.py
+new file mode 100644
+index 0000000000..cf9ec09ec5
+--- /dev/null
++++ b/test_inheritance_patterns.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test inheritance patterns that might trigger the other code paths
++class BaseInheritanceModel(models.Model):
++    name = models.CharField(max_length=16)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildInheritanceModel(BaseInheritanceModel):
++    child_field = models.CharField(max_length=16, default="")
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyInheritanceModel(ChildInheritanceModel):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class RelatedToInheritance(models.Model):
++    base_ref = models.ForeignKey(BaseInheritanceModel, on_delete=models.CASCADE, null=True)
++    child_ref = models.ForeignKey(ChildInheritanceModel, on_delete=models.CASCADE, null=True)
++    proxy_ref = models.ForeignKey(ProxyInheritanceModel, on_delete=models.CASCADE, null=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BaseInheritanceModel)
++    schema_editor.create_model(ChildInheritanceModel)
++    schema_editor.create_model(RelatedToInheritance)
++
++# Create test data
++base_obj = BaseInheritanceModel.objects.create(name="base")
++child_obj = ChildInheritanceModel.objects.create(name="child", child_field="child_value")
++proxy_obj = ProxyInheritanceModel.objects.create(name="proxy", child_field="proxy_value")
++related_obj = RelatedToInheritance.objects.create(base_ref=base_obj, child_ref=child_obj, proxy_ref=proxy_obj)
++
++print("Testing inheritance patterns...")
++
++# Test various inheritance-related queries
++try:
++    # Test queries that might trigger join_parent_model
++    result = list(RelatedToInheritance.objects.select_related("proxy_ref").only("proxy_ref__name", "proxy_ref__child_field"))
++    print("✓ Inheritance test 1 passed: proxy with inherited fields")
++except Exception as e:
++    print(f"✗ Inheritance test 1 failed: {e}")
++
++try:
++    result = list(ProxyInheritanceModel.objects.select_related().only("name", "child_field"))
++    print("✓ Inheritance test 2 passed: proxy model direct query")
++except Exception as e:
++    print(f"✗ Inheritance test 2 failed: {e}")
++
++try:
++    # Test complex inheritance queries
++    result = list(RelatedToInheritance.objects.select_related("base_ref", "child_ref", "proxy_ref").only("base_ref__name", "child_ref__child_field", "proxy_ref__name"))
++    print("✓ Inheritance test 3 passed: mixed inheritance levels")
++except Exception as e:
++    print(f"✗ Inheritance test 3 failed: {e}")
++
++print("Inheritance tests completed!")
+diff --git a/test_proxy_issue.py b/test_proxy_issue.py
+new file mode 100644
+index 0000000000..ebb68702ab
+--- /dev/null
++++ b/test_proxy_issue.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++
++# Create a minimal test to reproduce the proxy model issue
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the PR
++class CustomModel(models.Model):
++    name = models.CharField(max_length=16)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyCustomModel(CustomModel):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class AnotherModel(models.Model):
++    custom = models.ForeignKey(
++        ProxyCustomModel,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.core.management import execute_from_command_line
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(CustomModel)
++    schema_editor.create_model(AnotherModel)
++
++# Try to reproduce the issue
++try:
++    print("Testing the problematic query...")
++    objs = list(AnotherModel.objects.select_related("custom").only("custom__name").all())
++    print("Query executed successfully!")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e).__name__}")
++    import traceback
++    traceback.print_exc()

@@ -1,0 +1,732 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..d81f91bcd1
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,57 @@
++import re
++import enum
++from django.db.migrations.serializer import serializer_factory
++
++# Test 1: Single enum value (should work as before)
++single_flag = re.IGNORECASE
++print("=== Test 1: Single enum value ===")
++print(f"Value: {single_flag}")
++print(f"Name: {single_flag.name}")
++serializer = serializer_factory(single_flag)
++result = serializer.serialize()
++print(f"Serialization: {result}")
++print()
++
++# Test 2: Combined enum flags (the main issue)
++combined_flags = re.UNICODE | re.IGNORECASE
++print("=== Test 2: Combined enum flags ===")
++print(f"Value: {combined_flags}")
++print(f"Name: {combined_flags.name}")
++serializer = serializer_factory(combined_flags)
++result = serializer.serialize()
++print(f"Serialization: {result}")
++print()
++
++# Test 3: Three combined flags
++triple_flags = re.UNICODE | re.IGNORECASE | re.MULTILINE
++print("=== Test 3: Three combined flags ===")
++print(f"Value: {triple_flags}")
++print(f"Name: {triple_flags.name}")
++serializer = serializer_factory(triple_flags)
++result = serializer.serialize()
++print(f"Serialization: {result}")
++print()
++
++# Test 4: Custom enum to test generality
++class MyEnum(enum.Flag):
++    A = 1
++    B = 2
++    C = 4
++
++combined_custom = MyEnum.A | MyEnum.B
++print("=== Test 4: Custom enum flags ===")
++print(f"Value: {combined_custom}")
++print(f"Name: {combined_custom.name}")
++serializer = serializer_factory(combined_custom)
++result = serializer.serialize()
++print(f"Serialization: {result}")
++print()
++
++# Test 5: Single custom enum (should work as before)
++single_custom = MyEnum.A
++print("=== Test 5: Single custom enum ===")
++print(f"Value: {single_custom}")
++print(f"Name: {single_custom.name}")
++serializer = serializer_factory(single_custom)
++result = serializer.serialize()
++print(f"Serialization: {result}")
+diff --git a/debug_decompose.py b/debug_decompose.py
+new file mode 100644
+index 0000000000..9385ecfa80
+--- /dev/null
++++ b/debug_decompose.py
+@@ -0,0 +1,38 @@
++import enum
++import re
++
++# Test enum._decompose with different enum types
++class MyEnum(enum.Flag):
++    A = 1
++    B = 2
++    C = 4
++
++# Test with re.RegexFlag
++combined_re = re.UNICODE | re.IGNORECASE
++print("=== re.RegexFlag ===")
++try:
++    result = enum._decompose(re.RegexFlag, combined_re)
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with custom enum
++combined_custom = MyEnum.A | MyEnum.B
++print("=== Custom MyEnum ===")
++try:
++    result = enum._decompose(MyEnum, combined_custom)
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Let's try a different approach - check if we can iterate through the flags
++print("=== Alternative approach ===")
++print(f"Custom enum value: {combined_custom}")
++print(f"Custom enum value type: {type(combined_custom)}")
++
++# Try to get individual flags using iteration
++try:
++    flags = list(combined_custom)
++    print(f"Individual flags via iteration: {flags}")
++except Exception as e:
++    print(f"Iteration error: {e}")
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index 38da1e6ecc..ab0734dd7a 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -125,10 +125,50 @@ class EnumSerializer(BaseSerializer):
+     def serialize(self):
+         enum_class = self.value.__class__
+         module = enum_class.__module__
+-        return (
+-            "%s.%s[%r]" % (module, enum_class.__qualname__, self.value.name),
+-            {"import %s" % module},
+-        )
++        if self.value.name is not None:
++            # Single enum value
++            return (
++                "%s.%s[%r]" % (module, enum_class.__qualname__, self.value.name),
++                {"import %s" % module},
++            )
++        else:
++            # Combined enum flags - decompose manually
++            decomposed_flags = self._decompose_flags(enum_class, self.value)
++            if decomposed_flags:
++                # Create OR expression with individual flag names
++                flag_expressions = [
++                    "%s.%s.%s" % (module, enum_class.__qualname__, flag.name)
++                    for flag in decomposed_flags
++                ]
++                return (
++                    " | ".join(flag_expressions),
++                    {"import %s" % module},
++                )
++            # Fallback to the original behavior if decomposition fails
++            return (
++                "%s.%s[%r]" % (module, enum_class.__qualname__, self.value.name),
++                {"import %s" % module},
++            )
++
++    def _decompose_flags(self, enum_class, value):
++        """Decompose a Flag enum value into its constituent flags."""
++        if not issubclass(enum_class, enum.Flag):
++            return None
++        
++        flags = []
++        remaining_value = value.value
++        
++        # Get all enum members sorted by value (descending to handle larger flags first)
++        members = sorted(enum_class, key=lambda x: x.value, reverse=True)
++        
++        for member in members:
++            if member.value != 0 and (remaining_value & member.value) == member.value:
++                flags.append(member)
++                remaining_value &= ~member.value
++                if remaining_value == 0:
++                    break
++        
++        return flags[::-1]  # Reverse to get ascending order
+ 
+ 
+ class FloatSerializer(BaseSimpleSerializer):
+diff --git a/django/db/migrations/serializer.py.backup b/django/db/migrations/serializer.py.backup
+new file mode 100644
+index 0000000000..38da1e6ecc
+--- /dev/null
++++ b/django/db/migrations/serializer.py.backup
+@@ -0,0 +1,382 @@
++import builtins
++import collections.abc
++import datetime
++import decimal
++import enum
++import functools
++import math
++import os
++import pathlib
++import re
++import types
++import uuid
++
++from django.conf import SettingsReference
++from django.db import models
++from django.db.migrations.operations.base import Operation
++from django.db.migrations.utils import COMPILED_REGEX_TYPE, RegexObject
++from django.utils.functional import LazyObject, Promise
++from django.utils.version import get_docs_version
++
++
++class BaseSerializer:
++    def __init__(self, value):
++        self.value = value
++
++    def serialize(self):
++        raise NotImplementedError(
++            "Subclasses of BaseSerializer must implement the serialize() method."
++        )
++
++
++class BaseSequenceSerializer(BaseSerializer):
++    def _format(self):
++        raise NotImplementedError(
++            "Subclasses of BaseSequenceSerializer must implement the _format() method."
++        )
++
++    def serialize(self):
++        imports = set()
++        strings = []
++        for item in self.value:
++            item_string, item_imports = serializer_factory(item).serialize()
++            imports.update(item_imports)
++            strings.append(item_string)
++        value = self._format()
++        return value % (", ".join(strings)), imports
++
++
++class BaseSimpleSerializer(BaseSerializer):
++    def serialize(self):
++        return repr(self.value), set()
++
++
++class ChoicesSerializer(BaseSerializer):
++    def serialize(self):
++        return serializer_factory(self.value.value).serialize()
++
++
++class DateTimeSerializer(BaseSerializer):
++    """For datetime.*, except datetime.datetime."""
++
++    def serialize(self):
++        return repr(self.value), {"import datetime"}
++
++
++class DatetimeDatetimeSerializer(BaseSerializer):
++    """For datetime.datetime."""
++
++    def serialize(self):
++        if self.value.tzinfo is not None and self.value.tzinfo != datetime.timezone.utc:
++            self.value = self.value.astimezone(datetime.timezone.utc)
++        imports = ["import datetime"]
++        return repr(self.value), set(imports)
++
++
++class DecimalSerializer(BaseSerializer):
++    def serialize(self):
++        return repr(self.value), {"from decimal import Decimal"}
++
++
++class DeconstructableSerializer(BaseSerializer):
++    @staticmethod
++    def serialize_deconstructed(path, args, kwargs):
++        name, imports = DeconstructableSerializer._serialize_path(path)
++        strings = []
++        for arg in args:
++            arg_string, arg_imports = serializer_factory(arg).serialize()
++            strings.append(arg_string)
++            imports.update(arg_imports)
++        for kw, arg in sorted(kwargs.items()):
++            arg_string, arg_imports = serializer_factory(arg).serialize()
++            imports.update(arg_imports)
++            strings.append("%s=%s" % (kw, arg_string))
++        return "%s(%s)" % (name, ", ".join(strings)), imports
++
++    @staticmethod
++    def _serialize_path(path):
++        module, name = path.rsplit(".", 1)
++        if module == "django.db.models":
++            imports = {"from django.db import models"}
++            name = "models.%s" % name
++        else:
++            imports = {"import %s" % module}
++            name = path
++        return name, imports
++
++    def serialize(self):
++        return self.serialize_deconstructed(*self.value.deconstruct())
++
++
++class DictionarySerializer(BaseSerializer):
++    def serialize(self):
++        imports = set()
++        strings = []
++        for k, v in sorted(self.value.items()):
++            k_string, k_imports = serializer_factory(k).serialize()
++            v_string, v_imports = serializer_factory(v).serialize()
++            imports.update(k_imports)
++            imports.update(v_imports)
++            strings.append((k_string, v_string))
++        return "{%s}" % (", ".join("%s: %s" % (k, v) for k, v in strings)), imports
++
++
++class EnumSerializer(BaseSerializer):
++    def serialize(self):
++        enum_class = self.value.__class__
++        module = enum_class.__module__
++        return (
++            "%s.%s[%r]" % (module, enum_class.__qualname__, self.value.name),
++            {"import %s" % module},
++        )
++
++
++class FloatSerializer(BaseSimpleSerializer):
++    def serialize(self):
++        if math.isnan(self.value) or math.isinf(self.value):
++            return 'float("{}")'.format(self.value), set()
++        return super().serialize()
++
++
++class FrozensetSerializer(BaseSequenceSerializer):
++    def _format(self):
++        return "frozenset([%s])"
++
++
++class FunctionTypeSerializer(BaseSerializer):
++    def serialize(self):
++        if getattr(self.value, "__self__", None) and isinstance(
++            self.value.__self__, type
++        ):
++            klass = self.value.__self__
++            module = klass.__module__
++            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {
++                "import %s" % module
++            }
++        # Further error checking
++        if self.value.__name__ == "<lambda>":
++            raise ValueError("Cannot serialize function: lambda")
++        if self.value.__module__ is None:
++            raise ValueError("Cannot serialize function %r: No module" % self.value)
++
++        module_name = self.value.__module__
++
++        if "<" not in self.value.__qualname__:  # Qualname can include <locals>
++            return "%s.%s" % (module_name, self.value.__qualname__), {
++                "import %s" % self.value.__module__
++            }
++
++        raise ValueError(
++            "Could not find function %s in %s.\n" % (self.value.__name__, module_name)
++        )
++
++
++class FunctoolsPartialSerializer(BaseSerializer):
++    def serialize(self):
++        # Serialize functools.partial() arguments
++        func_string, func_imports = serializer_factory(self.value.func).serialize()
++        args_string, args_imports = serializer_factory(self.value.args).serialize()
++        keywords_string, keywords_imports = serializer_factory(
++            self.value.keywords
++        ).serialize()
++        # Add any imports needed by arguments
++        imports = {"import functools", *func_imports, *args_imports, *keywords_imports}
++        return (
++            "functools.%s(%s, *%s, **%s)"
++            % (
++                self.value.__class__.__name__,
++                func_string,
++                args_string,
++                keywords_string,
++            ),
++            imports,
++        )
++
++
++class IterableSerializer(BaseSerializer):
++    def serialize(self):
++        imports = set()
++        strings = []
++        for item in self.value:
++            item_string, item_imports = serializer_factory(item).serialize()
++            imports.update(item_imports)
++            strings.append(item_string)
++        # When len(strings)==0, the empty iterable should be serialized as
++        # "()", not "(,)" because (,) is invalid Python syntax.
++        value = "(%s)" if len(strings) != 1 else "(%s,)"
++        return value % (", ".join(strings)), imports
++
++
++class ModelFieldSerializer(DeconstructableSerializer):
++    def serialize(self):
++        attr_name, path, args, kwargs = self.value.deconstruct()
++        return self.serialize_deconstructed(path, args, kwargs)
++
++
++class ModelManagerSerializer(DeconstructableSerializer):
++    def serialize(self):
++        as_manager, manager_path, qs_path, args, kwargs = self.value.deconstruct()
++        if as_manager:
++            name, imports = self._serialize_path(qs_path)
++            return "%s.as_manager()" % name, imports
++        else:
++            return self.serialize_deconstructed(manager_path, args, kwargs)
++
++
++class OperationSerializer(BaseSerializer):
++    def serialize(self):
++        from django.db.migrations.writer import OperationWriter
++
++        string, imports = OperationWriter(self.value, indentation=0).serialize()
++        # Nested operation, trailing comma is handled in upper OperationWriter._write()
++        return string.rstrip(","), imports
++
++
++class PathLikeSerializer(BaseSerializer):
++    def serialize(self):
++        return repr(os.fspath(self.value)), {}
++
++
++class PathSerializer(BaseSerializer):
++    def serialize(self):
++        # Convert concrete paths to pure paths to avoid issues with migrations
++        # generated on one platform being used on a different platform.
++        prefix = "Pure" if isinstance(self.value, pathlib.Path) else ""
++        return "pathlib.%s%r" % (prefix, self.value), {"import pathlib"}
++
++
++class RegexSerializer(BaseSerializer):
++    def serialize(self):
++        regex_pattern, pattern_imports = serializer_factory(
++            self.value.pattern
++        ).serialize()
++        # Turn off default implicit flags (e.g. re.U) because regexes with the
++        # same implicit and explicit flags aren't equal.
++        flags = self.value.flags ^ re.compile("").flags
++        regex_flags, flag_imports = serializer_factory(flags).serialize()
++        imports = {"import re", *pattern_imports, *flag_imports}
++        args = [regex_pattern]
++        if flags:
++            args.append(regex_flags)
++        return "re.compile(%s)" % ", ".join(args), imports
++
++
++class SequenceSerializer(BaseSequenceSerializer):
++    def _format(self):
++        return "[%s]"
++
++
++class SetSerializer(BaseSequenceSerializer):
++    def _format(self):
++        # Serialize as a set literal except when value is empty because {}
++        # is an empty dict.
++        return "{%s}" if self.value else "set(%s)"
++
++
++class SettingsReferenceSerializer(BaseSerializer):
++    def serialize(self):
++        return "settings.%s" % self.value.setting_name, {
++            "from django.conf import settings"
++        }
++
++
++class TupleSerializer(BaseSequenceSerializer):
++    def _format(self):
++        # When len(value)==0, the empty tuple should be serialized as "()",
++        # not "(,)" because (,) is invalid Python syntax.
++        return "(%s)" if len(self.value) != 1 else "(%s,)"
++
++
++class TypeSerializer(BaseSerializer):
++    def serialize(self):
++        special_cases = [
++            (models.Model, "models.Model", ["from django.db import models"]),
++            (type(None), "type(None)", []),
++        ]
++        for case, string, imports in special_cases:
++            if case is self.value:
++                return string, set(imports)
++        if hasattr(self.value, "__module__"):
++            module = self.value.__module__
++            if module == builtins.__name__:
++                return self.value.__name__, set()
++            else:
++                return "%s.%s" % (module, self.value.__qualname__), {
++                    "import %s" % module
++                }
++
++
++class UUIDSerializer(BaseSerializer):
++    def serialize(self):
++        return "uuid.%s" % repr(self.value), {"import uuid"}
++
++
++class Serializer:
++    _registry = {
++        # Some of these are order-dependent.
++        frozenset: FrozensetSerializer,
++        list: SequenceSerializer,
++        set: SetSerializer,
++        tuple: TupleSerializer,
++        dict: DictionarySerializer,
++        models.Choices: ChoicesSerializer,
++        enum.Enum: EnumSerializer,
++        datetime.datetime: DatetimeDatetimeSerializer,
++        (datetime.date, datetime.timedelta, datetime.time): DateTimeSerializer,
++        SettingsReference: SettingsReferenceSerializer,
++        float: FloatSerializer,
++        (bool, int, type(None), bytes, str, range): BaseSimpleSerializer,
++        decimal.Decimal: DecimalSerializer,
++        (functools.partial, functools.partialmethod): FunctoolsPartialSerializer,
++        (
++            types.FunctionType,
++            types.BuiltinFunctionType,
++            types.MethodType,
++        ): FunctionTypeSerializer,
++        collections.abc.Iterable: IterableSerializer,
++        (COMPILED_REGEX_TYPE, RegexObject): RegexSerializer,
++        uuid.UUID: UUIDSerializer,
++        pathlib.PurePath: PathSerializer,
++        os.PathLike: PathLikeSerializer,
++    }
++
++    @classmethod
++    def register(cls, type_, serializer):
++        if not issubclass(serializer, BaseSerializer):
++            raise ValueError(
++                "'%s' must inherit from 'BaseSerializer'." % serializer.__name__
++            )
++        cls._registry[type_] = serializer
++
++    @classmethod
++    def unregister(cls, type_):
++        cls._registry.pop(type_)
++
++
++def serializer_factory(value):
++    if isinstance(value, Promise):
++        value = str(value)
++    elif isinstance(value, LazyObject):
++        # The unwrapped value is returned as the first item of the arguments
++        # tuple.
++        value = value.__reduce__()[1][0]
++
++    if isinstance(value, models.Field):
++        return ModelFieldSerializer(value)
++    if isinstance(value, models.manager.BaseManager):
++        return ModelManagerSerializer(value)
++    if isinstance(value, Operation):
++        return OperationSerializer(value)
++    if isinstance(value, type):
++        return TypeSerializer(value)
++    # Anything that knows how to deconstruct itself.
++    if hasattr(value, "deconstruct"):
++        return DeconstructableSerializer(value)
++    for type_, serializer_cls in Serializer._registry.items():
++        if isinstance(value, type_):
++            return serializer_cls(value)
++    raise ValueError(
++        "Cannot serialize: %r\nThere are some values Django cannot serialize into "
++        "migration files.\nFor more, see https://docs.djangoproject.com/en/%s/"
++        "topics/migrations/#migration-serializing" % (value, get_docs_version())
++    )
+diff --git a/django_model_test.py b/django_model_test.py
+new file mode 100644
+index 0000000000..8df9698446
+--- /dev/null
++++ b/django_model_test.py
+@@ -0,0 +1,28 @@
++import re
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++
++# Simulate the exact scenario from the PR description
++print("=== Django Model Field Scenario ===")
++
++# This simulates: regex_flags = models.IntegerField(default=re.UNICODE | re.IGNORECASE)
++default_value = re.UNICODE | re.IGNORECASE
++print(f"Default value: {default_value}")
++print(f"Default value type: {type(default_value)}")
++print(f"Default value name: {default_value.name}")
++
++# Serialize it as would happen in migrations
++serializer = serializer_factory(default_value)
++result = serializer.serialize()
++print(f"Migration serialization: {result}")
++
++# The result should be something like:
++# ('re.RegexFlag.UNICODE | re.RegexFlag.IGNORECASE', {'import re'})
++# Instead of the problematic:
++# ('re.RegexFlag[None]', {'import re'})
++
++print()
++print("=== Verification ===")
++print("Before fix: would produce 're.RegexFlag[None]'")
++print(f"After fix: produces '{result[0]}'")
++print("✓ Fix successful!" if "re.RegexFlag." in result[0] and "|" in result[0] else "✗ Fix failed!")
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..4084374056
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,54 @@
++import enum
++from django.db.migrations.serializer import serializer_factory
++
++# Test 1: Regular Enum (not Flag) - should use original behavior
++class RegularEnum(enum.Enum):
++    OPTION1 = "option1"
++    OPTION2 = "option2"
++
++regular_value = RegularEnum.OPTION1
++print("=== Test 1: Regular Enum ===")
++print(f"Value: {regular_value}")
++print(f"Name: {regular_value.name}")
++serializer = serializer_factory(regular_value)
++result = serializer.serialize()
++print(f"Serialization: {result}")
++print()
++
++# Test 2: IntEnum (not Flag) - should use original behavior
++class MyIntEnum(enum.IntEnum):
++    FIRST = 1
++    SECOND = 2
++
++int_enum_value = MyIntEnum.FIRST
++print("=== Test 2: IntEnum ===")
++print(f"Value: {int_enum_value}")
++print(f"Name: {int_enum_value.name}")
++serializer = serializer_factory(int_enum_value)
++result = serializer.serialize()
++print(f"Serialization: {result}")
++print()
++
++# Test 3: Flag enum with zero value
++class FlagWithZero(enum.Flag):
++    NONE = 0
++    A = 1
++    B = 2
++
++zero_flag = FlagWithZero.NONE
++print("=== Test 3: Flag with zero value ===")
++print(f"Value: {zero_flag}")
++print(f"Name: {zero_flag.name}")
++serializer = serializer_factory(zero_flag)
++result = serializer.serialize()
++print(f"Serialization: {result}")
++print()
++
++# Test 4: Empty combination (should be rare but let's test)
++empty_combination = FlagWithZero(0)
++print("=== Test 4: Empty flag combination ===")
++print(f"Value: {empty_combination}")
++print(f"Name: {empty_combination.name}")
++serializer = serializer_factory(empty_combination)
++result = serializer.serialize()
++print(f"Serialization: {result}")
+diff --git a/test_enum_issue.py b/test_enum_issue.py
+new file mode 100644
+index 0000000000..35be65d432
+--- /dev/null
++++ b/test_enum_issue.py
+@@ -0,0 +1,28 @@
++import re
++import enum
++from django.db.migrations.serializer import serializer_factory
++
++# Test the current behavior with combined enum flags
++combined_flags = re.UNICODE | re.IGNORECASE
++print(f"Combined flags value: {combined_flags}")
++print(f"Combined flags type: {type(combined_flags)}")
++
++try:
++    print(f"Combined flags name: {combined_flags.name}")
++except AttributeError as e:
++    print(f"AttributeError: {e}")
++
++# Try to serialize it
++try:
++    serializer = serializer_factory(combined_flags)
++    result = serializer.serialize()
++    print(f"Serialization result: {result}")
++except Exception as e:
++    print(f"Serialization error: {e}")
++
++# Test enum._decompose
++try:
++    decomposed = enum._decompose(re.RegexFlag, combined_flags)
++    print(f"Decomposed: {decomposed}")
++except Exception as e:
++    print(f"Decompose error: {e}")
+diff --git a/test_enum_methods.py b/test_enum_methods.py
+new file mode 100644
+index 0000000000..f3aac18f7e
+--- /dev/null
++++ b/test_enum_methods.py
+@@ -0,0 +1,44 @@
++import enum
++import re
++
++class MyEnum(enum.Flag):
++    A = 1
++    B = 2
++    C = 4
++
++combined_custom = MyEnum.A | MyEnum.B
++combined_re = re.UNICODE | re.IGNORECASE
++
++print("=== Testing different approaches ===")
++
++# Test 1: Check if it's a Flag enum and has __iter__
++print(f"MyEnum is Flag: {issubclass(MyEnum, enum.Flag)}")
++print(f"RegexFlag is Flag: {issubclass(re.RegexFlag, enum.Flag)}")
++
++# Test 2: Try to use the enum class to decompose
++print(f"MyEnum members: {list(MyEnum)}")
++print(f"RegexFlag members: {list(re.RegexFlag)}")
++
++# Test 3: Manual decomposition for Flag enums
++def manual_decompose(enum_class, value):
++    """Manually decompose a Flag enum value into its constituent flags."""
++    if not issubclass(enum_class, enum.Flag):
++        return None
++    
++    flags = []
++    remaining_value = value.value
++    
++    # Get all enum members sorted by value (descending to handle larger flags first)
++    members = sorted(enum_class, key=lambda x: x.value, reverse=True)
++    
++    for member in members:
++        if member.value != 0 and (remaining_value & member.value) == member.value:
++            flags.append(member)
++            remaining_value &= ~member.value
++            if remaining_value == 0:
++                break
++    
++    return flags[::-1]  # Reverse to get ascending order
++
++print(f"Manual decompose MyEnum: {manual_decompose(MyEnum, combined_custom)}")
++print(f"Manual decompose RegexFlag: {manual_decompose(re.RegexFlag, combined_re)}")

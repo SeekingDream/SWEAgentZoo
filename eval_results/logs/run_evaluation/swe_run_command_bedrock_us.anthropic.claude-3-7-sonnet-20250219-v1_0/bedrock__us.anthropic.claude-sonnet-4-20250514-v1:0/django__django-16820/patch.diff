@@ -1,0 +1,178 @@
+diff --git a/django/db/migrations/operations/models.py b/django/db/migrations/operations/models.py
+index b89b6b511b..93261e73da 100644
+--- a/django/db/migrations/operations/models.py
++++ b/django/db/migrations/operations/models.py
+@@ -647,6 +647,22 @@ class AlterIndexTogether(AlterTogetherOptionOperation):
+     def __init__(self, name, index_together):
+         super().__init__(name, index_together)
+ 
++    def reduce(self, operation, app_label):
++        """
++        Optimize AlterIndexTogether -> AddIndex transitions to remove
++        deprecation warnings when squashing migrations.
++        """
++        if (
++            isinstance(operation, AddIndex)
++            and self.name_lower == operation.model_name_lower
++            and not self.option_value  # index_together is being set to empty
++        ):
++            # If we're removing index_together and adding indexes,
++            # we can remove this AlterIndexTogether operation to eliminate
++            # the deprecation warning during squashing
++            return [operation]
++        return super().reduce(operation, app_label)
++
+ 
+ class AlterOrderWithRespectTo(ModelOptionOperation):
+     """Represent a change with the order_with_respect_to option."""
+diff --git a/test_comprehensive_index_together.py b/test_comprehensive_index_together.py
+new file mode 100644
+index 0000000000..dfaeff62d5
+--- /dev/null
++++ b/test_comprehensive_index_together.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.operations.models import AlterIndexTogether, AddIndex
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_case(name, operations):
++    print(f"\n=== {name} ===")
++    print("Original operations:")
++    for i, op in enumerate(operations):
++        print(f"  {i}: {op}")
++    
++    optimizer = MigrationOptimizer()
++    optimized = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Optimized operations:")
++    for i, op in enumerate(optimized):
++        print(f"  {i}: {op}")
++    
++    print(f"Result: {len(operations)} -> {len(optimized)} operations")
++    return len(optimized) < len(operations)
++
++# Test 1: Basic case - should optimize
++operations1 = [
++    AlterIndexTogether(name='TestModel', index_together=set()),
++    AddIndex(model_name='TestModel', index=models.Index(fields=['field1'], name='test_field1_idx')),
++]
++optimized1 = test_case("Empty index_together + AddIndex (should optimize)", operations1)
++
++# Test 2: Non-empty index_together - should NOT optimize
++operations2 = [
++    AlterIndexTogether(name='TestModel', index_together={('field1', 'field2')}),
++    AddIndex(model_name='TestModel', index=models.Index(fields=['field3'], name='test_field3_idx')),
++]
++optimized2 = test_case("Non-empty index_together + AddIndex (should NOT optimize)", operations2)
++
++# Test 3: Different models - should NOT optimize
++operations3 = [
++    AlterIndexTogether(name='TestModel1', index_together=set()),
++    AddIndex(model_name='TestModel2', index=models.Index(fields=['field1'], name='test_field1_idx')),
++]
++optimized3 = test_case("Different models (should NOT optimize)", operations3)
++
++# Test 4: Multiple AddIndex operations - should optimize
++operations4 = [
++    AlterIndexTogether(name='TestModel', index_together=set()),
++    AddIndex(model_name='TestModel', index=models.Index(fields=['field1'], name='test_field1_idx')),
++    AddIndex(model_name='TestModel', index=models.Index(fields=['field2'], name='test_field2_idx')),
++]
++optimized4 = test_case("Empty index_together + Multiple AddIndex (should optimize first pair)", operations4)
++
++print(f"\n=== Summary ===")
++print(f"Test 1 (should optimize): {'PASS' if optimized1 else 'FAIL'}")
++print(f"Test 2 (should NOT optimize): {'PASS' if not optimized2 else 'FAIL'}")
++print(f"Test 3 (should NOT optimize): {'PASS' if not optimized3 else 'FAIL'}")
++print(f"Test 4 (should optimize): {'PASS' if optimized4 else 'FAIL'}")
+diff --git a/test_index_together_transition.py b/test_index_together_transition.py
+new file mode 100644
+index 0000000000..d1d36a59e1
+--- /dev/null
++++ b/test_index_together_transition.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.operations.models import AlterIndexTogether, AddIndex
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Create test operations that simulate the index_together -> indexes transition
++operations = [
++    # Remove index_together (set to empty)
++    AlterIndexTogether(
++        name='TestModel',
++        index_together=set()
++    ),
++    # Add equivalent indexes
++    AddIndex(
++        model_name='TestModel',
++        index=models.Index(fields=['field1', 'field2'], name='test_field1_field2_idx')
++    ),
++]
++
++print("Original operations:")
++for i, op in enumerate(operations):
++    print(f"  {i}: {op}")
++
++# Test optimization
++optimizer = MigrationOptimizer()
++optimized = optimizer.optimize(operations, 'testapp')
++
++print(f"\nOptimized operations:")
++for i, op in enumerate(optimized):
++    print(f"  {i}: {op}")
++
++print(f"\nOptimization result: {len(operations)} -> {len(optimized)} operations")
++if len(optimized) == len(operations):
++    print("No optimization occurred - this is the problem!")
++else:
++    print("Optimization occurred")

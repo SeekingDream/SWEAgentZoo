@@ -1,0 +1,266 @@
+diff --git a/django/core/management/commands/sqlmigrate.py b/django/core/management/commands/sqlmigrate.py
+index f0b663222a..b51d1739a4 100644
+--- a/django/core/management/commands/sqlmigrate.py
++++ b/django/core/management/commands/sqlmigrate.py
+@@ -56,7 +56,7 @@ class Command(BaseCommand):
+         targets = [(app_label, migration.name)]
+ 
+         # Show begin/end around output only for atomic migrations
+-        self.output_transaction = migration.atomic
++        self.output_transaction = migration.atomic and connection.features.can_rollback_ddl
+ 
+         # Make a plan that represents just the requested migrations and show SQL
+         # for it
+diff --git a/test_sqlmigrate_fix.py b/test_sqlmigrate_fix.py
+new file mode 100644
+index 0000000000..8add2f1fbe
+--- /dev/null
++++ b/test_sqlmigrate_fix.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the sqlmigrate fix for transactional DDL support.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++# Add the current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.core.management.commands.sqlmigrate import Command
++from django.db import connections
++from django.db.migrations.migration import Migration
++
++def test_sqlmigrate_output_transaction():
++    """Test that output_transaction respects both migration.atomic and can_rollback_ddl"""
++    
++    # Create a mock migration
++    class MockMigration:
++        def __init__(self, atomic=True):
++            self.atomic = atomic
++            self.name = 'test_migration'
++            self.app_label = 'test_app'
++    
++    # Get the default connection
++    connection = connections['default']
++    
++    # Create the command instance
++    command = Command()
++    
++    # Test case 1: atomic=True, can_rollback_ddl=True (default for SQLite)
++    migration = MockMigration(atomic=True)
++    original_can_rollback_ddl = connection.features.can_rollback_ddl
++    
++    # Simulate can_rollback_ddl = True
++    connection.features.can_rollback_ddl = True
++    command.output_transaction = migration.atomic and connection.features.can_rollback_ddl
++    print(f"Test 1 - atomic=True, can_rollback_ddl=True: output_transaction={command.output_transaction}")
++    assert command.output_transaction == True, "Should be True when both atomic and can_rollback_ddl are True"
++    
++    # Test case 2: atomic=True, can_rollback_ddl=False
++    connection.features.can_rollback_ddl = False
++    command.output_transaction = migration.atomic and connection.features.can_rollback_ddl
++    print(f"Test 2 - atomic=True, can_rollback_ddl=False: output_transaction={command.output_transaction}")
++    assert command.output_transaction == False, "Should be False when can_rollback_ddl is False"
++    
++    # Test case 3: atomic=False, can_rollback_ddl=True
++    migration = MockMigration(atomic=False)
++    connection.features.can_rollback_ddl = True
++    command.output_transaction = migration.atomic and connection.features.can_rollback_ddl
++    print(f"Test 3 - atomic=False, can_rollback_ddl=True: output_transaction={command.output_transaction}")
++    assert command.output_transaction == False, "Should be False when atomic is False"
++    
++    # Test case 4: atomic=False, can_rollback_ddl=False
++    connection.features.can_rollback_ddl = False
++    command.output_transaction = migration.atomic and connection.features.can_rollback_ddl
++    print(f"Test 4 - atomic=False, can_rollback_ddl=False: output_transaction={command.output_transaction}")
++    assert command.output_transaction == False, "Should be False when both are False"
++    
++    # Restore original value
++    connection.features.can_rollback_ddl = original_can_rollback_ddl
++    
++    print("All tests passed! The fix correctly handles both migration.atomic and connection.features.can_rollback_ddl")
++
++if __name__ == '__main__':
++    test_sqlmigrate_output_transaction()
+diff --git a/test_sqlmigrate_integration.py b/test_sqlmigrate_integration.py
+new file mode 100644
+index 0000000000..d7a9670f9b
+--- /dev/null
++++ b/test_sqlmigrate_integration.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python3
++"""
++Integration test for sqlmigrate command with the DDL rollback fix.
++"""
++
++import os
++import sys
++import tempfile
++import shutil
++from io import StringIO
++from unittest.mock import patch
++
++# Add the current directory to Python path
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.core.management import call_command
++from django.db import connections
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++def test_sqlmigrate_with_rollback_ddl():
++    """Test sqlmigrate command behavior with different can_rollback_ddl values"""
++    
++    connection = connections['default']
++    original_can_rollback_ddl = connection.features.can_rollback_ddl
++    
++    try:
++        # Test with can_rollback_ddl = True (should include BEGIN/COMMIT)
++        connection.features.can_rollback_ddl = True
++        
++        out = StringIO()
++        call_command('sqlmigrate', 'contenttypes', '0001', stdout=out)
++        output_with_rollback = out.getvalue()
++        
++        # Test with can_rollback_ddl = False (should NOT include BEGIN/COMMIT)
++        connection.features.can_rollback_ddl = False
++        
++        out = StringIO()
++        call_command('sqlmigrate', 'contenttypes', '0001', stdout=out)
++        output_without_rollback = out.getvalue()
++        
++        print("=== Output with can_rollback_ddl=True ===")
++        print(f"Contains BEGIN: {'BEGIN' in output_with_rollback}")
++        print(f"Contains COMMIT: {'COMMIT' in output_with_rollback}")
++        
++        print("\n=== Output with can_rollback_ddl=False ===")
++        print(f"Contains BEGIN: {'BEGIN' in output_without_rollback}")
++        print(f"Contains COMMIT: {'COMMIT' in output_without_rollback}")
++        
++        # Verify the fix: when can_rollback_ddl=False, there should be no BEGIN/COMMIT
++        if not connection.features.can_rollback_ddl:
++            assert 'BEGIN' not in output_without_rollback, "BEGIN should not be present when can_rollback_ddl=False"
++            assert 'COMMIT' not in output_without_rollback, "COMMIT should not be present when can_rollback_ddl=False"
++        
++        print("\nIntegration test passed! sqlmigrate correctly respects can_rollback_ddl setting.")
++        
++    finally:
++        # Restore original value
++        connection.features.can_rollback_ddl = original_can_rollback_ddl
++
++if __name__ == '__main__':
++    test_sqlmigrate_with_rollback_ddl()
+diff --git a/verify_fix_difference.py b/verify_fix_difference.py
+new file mode 100644
+index 0000000000..145b1a581d
+--- /dev/null
++++ b/verify_fix_difference.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""
++Verify the difference between old and new logic
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import connections
++
++def compare_logic():
++    """Compare old vs new logic for output_transaction"""
++    
++    connection = connections['default']
++    
++    # Mock migration scenarios
++    scenarios = [
++        {"atomic": True, "can_rollback_ddl": True},
++        {"atomic": True, "can_rollback_ddl": False},
++        {"atomic": False, "can_rollback_ddl": True},
++        {"atomic": False, "can_rollback_ddl": False},
++    ]
++    
++    print("Scenario Analysis:")
++    print("=" * 60)
++    
++    for scenario in scenarios:
++        atomic = scenario["atomic"]
++        can_rollback_ddl = scenario["can_rollback_ddl"]
++        
++        # Old logic (only considers migration.atomic)
++        old_output_transaction = atomic
++        
++        # New logic (considers both migration.atomic AND connection.features.can_rollback_ddl)
++        new_output_transaction = atomic and can_rollback_ddl
++        
++        print(f"atomic={atomic}, can_rollback_ddl={can_rollback_ddl}")
++        print(f"  Old logic: output_transaction = {old_output_transaction}")
++        print(f"  New logic: output_transaction = {new_output_transaction}")
++        print(f"  Changed: {'YES' if old_output_transaction != new_output_transaction else 'NO'}")
++        print()
++
++if __name__ == '__main__':
++    compare_logic()

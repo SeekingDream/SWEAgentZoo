@@ -1,0 +1,294 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 00000000..8f2eef5d
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,57 @@
++import seaborn as sns
++import pandas as pd
++import matplotlib.pyplot as plt
++
++print("=== Final Comprehensive Test ===")
++
++# Test with iris dataset (from PR description)
++print("\n1. Testing with iris dataset (original PR example):")
++iris = sns.load_dataset("iris")
++print(f"   Iris species: {iris['species'].unique()}")
++
++try:
++    # This was the failing case in the PR
++    g = sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.close()
++    print("   ✓ SUCCESS: iris with hue_order subset works")
++except Exception as e:
++    print(f"   ✗ ERROR: {type(e).__name__}: {e}")
++
++# Test with tips dataset
++print("\n2. Testing with tips dataset:")
++tips = sns.load_dataset("tips")
++print(f"   Tips time values: {tips['time'].unique()}")
++
++try:
++    g = sns.pairplot(tips, hue="time", hue_order=["Lunch"])
++    plt.close()
++    print("   ✓ SUCCESS: tips with hue_order subset works")
++except Exception as e:
++    print(f"   ✗ ERROR: {type(e).__name__}: {e}")
++
++# Test edge case: all data filtered out
++print("\n3. Testing edge case - hue_order with no matching data:")
++try:
++    g = sns.pairplot(iris, hue="species", hue_order=["nonexistent"])
++    plt.close()
++    print("   ✓ SUCCESS: hue_order with no matching data works")
++except Exception as e:
++    print(f"   ✗ ERROR: {type(e).__name__}: {e}")
++
++# Test that normal behavior is preserved
++print("\n4. Testing normal behavior is preserved:")
++try:
++    g = sns.pairplot(iris, hue="species")  # No hue_order
++    plt.close()
++    print("   ✓ SUCCESS: normal pairplot without hue_order works")
++except Exception as e:
++    print(f"   ✗ ERROR: {type(e).__name__}: {e}")
++
++try:
++    g = sns.pairplot(iris)  # No hue at all
++    plt.close()
++    print("   ✓ SUCCESS: pairplot without hue works")
++except Exception as e:
++    print(f"   ✗ ERROR: {type(e).__name__}: {e}")
++
++print("\n=== All tests completed! ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..c44dc80d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,18 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++print("Iris species values:", iris['species'].unique())
++print("Attempting to create pairplot with hue_order containing only subset of species...")
++
++try:
++    # This should fail in seaborn 0.11.1 according to the PR
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.show()
++    print("SUCCESS: pairplot worked!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/seaborn/_oldcore.py b/seaborn/_oldcore.py
+index c9218c1f..e6c73754 100644
+--- a/seaborn/_oldcore.py
++++ b/seaborn/_oldcore.py
+@@ -154,7 +154,7 @@ class HueMapping(SemanticMapping):
+             try:
+                 normed = self.norm(key)
+             except TypeError as err:
+-                if np.isnan(key):
++                if pd.isna(key):
+                     value = (0, 0, 0, 0)
+                 else:
+                     raise err
+@@ -1093,7 +1093,7 @@ class VectorPlotter:
+                 parts = []
+                 grouped = self.plot_data[var].groupby(self.converters[var], sort=False)
+                 for converter, orig in grouped:
+-                    with pd.option_context('mode.use_inf_as_null', True):
++                    with pd.option_context('mode.use_inf_as_na', True):
+                         orig = orig.dropna()
+                         if var in self.var_levels:
+                             # TODO this should happen in some centralized location
+diff --git a/seaborn/axisgrid.py b/seaborn/axisgrid.py
+index 8526f44b..c5832c1b 100644
+--- a/seaborn/axisgrid.py
++++ b/seaborn/axisgrid.py
+@@ -1283,6 +1283,11 @@ class PairGrid(Grid):
+                 # Filter NA from the list of unique hue names
+                 hue_names = list(filter(pd.notnull, hue_names))
+             self.hue_names = hue_names
++            # Filter data to only include rows where hue value is in hue_order
++            if hue_order is not None:
++                mask = data[hue].isin(hue_names)
++                data = data[mask].copy()
++                self.data = data
+             self.hue_vals = data[hue]
+ 
+         # Additional dict of kwarg -> list of values for mapping the hue var
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..61cbbd2e
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,61 @@
++import seaborn as sns
++import pandas as pd
++import matplotlib.pyplot as plt
++
++# Test data
++data = pd.DataFrame({
++    'x': [1, 2, 3, 4, 5, 6, 7, 8],
++    'y': [1, 2, 3, 4, 5, 6, 7, 8], 
++    'hue': ['A', 'A', 'B', 'B', 'C', 'C', 'D', 'D']
++})
++
++print("Test data:")
++print(data)
++print("\nUnique hue values:", data['hue'].unique())
++
++# Test 1: hue_order is None (should work as before)
++print("\n=== Test 1: hue_order=None ===")
++try:
++    g = sns.pairplot(data, hue='hue', hue_order=None)
++    plt.close()
++    print("SUCCESS: hue_order=None works")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++# Test 2: hue_order contains all values (should work as before)
++print("\n=== Test 2: hue_order contains all values ===")
++try:
++    g = sns.pairplot(data, hue='hue', hue_order=['A', 'B', 'C', 'D'])
++    plt.close()
++    print("SUCCESS: hue_order with all values works")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++# Test 3: hue_order contains subset of values (the main fix)
++print("\n=== Test 3: hue_order contains subset of values ===")
++try:
++    g = sns.pairplot(data, hue='hue', hue_order=['A', 'C'])
++    plt.close()
++    print("SUCCESS: hue_order with subset works")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++# Test 4: hue_order contains values not in data (should still work)
++print("\n=== Test 4: hue_order contains values not in data ===")
++try:
++    g = sns.pairplot(data, hue='hue', hue_order=['A', 'B', 'E'])
++    plt.close()
++    print("SUCCESS: hue_order with non-existent values works")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++# Test 5: Empty hue_order (edge case)
++print("\n=== Test 5: empty hue_order ===")
++try:
++    g = sns.pairplot(data, hue='hue', hue_order=[])
++    plt.close()
++    print("SUCCESS: empty hue_order works")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_hue_order_logic.py b/test_hue_order_logic.py
+new file mode 100644
+index 00000000..3911aef0
+--- /dev/null
++++ b/test_hue_order_logic.py
+@@ -0,0 +1,33 @@
++import seaborn as sns
++import pandas as pd
++
++# Create test data
++data = pd.DataFrame({
++    'x': [1, 2, 3, 4, 5, 6],
++    'y': [1, 2, 3, 4, 5, 6], 
++    'hue': ['A', 'A', 'B', 'B', 'C', 'C']
++})
++
++print("Original data shape:", data.shape)
++print("Original hue values:", data['hue'].unique())
++
++# Test 1: hue_order=None should not filter data
++print("\n=== Test 1: hue_order=None ===")
++g1 = sns.PairGrid(data, hue='hue', hue_order=None)
++print("Filtered data shape:", g1.data.shape)
++print("Hue names:", g1.hue_names)
++
++# Test 2: hue_order with subset should filter data
++print("\n=== Test 2: hue_order=['A', 'B'] ===")
++g2 = sns.PairGrid(data, hue='hue', hue_order=['A', 'B'])
++print("Filtered data shape:", g2.data.shape)
++print("Hue names:", g2.hue_names)
++print("Remaining hue values in data:", g2.data['hue'].unique())
++
++# Test 3: hue_order with all values should not filter much
++print("\n=== Test 3: hue_order=['A', 'B', 'C'] ===")
++g3 = sns.PairGrid(data, hue='hue', hue_order=['A', 'B', 'C'])
++print("Filtered data shape:", g3.data.shape)
++print("Hue names:", g3.hue_names)
++
++print("\nLogic test completed!")
+diff --git a/test_plot_kinds.py b/test_plot_kinds.py
+new file mode 100644
+index 00000000..a4d48406
+--- /dev/null
++++ b/test_plot_kinds.py
+@@ -0,0 +1,29 @@
++import seaborn as sns
++import pandas as pd
++import matplotlib.pyplot as plt
++
++# Test data
++data = pd.DataFrame({
++    'x': [1, 2, 3, 4, 5, 6],
++    'y': [1, 2, 3, 4, 5, 6], 
++    'hue': ['A', 'A', 'B', 'B', 'C', 'C']
++})
++
++print("Testing different plot kinds with hue_order subset...")
++
++# Test different kinds
++kinds = ['scatter', 'kde', 'hist', 'reg']
++diag_kinds = ['auto', 'hist', 'kde', None]
++
++for kind in kinds:
++    for diag_kind in diag_kinds:
++        print(f"\n=== Testing kind='{kind}', diag_kind='{diag_kind}' ===")
++        try:
++            g = sns.pairplot(data, hue='hue', hue_order=['A', 'B'], 
++                           kind=kind, diag_kind=diag_kind)
++            plt.close()
++            print(f"SUCCESS: kind='{kind}', diag_kind='{diag_kind}' works")
++        except Exception as e:
++            print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\nAll plot kind tests completed!")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 00000000..47e385f4
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,22 @@
++import seaborn as sns
++import pandas as pd
++import numpy as np
++
++# Create simple test data
++data = pd.DataFrame({
++    'x': [1, 2, 3, 4, 5, 6],
++    'y': [1, 2, 3, 4, 5, 6], 
++    'hue': ['A', 'A', 'B', 'B', 'C', 'C']
++})
++
++print("Data:")
++print(data)
++print("\nTrying pairplot with hue_order=['A', 'B'] (excluding 'C')...")
++
++try:
++    g = sns.pairplot(data, hue='hue', hue_order=['A', 'B'])
++    print("SUCCESS!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()

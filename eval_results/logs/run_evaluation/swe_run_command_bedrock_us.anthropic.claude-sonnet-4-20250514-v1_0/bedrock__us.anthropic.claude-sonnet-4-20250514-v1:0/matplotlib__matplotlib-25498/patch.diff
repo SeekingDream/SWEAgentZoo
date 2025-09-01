@@ -1,0 +1,480 @@
+diff --git a/lib/matplotlib/colorbar.py b/lib/matplotlib/colorbar.py
+index d3d53e3d98..8487462a50 100644
+--- a/lib/matplotlib/colorbar.py
++++ b/lib/matplotlib/colorbar.py
+@@ -1101,9 +1101,33 @@ class Colorbar:
+             b = np.hstack((b, b[-1] + 1))
+ 
+         # transform from 0-1 to vmin-vmax:
++
+         if not self.norm.scaled():
+-            self.norm.vmin = 0
+-            self.norm.vmax = 1
++            # Check if this is a log-based norm (has _scale attribute with LogScale)
++            if (hasattr(self.norm, "_scale") and 
++                hasattr(self.norm._scale, "__class__") and 
++                "LogScale" in self.norm._scale.__class__.__name__):
++                # For log-based norms, use positive default values
++                # Try to get reasonable defaults from the mappable data if available
++                if hasattr(self.mappable, "get_array") and self.mappable.get_array() is not None:
++                    data = self.mappable.get_array()
++                    # Use data range but ensure positive values
++                    data_min, data_max = np.nanmin(data), np.nanmax(data)
++                    if data_min > 0:
++                        self.norm.vmin = data_min
++                        self.norm.vmax = data_max
++                    else:
++                        # If data has non-positive values, use safe defaults
++                        self.norm.vmin = 0.1
++                        self.norm.vmax = 1.0
++                else:
++                    # No data available, use safe positive defaults
++                    self.norm.vmin = 0.1
++                    self.norm.vmax = 1.0
++            else:
++                # For non-log norms, use the original logic
++                self.norm.vmin = 0
++                self.norm.vmax = 1
+         self.norm.vmin, self.norm.vmax = mtransforms.nonsingular(
+             self.norm.vmin, self.norm.vmax, expander=0.1)
+         if (not isinstance(self.norm, colors.BoundaryNorm) and
+diff --git a/original_process_values.txt b/original_process_values.txt
+new file mode 100644
+index 0000000000..cca198e1fc
+--- /dev/null
++++ b/original_process_values.txt
+@@ -0,0 +1,21 @@
++        if self._extend_upper():
++            b = np.hstack((b, b[-1] + 1))
++
++        # transform from 0-1 to vmin-vmax:
++        if not self.norm.scaled():
++            self.norm.vmin = 0
++            self.norm.vmax = 1
++        self.norm.vmin, self.norm.vmax = mtransforms.nonsingular(
++            self.norm.vmin, self.norm.vmax, expander=0.1)
++        if (not isinstance(self.norm, colors.BoundaryNorm) and
++                (self.boundaries is None)):
++            b = self.norm.inverse(b)
++
++        self._boundaries = np.asarray(b, dtype=float)
++        self._values = 0.5 * (self._boundaries[:-1] + self._boundaries[1:])
++        if isinstance(self.norm, colors.NoNorm):
++            self._values = (self._values + 0.00001).astype(np.int16)
++
++    def _mesh(self):
++        """
++        Return the coordinate arrays for the colorbar pcolormesh/patches.
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c79630bae4
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++print("Reproducing the colorbar update issue...")
++
++img = 10**np.random.normal(1, 1, size=(50, 50))
++
++fig, ax = plt.subplots(1, 1)
++plot = ax.imshow(img, cmap='gray')
++cb = fig.colorbar(plot, ax=ax)
++
++print("Original norm:", plot.norm)
++print("Original norm vmin, vmax:", plot.norm.vmin, plot.norm.vmax)
++
++# Change the norm
++plot.norm = LogNorm()
++print("New norm:", plot.norm)
++print("New norm vmin, vmax:", plot.norm.vmin, plot.norm.vmax)
++
++try:
++    print("Trying cb.update_normal(plot)...")
++    cb.update_normal(plot)
++    print("update_normal succeeded")
++except Exception as e:
++    print(f"update_normal failed: {e}")
++
++plt.savefig('test_output.png')
++print("Test completed")
+diff --git a/reproduce_issue2.py b/reproduce_issue2.py
+new file mode 100644
+index 0000000000..f69fbf05e2
+--- /dev/null
++++ b/reproduce_issue2.py
+@@ -0,0 +1,31 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++print("Reproducing the colorbar update issue...")
++
++# Create test data
++img = 10**np.random.normal(1, 1, size=(50, 50))
++print(f"Image data range: {img.min():.3f} to {img.max():.3f}")
++
++fig, ax = plt.subplots(1, 1)
++plot = ax.imshow(img, cmap='gray')
++cb = fig.colorbar(plot, ax=ax)
++
++print("Original norm:", type(plot.norm).__name__)
++print("Original norm vmin, vmax:", plot.norm.vmin, plot.norm.vmax)
++print("Original norm scaled:", plot.norm.scaled())
++
++# Create a new LogNorm without vmin/vmax set
++new_norm = LogNorm()
++print("New norm vmin, vmax before assignment:", new_norm.vmin, new_norm.vmax)
++print("New norm scaled before assignment:", new_norm.scaled())
++
++# This is where the issue occurs
++plot.norm = new_norm
++
++print("After assignment - New norm vmin, vmax:", plot.norm.vmin, plot.norm.vmax)
++print("After assignment - New norm scaled:", plot.norm.scaled())
++
++plt.savefig('test_output.png')
++print("Test completed")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..1c8ffc477c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,67 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++print("Testing edge cases...")
++
++# Test case 1: Data with negative values
++print("\n=== Test 1: Data with negative values ===")
++img1 = np.random.normal(0, 1, size=(10, 10))  # Can have negative values
++fig1, ax1 = plt.subplots(1, 1)
++plot1 = ax1.imshow(img1, cmap='gray')
++cb1 = fig1.colorbar(plot1, ax=ax1)
++print(f"Original data range: {img1.min():.3f} to {img1.max():.3f}")
++
++plot1.norm = LogNorm()
++print(f"After LogNorm assignment: vmin={plot1.norm.vmin}, vmax={plot1.norm.vmax}")
++
++try:
++    cb1.update_normal(plot1)
++    print("update_normal succeeded with negative data")
++except Exception as e:
++    print(f"update_normal failed with negative data: {e}")
++
++# Test case 2: Data with zeros
++print("\n=== Test 2: Data with zeros ===")
++img2 = np.random.exponential(1, size=(10, 10))
++img2[0, 0] = 0  # Add a zero
++fig2, ax2 = plt.subplots(1, 1)
++plot2 = ax2.imshow(img2, cmap='gray')
++cb2 = fig2.colorbar(plot2, ax=ax2)
++print(f"Data range with zero: {img2.min():.3f} to {img2.max():.3f}")
++
++plot2.norm = LogNorm()
++print(f"After LogNorm assignment: vmin={plot2.norm.vmin}, vmax={plot2.norm.vmax}")
++
++try:
++    cb2.update_normal(plot2)
++    print("update_normal succeeded with zero in data")
++except Exception as e:
++    print(f"update_normal failed with zero in data: {e}")
++
++# Test case 3: No mappable data (create LogNorm directly on colorbar)
++print("\n=== Test 3: LogNorm without pre-existing data ===")
++fig3, ax3 = plt.subplots(1, 1)
++# Create a simple plot first
++x = np.linspace(0, 1, 10)
++y = np.linspace(0, 1, 10)
++X, Y = np.meshgrid(x, y)
++Z = X + Y
++plot3 = ax3.contourf(X, Y, Z)
++cb3 = fig3.colorbar(plot3, ax=ax3)
++
++# Clear the array to simulate no data case
++original_get_array = plot3.get_array
++plot3.get_array = lambda: None
++
++plot3.norm = LogNorm()
++print(f"LogNorm without data: vmin={plot3.norm.vmin}, vmax={plot3.norm.vmax}")
++
++try:
++    cb3.update_normal(plot3)
++    print("update_normal succeeded without mappable data")
++except Exception as e:
++    print(f"update_normal failed without mappable data: {e}")
++
++plt.close('all')
++print("\nAll edge case tests completed")
+diff --git a/test_lognorm_update.py b/test_lognorm_update.py
+new file mode 100644
+index 0000000000..46d3c34315
+--- /dev/null
++++ b/test_lognorm_update.py
+@@ -0,0 +1,81 @@
++"""
++Test for the LogNorm colorbar update fix.
++This test ensures that updating a colorbar after changing the norm to LogNorm works correctly.
++"""
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm, SymLogNorm
++import numpy as np
++import pytest
++
++
++def test_colorbar_update_lognorm():
++    """Test that colorbar.update_normal works with LogNorm."""
++    # Create test data
++    img = 10**np.random.normal(1, 1, size=(10, 10))
++    
++    fig, ax = plt.subplots(1, 1)
++    plot = ax.imshow(img, cmap='gray')
++    cb = fig.colorbar(plot, ax=ax)
++    
++    # Change to LogNorm - this should not raise an error
++    plot.norm = LogNorm()
++    
++    # Manual update should work
++    cb.update_normal(plot)
++    
++    # Check that the norm is properly set with valid values
++    assert plot.norm.vmin > 0, "LogNorm vmin should be positive"
++    assert plot.norm.vmax > plot.norm.vmin, "LogNorm vmax should be greater than vmin"
++    assert plot.norm.scaled(), "LogNorm should be scaled after update"
++    
++    plt.close(fig)
++
++
++def test_colorbar_update_lognorm_negative_data():
++    """Test that colorbar.update_normal works with LogNorm when data has negative values."""
++    # Create data with negative values
++    img = np.random.normal(0, 1, size=(10, 10))
++    
++    fig, ax = plt.subplots(1, 1)
++    plot = ax.imshow(img, cmap='gray')
++    cb = fig.colorbar(plot, ax=ax)
++    
++    # Change to LogNorm - should use safe defaults
++    plot.norm = LogNorm()
++    
++    # Manual update should work
++    cb.update_normal(plot)
++    
++    # Check that safe defaults are used
++    assert plot.norm.vmin == 0.1, "LogNorm should use safe default vmin for negative data"
++    assert plot.norm.vmax == 1.0, "LogNorm should use safe default vmax for negative data"
++    
++    plt.close(fig)
++
++
++def test_colorbar_update_symlognorm():
++    """Test that colorbar.update_normal works with SymLogNorm."""
++    # Create test data
++    img = 10**np.random.normal(1, 1, size=(10, 10))
++    
++    fig, ax = plt.subplots(1, 1)
++    plot = ax.imshow(img, cmap='gray')
++    cb = fig.colorbar(plot, ax=ax)
++    
++    # Change to SymLogNorm - this should not raise an error
++    plot.norm = SymLogNorm(linthresh=1)
++    
++    # Manual update should work
++    cb.update_normal(plot)
++    
++    # Check that the norm is properly set
++    assert plot.norm.scaled(), "SymLogNorm should be scaled after update"
++    
++    plt.close(fig)
++
++
++if __name__ == "__main__":
++    test_colorbar_update_lognorm()
++    test_colorbar_update_lognorm_negative_data()
++    test_colorbar_update_symlognorm()
++    print("All tests passed!")
+diff --git a/test_normal_norms.py b/test_normal_norms.py
+new file mode 100644
+index 0000000000..2b03b26119
+--- /dev/null
++++ b/test_normal_norms.py
+@@ -0,0 +1,42 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import Normalize, PowerNorm
++import numpy as np
++
++print("Testing that normal norms still work correctly...")
++
++# Test case 1: Regular Normalize
++print("\n=== Test 1: Regular Normalize ===")
++img1 = np.random.random((10, 10))
++fig1, ax1 = plt.subplots(1, 1)
++plot1 = ax1.imshow(img1, cmap='gray')
++cb1 = fig1.colorbar(plot1, ax=ax1)
++
++plot1.norm = Normalize()  # Unscaled normalize
++print(f"Normalize vmin, vmax: {plot1.norm.vmin}, {plot1.norm.vmax}")
++
++try:
++    cb1.update_normal(plot1)
++    print("update_normal succeeded with regular Normalize")
++    print(f"After update - vmin, vmax: {plot1.norm.vmin}, {plot1.norm.vmax}")
++except Exception as e:
++    print(f"update_normal failed with regular Normalize: {e}")
++
++# Test case 2: PowerNorm
++print("\n=== Test 2: PowerNorm ===")
++img2 = np.random.random((10, 10))
++fig2, ax2 = plt.subplots(1, 1)
++plot2 = ax2.imshow(img2, cmap='gray')
++cb2 = fig2.colorbar(plot2, ax=ax2)
++
++plot2.norm = PowerNorm(gamma=0.5)  # Unscaled power norm
++print(f"PowerNorm vmin, vmax: {plot2.norm.vmin}, {plot2.norm.vmax}")
++
++try:
++    cb2.update_normal(plot2)
++    print("update_normal succeeded with PowerNorm")
++    print(f"After update - vmin, vmax: {plot2.norm.vmin}, {plot2.norm.vmax}")
++except Exception as e:
++    print(f"update_normal failed with PowerNorm: {e}")
++
++plt.close('all')
++print("\nNormal norm tests completed")
+diff --git a/test_original_case.png b/test_original_case.png
+new file mode 100644
+index 0000000000..dedc6644ed
+Binary files /dev/null and b/test_original_case.png differ
+diff --git a/test_original_case.py b/test_original_case.py
+new file mode 100644
+index 0000000000..1bc0a6e633
+--- /dev/null
++++ b/test_original_case.py
+@@ -0,0 +1,32 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++print("Testing original PR case...")
++
++img = 10**np.random.normal(1, 1, size=(50, 50))
++
++fig, ax = plt.subplots(1, 1)
++plot = ax.imshow(img, cmap='gray')
++cb = fig.colorbar(plot, ax=ax)
++
++print("Before changing norm:")
++print(f"  plot.norm: {type(plot.norm).__name__}")
++print(f"  plot.norm.vmin, vmax: {plot.norm.vmin}, {plot.norm.vmax}")
++
++# Change the norm manually
++plot.norm = LogNorm()
++
++print("After changing norm:")
++print(f"  plot.norm: {type(plot.norm).__name__}")
++print(f"  plot.norm.vmin, vmax: {plot.norm.vmin}, {plot.norm.vmax}")
++
++# Test manual update
++try:
++    cb.update_normal(plot)
++    print("cb.update_normal(plot) succeeded!")
++except Exception as e:
++    print(f"cb.update_normal(plot) failed: {e}")
++
++plt.savefig('test_original_case.png')
++print("Test completed successfully")
+diff --git a/test_output.png b/test_output.png
+new file mode 100644
+index 0000000000..17e69341fc
+Binary files /dev/null and b/test_output.png differ
+diff --git a/test_pr_exact_reproduction.py b/test_pr_exact_reproduction.py
+new file mode 100644
+index 0000000000..56697521e9
+--- /dev/null
++++ b/test_pr_exact_reproduction.py
+@@ -0,0 +1,49 @@
++"""
++Exact reproduction of the issue described in the PR to verify the fix.
++"""
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++def test_pr_exact_case():
++    """Test the exact case described in the PR."""
++    print("Testing exact PR case...")
++    
++    img = 10**np.random.normal(1, 1, size=(50, 50))
++
++    fig, ax = plt.subplots(1, 1)
++    plot = ax.imshow(img, cmap='gray')
++    cb = fig.colorbar(plot, ax=ax)
++    
++    # This was the problematic line in the PR
++    plot.norm = LogNorm()
++    
++    # These were the failing calls in the PR
++    try:
++        cb.update_normal(plot)  # This had no effect before
++        print("✓ cb.update_normal(plot) now works!")
++    except Exception as e:
++        print(f"✗ cb.update_normal(plot) failed: {e}")
++        return False
++    
++    # The PR mentioned update_bruteforce, but that method doesn't exist
++    # Let's check if there are any similar methods
++    if hasattr(cb, 'update_bruteforce'):
++        try:
++            cb.update_bruteforce(plot)  # This threw ZeroDivisionError before
++            print("✓ cb.update_bruteforce(plot) works!")
++        except Exception as e:
++            print(f"✗ cb.update_bruteforce(plot) failed: {e}")
++            return False
++    else:
++        print("ℹ cb.update_bruteforce method doesn't exist (expected)")
++    
++    plt.close(fig)
++    return True
++
++if __name__ == "__main__":
++    success = test_pr_exact_case()
++    if success:
++        print("\n🎉 PR issue has been successfully fixed!")
++    else:
++        print("\n❌ PR issue still exists!")
+diff --git a/test_symlog.py b/test_symlog.py
+new file mode 100644
+index 0000000000..83121535ff
+--- /dev/null
++++ b/test_symlog.py
+@@ -0,0 +1,26 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import SymLogNorm
++import numpy as np
++
++print("Testing SymLogNorm...")
++
++img = 10**np.random.normal(1, 1, size=(10, 10))
++fig, ax = plt.subplots(1, 1)
++plot = ax.imshow(img, cmap='gray')
++cb = fig.colorbar(plot, ax=ax)
++
++print(f"Original data range: {img.min():.3f} to {img.max():.3f}")
++
++# Test SymLogNorm
++plot.norm = SymLogNorm(linthresh=1)
++print(f"SymLogNorm vmin, vmax: {plot.norm.vmin}, {plot.norm.vmax}")
++
++try:
++    cb.update_normal(plot)
++    print("update_normal succeeded with SymLogNorm")
++    print(f"After update - vmin, vmax: {plot.norm.vmin}, {plot.norm.vmax}")
++except Exception as e:
++    print(f"update_normal failed with SymLogNorm: {e}")
++
++plt.close('all')
++print("SymLogNorm test completed")

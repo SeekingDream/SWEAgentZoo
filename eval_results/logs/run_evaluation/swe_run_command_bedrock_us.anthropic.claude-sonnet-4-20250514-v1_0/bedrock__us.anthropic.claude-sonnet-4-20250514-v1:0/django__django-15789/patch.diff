@@ -1,0 +1,347 @@
+diff --git a/django/utils/html.py b/django/utils/html.py
+index d0bc97be80..00835dae09 100644
+--- a/django/utils/html.py
++++ b/django/utils/html.py
+@@ -59,15 +59,21 @@ _json_script_escapes = {
+ }
+ 
+ 
+-def json_script(value, element_id=None):
++def json_script(value, element_id=None, encoder=None):
+     """
+     Escape all the HTML/XML special characters with their unicode escapes, so
+     value is safe to be output anywhere except for inside a tag attribute. Wrap
+     the escaped JSON in a script tag.
++
++    If encoder is provided, it will be used for JSON serialization instead of
++    the default DjangoJSONEncoder. The encoder should be a subclass of
++    json.JSONEncoder.
+     """
+-    from django.core.serializers.json import DjangoJSONEncoder
++    if encoder is None:
++        from django.core.serializers.json import DjangoJSONEncoder
++        encoder = DjangoJSONEncoder
+ 
+-    json_str = json.dumps(value, cls=DjangoJSONEncoder).translate(_json_script_escapes)
++    json_str = json.dumps(value, cls=encoder).translate(_json_script_escapes)
+     if element_id:
+         template = '<script id="{}" type="application/json">{}</script>'
+         args = (element_id, mark_safe(json_str))
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..5772527e59
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++django.setup()
++
++from django.utils.html import json_script
++from django.core.serializers.json import DjangoJSONEncoder
++import json
++from datetime import datetime, date
++from decimal import Decimal
++
++print("=== Comprehensive Test of json_script with encoder parameter ===")
++
++# Test data with various types that DjangoJSONEncoder handles
++complex_data = {
++    'string': 'hello world',
++    'number': 42,
++    'float': 3.14,
++    'boolean': True,
++    'null': None,
++    'list': [1, 2, 3],
++    'nested': {'key': 'value'},
++    'date': date(2023, 1, 1),
++    'datetime': datetime(2023, 1, 1, 12, 0, 0),
++    'decimal': Decimal('10.50')
++}
++
++print("\n1. Testing backward compatibility (no encoder parameter):")
++try:
++    result1 = json_script(complex_data, 'test1')
++    print("✓ Default behavior works")
++    print(f"Length: {len(result1)} characters")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n2. Testing explicit None encoder:")
++try:
++    result2 = json_script(complex_data, 'test2', encoder=None)
++    print("✓ None encoder works")
++    print(f"Same as default: {result1 == result2}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n3. Testing explicit DjangoJSONEncoder:")
++try:
++    result3 = json_script(complex_data, 'test3', encoder=DjangoJSONEncoder)
++    print("✓ Explicit DjangoJSONEncoder works")
++    print(f"Same as default: {result1 == result3}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n4. Testing custom encoder:")
++class CustomEncoder(json.JSONEncoder):
++    def default(self, obj):
++        if isinstance(obj, datetime):
++            return f"DATETIME:{obj.isoformat()}"
++        elif isinstance(obj, date):
++            return f"DATE:{obj.isoformat()}"
++        elif isinstance(obj, Decimal):
++            return f"DECIMAL:{str(obj)}"
++        return super().default(obj)
++
++try:
++    result4 = json_script(complex_data, 'test4', encoder=CustomEncoder)
++    print("✓ Custom encoder works")
++    print("Custom encoding applied:", 'DATETIME:' in result4 and 'DATE:' in result4 and 'DECIMAL:' in result4)
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n5. Testing without element_id:")
++simple_data = {'key': 'value', 'number': 42}
++try:
++    result5 = json_script(simple_data, encoder=CustomEncoder)
++    print("✓ Works without element_id")
++    print(f"Result: {result5}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n6. Testing HTML escaping with custom encoder:")
++html_data = {'html': '<script>alert("xss")</script>', 'amp': 'A&B'}
++try:
++    result6 = json_script(html_data, 'test6', encoder=CustomEncoder)
++    print("✓ HTML escaping works with custom encoder")
++    print("Properly escaped:", '\\u003C' in result6 and '\\u003E' in result6 and '\\u0026' in result6)
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n=== All comprehensive tests completed successfully! ===")
++
++# Show a sample of the output
++print(f"\nSample output with custom encoder:\n{result4[:200]}...")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..92f7a83a43
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++django.setup()
++
++from django.utils.html import json_script
++from django.core.serializers.json import DjangoJSONEncoder
++import json
++from datetime import datetime
++
++# Test data with datetime (DjangoJSONEncoder handles this)
++test_data = {
++    'key': 'value', 
++    'number': 42,
++    'date': datetime(2023, 1, 1, 12, 0, 0)
++}
++
++print("=== Edge Case Tests ===")
++
++# Test 1: Explicit DjangoJSONEncoder
++print("\n1. Explicit DjangoJSONEncoder:")
++try:
++    result = json_script(test_data, 'test-id', encoder=DjangoJSONEncoder)
++    print("✓ Success with explicit DjangoJSONEncoder")
++    print(result[:100] + "..." if len(result) > 100 else result)
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 2: Standard JSONEncoder (should fail with datetime)
++print("\n2. Standard JSONEncoder with datetime:")
++try:
++    result = json_script(test_data, 'test-id', encoder=json.JSONEncoder)
++    print("✗ Unexpected success")
++except Exception as e:
++    print(f"✓ Expected error: {e}")
++
++# Test 3: Standard JSONEncoder with simple data
++print("\n3. Standard JSONEncoder with simple data:")
++simple_data = {'key': 'value', 'number': 42}
++try:
++    result = json_script(simple_data, 'test-id', encoder=json.JSONEncoder)
++    print("✓ Success with standard JSONEncoder")
++    print(result)
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 4: Custom encoder that handles datetime differently
++print("\n4. Custom encoder with datetime:")
++class CustomDateEncoder(json.JSONEncoder):
++    def default(self, obj):
++        if isinstance(obj, datetime):
++            return f"CUSTOM_DATE:{obj.isoformat()}"
++        return super().default(obj)
++
++try:
++    result = json_script(test_data, 'test-id', encoder=CustomDateEncoder)
++    print("✓ Success with custom date encoder")
++    print(result)
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n=== Edge case tests completed ===")
+diff --git a/test_json_script.py b/test_json_script.py
+new file mode 100644
+index 0000000000..c30c3d5b16
+--- /dev/null
++++ b/test_json_script.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++
++# Test script to verify json_script functionality
++import sys
++import os
++
++# Add the current directory to Python path to import django modules
++sys.path.insert(0, '.')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = []
++""")
++
++import django
++from django.conf import settings
++django.setup()
++
++from django.utils.html import json_script
++import json
++
++# Test current functionality
++test_data = {'key': 'value', 'number': 42}
++result = json_script(test_data, 'test-id')
++print("Current json_script result:")
++print(result)
++
++# Test with custom encoder (this should fail currently)
++class CustomEncoder(json.JSONEncoder):
++    def encode(self, obj):
++        if isinstance(obj, dict) and 'custom' not in obj:
++            obj = dict(obj)
++            obj['custom'] = True
++        return super().encode(obj)
++
++try:
++    # This should fail since encoder parameter doesn't exist yet
++    custom_result = json_script(test_data, 'test-id', encoder=CustomEncoder)
++    print("Custom encoder result:")
++    print(custom_result)
++except TypeError as e:
++    print(f"Expected error with custom encoder: {e}")
+diff --git a/test_json_script_updated.py b/test_json_script_updated.py
+new file mode 100644
+index 0000000000..a9840c3269
+--- /dev/null
++++ b/test_json_script_updated.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++
++# Test script to verify updated json_script functionality
++import sys
++import os
++
++# Add the current directory to Python path to import django modules
++sys.path.insert(0, '.')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings if it doesn't exist
++if not os.path.exists('test_settings.py'):
++    with open('test_settings.py', 'w') as f:
++        f.write("""
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = []
++""")
++
++import django
++from django.conf import settings
++django.setup()
++
++from django.utils.html import json_script
++import json
++
++# Test data
++test_data = {'key': 'value', 'number': 42}
++
++# Test 1: Default behavior (backward compatibility)
++print("=== Test 1: Default behavior ===")
++result_default = json_script(test_data, 'test-id')
++print("Default json_script result:")
++print(result_default)
++
++# Test 2: Explicit None encoder (should be same as default)
++print("\n=== Test 2: Explicit None encoder ===")
++result_none = json_script(test_data, 'test-id', encoder=None)
++print("None encoder result:")
++print(result_none)
++print("Same as default:", result_default == result_none)
++
++# Test 3: Custom encoder
++print("\n=== Test 3: Custom encoder ===")
++class CustomEncoder(json.JSONEncoder):
++    def encode(self, obj):
++        if isinstance(obj, dict):
++            # Add a custom field to demonstrate the encoder is working
++            obj_copy = dict(obj)
++            obj_copy['_custom_encoded'] = True
++            return super().encode(obj_copy)
++        return super().encode(obj)
++
++try:
++    custom_result = json_script(test_data, 'test-id', encoder=CustomEncoder)
++    print("Custom encoder result:")
++    print(custom_result)
++    
++    # Verify the custom field was added
++    if '_custom_encoded' in custom_result:
++        print("✓ Custom encoder successfully applied")
++    else:
++        print("✗ Custom encoder may not have been applied")
++        
++except Exception as e:
++    print(f"Error with custom encoder: {e}")
++
++# Test 4: Without element_id
++print("\n=== Test 4: Without element_id ===")
++result_no_id = json_script(test_data, encoder=CustomEncoder)
++print("No element_id result:")
++print(result_no_id)
++
++print("\n=== All tests completed ===")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..a3c6ae23ec
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,3 @@
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = []

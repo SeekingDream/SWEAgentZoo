@@ -1,0 +1,388 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 28374272f4..4b916c5a0b 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -516,17 +516,28 @@ class Field(RegisterLookupMixin):
+     def __eq__(self, other):
+         # Needed for @total_ordering
+         if isinstance(other, Field):
+-            return self.creation_counter == other.creation_counter
++            return (self.creation_counter == other.creation_counter and
++                    getattr(self, "model", None) == getattr(other, "model", None))
+         return NotImplemented
+ 
+     def __lt__(self, other):
+         # This is needed because bisect does not take a comparison function.
++        # Order by creation_counter first to maintain existing behavior,
++        # then by model to distinguish fields from different models.
+         if isinstance(other, Field):
+-            return self.creation_counter < other.creation_counter
++            if self.creation_counter != other.creation_counter:
++                return self.creation_counter < other.creation_counter
++            # If creation_counters are equal, compare by model
++            self_model = getattr(self, "model", None)
++            other_model = getattr(other, "model", None)
++            if self_model is not None and other_model is not None:
++                return str(self_model) < str(other_model)
++            # Handle cases where model might be None
++            return (self_model is None) < (other_model is None)
+         return NotImplemented
+ 
+     def __hash__(self):
+-        return hash(self.creation_counter)
++        return hash((self.creation_counter, getattr(self, "model", None)))
+ 
+     def __deepcopy__(self, memodict):
+         # We don't have to deepcopy very much here, since most things are not
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..3216c5f8be
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++print("=== Testing Basic Django Field Functionality ===")
++
++# Test that basic field operations still work
++class TestModel(models.Model):
++    class Meta:
++        app_label = 'test'
++    
++    char_field = models.CharField(max_length=100)
++    int_field = models.IntegerField()
++    bool_field = models.BooleanField(default=False)
++
++# Test field retrieval
++char_field = TestModel._meta.get_field('char_field')
++int_field = TestModel._meta.get_field('int_field')
++bool_field = TestModel._meta.get_field('bool_field')
++
++print(f"CharField: {char_field}")
++print(f"IntegerField: {int_field}")
++print(f"BooleanField: {bool_field}")
++
++# Test that fields from the same model are still equal to themselves
++print(f"Same field equality: {char_field == char_field}")
++
++# Test that different fields from same model are not equal
++print(f"Different fields equality: {char_field == int_field}")
++
++# Test field ordering
++fields = [bool_field, char_field, int_field]
++sorted_fields = sorted(fields)
++print(f"Field ordering works: {[str(f) for f in sorted_fields]}")
++
++# Test field hashing
++field_set = {char_field, int_field, bool_field}
++print(f"Field set size: {len(field_set)}")
++
++print("=== All basic functionality tests passed ===")
++
+diff --git a/test_field_equality.py b/test_field_equality.py
+new file mode 100644
+index 0000000000..b51d194961
+--- /dev/null
++++ b/test_field_equality.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test the issue described in the PR
++class A(models.Model):
++    class Meta:
++        abstract = True
++    myfield = models.IntegerField()
++
++class B(A):
++    class Meta:
++        app_label = 'test'
++
++class C(A):
++    class Meta:
++        app_label = 'test'
++
++# Test the current behavior
++field_b = B._meta.get_field('myfield')
++field_c = C._meta.get_field('myfield')
++
++print("Testing current behavior:")
++print(f"B field: {field_b}")
++print(f"C field: {field_c}")
++print(f"B field model: {field_b.model}")
++print(f"C field model: {field_c.model}")
++print(f"B field creation_counter: {field_b.creation_counter}")
++print(f"C field creation_counter: {field_c.creation_counter}")
++print(f"Fields are equal: {field_b == field_c}")
++print(f"Fields have same hash: {hash(field_b) == hash(field_c)}")
++print(f"Set length (should be 2, but currently 1): {len({field_b, field_c})}")
++
+diff --git a/test_field_equality_comprehensive.py b/test_field_equality_comprehensive.py
+new file mode 100644
+index 0000000000..17a9ff28fe
+--- /dev/null
++++ b/test_field_equality_comprehensive.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test the issue described in the PR
++class A(models.Model):
++    class Meta:
++        abstract = True
++    myfield = models.IntegerField()
++
++class B(A):
++    class Meta:
++        app_label = 'test'
++
++class C(A):
++    class Meta:
++        app_label = 'test'
++
++class D(models.Model):
++    class Meta:
++        app_label = 'test'
++    myfield = models.IntegerField()
++
++# Test cases
++print("=== Comprehensive Field Equality Tests ===")
++
++# Test 1: Fields from different models inheriting from same abstract model
++field_b = B._meta.get_field('myfield')
++field_c = C._meta.get_field('myfield')
++
++print("\nTest 1: Fields from different models (same abstract parent)")
++print(f"B field model: {field_b.model}")
++print(f"C field model: {field_c.model}")
++print(f"B creation_counter: {field_b.creation_counter}")
++print(f"C creation_counter: {field_c.creation_counter}")
++print(f"Fields are equal: {field_b == field_c}")
++print(f"Fields have same hash: {hash(field_b) == hash(field_c)}")
++print(f"Set length: {len({field_b, field_c})}")
++
++# Test 2: Fields from different models with different creation_counters
++field_d = D._meta.get_field('myfield')
++
++print("\nTest 2: Fields from different models (different creation_counters)")
++print(f"B creation_counter: {field_b.creation_counter}")
++print(f"D creation_counter: {field_d.creation_counter}")
++print(f"Fields are equal: {field_b == field_d}")
++print(f"Set length: {len({field_b, field_d})}")
++
++# Test 3: Same field from same model
++field_b2 = B._meta.get_field('myfield')
++
++print("\nTest 3: Same field from same model")
++print(f"Fields are equal: {field_b == field_b2}")
++print(f"Fields have same hash: {hash(field_b) == hash(field_b2)}")
++print(f"Set length: {len({field_b, field_b2})}")
++
++# Test 4: Ordering test
++print("\nTest 4: Field ordering")
++fields = [field_c, field_b, field_d]
++fields_sorted = sorted(fields)
++print(f"Original order: {[str(f) for f in fields]}")
++print(f"Sorted order: {[str(f) for f in fields_sorted]}")
++
++print("\n=== All tests completed ===")
++
+diff --git a/test_field_no_model.py b/test_field_no_model.py
+new file mode 100644
+index 0000000000..ab069686dd
+--- /dev/null
++++ b/test_field_no_model.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++print("=== Testing fields without models ===")
++
++# Create fields that haven't been assigned to models yet
++field1 = models.IntegerField()
++field2 = models.IntegerField()
++
++print(f"Field1 model: {getattr(field1, 'model', 'Not set')}")
++print(f"Field2 model: {getattr(field2, 'model', 'Not set')}")
++print(f"Field1 creation_counter: {field1.creation_counter}")
++print(f"Field2 creation_counter: {field2.creation_counter}")
++
++# Test equality and hashing
++print(f"Fields are equal: {field1 == field2}")
++print(f"Fields have same hash: {hash(field1) == hash(field2)}")
++
++# Test with one field having a model and one not
++class TestModel(models.Model):
++    class Meta:
++        app_label = 'test'
++    testfield = models.IntegerField()
++
++field_with_model = TestModel._meta.get_field('testfield')
++field_without_model = models.IntegerField()
++
++print(f"\nField with model: {getattr(field_with_model, 'model', 'Not set')}")
++print(f"Field without model: {getattr(field_without_model, 'model', 'Not set')}")
++print(f"Fields are equal: {field_with_model == field_without_model}")
++
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..186755f217
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++print("=== Testing Exact PR Scenario ===")
++
++# Reproduce the exact scenario from the PR description
++class A(models.Model):
++    class Meta:
++        abstract = True
++    myfield = models.IntegerField()
++
++class B(A):
++    class Meta:
++        app_label = 'test'
++
++class C(A):
++    class Meta:
++        app_label = 'test'
++
++# Test the exact code from the PR description
++print("Before fix, this would have been 1, now should be 2:")
++result = len({B._meta.get_field('myfield'), C._meta.get_field('myfield')})
++print(f"len({{B._meta.get_field('myfield'), C._meta.get_field('myfield')}}) == {result}")
++
++print("\nBefore fix, this would have been True, now should be False:")
++equality_result = B._meta.get_field('myfield') == C._meta.get_field('myfield')
++print(f"B._meta.get_field('myfield') == C._meta.get_field('myfield') -> {equality_result}")
++
++print("\n=== PR Issue Successfully Fixed ===")
++

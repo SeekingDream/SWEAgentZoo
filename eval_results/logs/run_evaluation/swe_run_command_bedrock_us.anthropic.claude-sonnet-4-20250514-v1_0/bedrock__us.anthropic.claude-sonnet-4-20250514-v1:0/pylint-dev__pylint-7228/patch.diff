@@ -1,0 +1,271 @@
+diff --git a/pylint/config/argument.py b/pylint/config/argument.py
+index 3c2951517..55ebb101a 100644
+--- a/pylint/config/argument.py
++++ b/pylint/config/argument.py
+@@ -17,6 +17,14 @@ import sys
+ from collections.abc import Callable
+ from typing import Any, Pattern, Sequence, Tuple, Union
+ 
++# Try to import regex module for Unicode property support
++try:
++    import regex
++    HAS_REGEX_MODULE = True
++except ImportError:
++    HAS_REGEX_MODULE = False
++
++
+ from pylint import interfaces
+ from pylint import utils as pylint_utils
+ from pylint.config.callback_actions import _CallbackAction, _ExtendAction
+@@ -99,20 +107,40 @@ def _py_version_transformer(value: str) -> tuple[int, ...]:
+     return version
+ 
+ 
++
++
++def _regex_compile_with_unicode_support(pattern: str) -> Pattern[str]:
++    """Compile a regex pattern with Unicode property support fallback."""
++    try:
++        return re.compile(pattern)
++    except re.error as e:
++        # If the error is about bad escape \p and we have regex module, try it
++        if "bad escape \\p" in str(e) and HAS_REGEX_MODULE:
++            try:
++                return regex.compile(pattern)  # type: ignore[return-value]
++            except Exception:
++                # If regex module also fails, re-raise the original error
++                raise e
++        # For other errors, re-raise the original error
++        raise e
++
++
+ def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
+     """Transforms a comma separated list of regular expressions."""
+     patterns: list[Pattern[str]] = []
+     for pattern in _csv_transformer(value):
+-        patterns.append(re.compile(pattern))
++        patterns.append(_regex_compile_with_unicode_support(pattern))
+     return patterns
+ 
+ 
++
++
+ def _regexp_paths_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
+     """Transforms a comma separated list of regular expressions paths."""
+     patterns: list[Pattern[str]] = []
+     for pattern in _csv_transformer(value):
+         patterns.append(
+-            re.compile(
++            _regex_compile_with_unicode_support(
+                 str(pathlib.PureWindowsPath(pattern)).replace("\\", "\\\\")
+                 + "|"
+                 + pathlib.PureWindowsPath(pattern).as_posix()
+@@ -130,7 +158,7 @@ _TYPE_TRANSFORMERS: dict[str, Callable[[str], _ArgumentTypes]] = {
+     "non_empty_string": _non_empty_string_transformer,
+     "path": _path_transformer,
+     "py_version": _py_version_transformer,
+-    "regexp": re.compile,
++    "regexp": _regex_compile_with_unicode_support,
+     "regexp_csv": _regexp_csv_transfomer,
+     "regexp_paths_csv": _regexp_paths_csv_transfomer,
+     "string": pylint_utils._unquote,
+diff --git a/test_end_to_end.py b/test_end_to_end.py
+new file mode 100644
+index 000000000..99137abb3
+--- /dev/null
++++ b/test_end_to_end.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++"""End-to-end test of pylint with Unicode regex patterns."""
++import tempfile
++import os
++import subprocess
++import sys
++
++# Create a test Python file
++test_py_content = """
++def test_function():
++    pass
++
++def 测试函数():
++    pass
++
++def invalid1name():  # Should trigger naming violation
++    pass
++"""
++
++# Create a pylintrc with Unicode regex pattern
++pylintrc_content = """
++[BASIC]
++function-rgx=[\p{Han}a-z_][\p{Han}a-z0-9_]{2,30}$
++"""
++
++try:
++    # Create temporary files
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as py_file:
++        py_file.write(test_py_content)
++        py_file.flush()
++        
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.pylintrc', delete=False) as rc_file:
++        rc_file.write(pylintrc_content)
++        rc_file.flush()
++        
++    # Run pylint with the configuration
++    cmd = [sys.executable, '-m', 'pylint', '--rcfile', rc_file.name, py_file.name]
++    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
++    
++    print(f"Return code: {result.returncode}")
++    print("STDOUT:")
++    print(result.stdout)
++    if result.stderr:
++        print("STDERR:")
++        print(result.stderr)
++        
++    # Check if pylint ran without the regex compilation error
++    if "bad escape \\p" not in result.stderr:
++        print("\n✓ SUCCESS: No regex compilation error!")
++    else:
++        print("\n✗ FAILED: Still getting regex compilation error")
++        
++finally:
++    # Clean up
++    if 'py_file' in locals():
++        os.unlink(py_file.name)
++    if 'rc_file' in locals():
++        os.unlink(rc_file.name)
+diff --git a/test_pylint_config.py b/test_pylint_config.py
+new file mode 100644
+index 000000000..c8fb9e5d4
+--- /dev/null
++++ b/test_pylint_config.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++"""Test script to simulate pylint configuration parsing with Unicode regex patterns."""
++import sys
++import tempfile
++import os
++sys.path.insert(0, '.')
++
++# Create a temporary pylintrc file with the problematic pattern
++pylintrc_content = """
++[BASIC]
++function-rgx=[\p{Han}a-z_][\p{Han}a-z0-9_]{2,30}$
++"""
++
++# Test the configuration parsing
++try:
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.pylintrc', delete=False) as f:
++        f.write(pylintrc_content)
++        f.flush()
++        
++        # Try to parse the config using pylint's argument parsing
++        from pylint.config.argument import _TYPE_TRANSFORMERS
++        
++        # Test the regexp transformer directly
++        regexp_transformer = _TYPE_TRANSFORMERS['regexp']
++        pattern = r"[\p{Han}a-z_][\p{Han}a-z0-9_]{2,30}$"
++        
++        compiled_pattern = regexp_transformer(pattern)
++        print(f"SUCCESS: Pattern compiled successfully with type: {type(compiled_pattern)}")
++        
++        # Test that it can actually match some text
++        test_strings = [
++            "test_function",  # Should match
++            "测试函数",        # Chinese characters, should match if Unicode support works
++            "test123",        # Should match
++            "1invalid",       # Should not match (starts with number)
++        ]
++        
++        for test_str in test_strings:
++            if compiled_pattern.match(test_str):
++                print(f"  ✓ '{test_str}' matches")
++            else:
++                print(f"  ✗ '{test_str}' does not match")
++                
++finally:
++    # Clean up
++    if 'f' in locals():
++        os.unlink(f.name)
+diff --git a/test_pylint_fix.py b/test_pylint_fix.py
+new file mode 100644
+index 000000000..0a52c0e2c
+--- /dev/null
++++ b/test_pylint_fix.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '.')
++
++from pylint.config.argument import _regex_compile_with_unicode_support
++
++# Test the problematic pattern from the PR
++test_patterns = [
++    r"[\p{Han}a-z_][\p{Han}a-z0-9_]{2,30}$",  # Unicode property escape
++    r"[a-z_][a-z0-9_]{2,30}$",  # Regular pattern
++    r"[\p{L}\p{N}_]+",  # Another Unicode property pattern
++]
++
++for pattern in test_patterns:
++    try:
++        compiled = _regex_compile_with_unicode_support(pattern)
++        print(f"SUCCESS: Pattern '{pattern}' compiled successfully")
++        # Test if it actually works
++        if hasattr(compiled, 'match'):
++            print(f"  - Pattern object type: {type(compiled)}")
++    except Exception as e:
++        print(f"ERROR: Pattern '{pattern}' failed: {e}")
+diff --git a/test_regular_regex.py b/test_regular_regex.py
+new file mode 100644
+index 000000000..213dc9208
+--- /dev/null
++++ b/test_regular_regex.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++"""Test that regular regex patterns still work."""
++import sys
++sys.path.insert(0, '.')
++
++from pylint.config.argument import _TYPE_TRANSFORMERS
++
++# Test regular patterns still work
++regular_patterns = [
++    r"[a-z_][a-z0-9_]{2,30}$",
++    r"^[A-Z][A-Z0-9_]*$",
++    r"test.*",
++]
++
++regexp_transformer = _TYPE_TRANSFORMERS['regexp']
++
++for pattern in regular_patterns:
++    try:
++        compiled = regexp_transformer(pattern)
++        print(f"✓ Regular pattern '{pattern}' compiled successfully (type: {type(compiled).__name__})")
++    except Exception as e:
++        print(f"✗ Regular pattern '{pattern}' failed: {e}")
+diff --git a/test_unicode_regex.py b/test_unicode_regex.py
+new file mode 100644
+index 000000000..04fe9fd06
+--- /dev/null
++++ b/test_unicode_regex.py
+@@ -0,0 +1,21 @@
++#!/usr/bin/env python3
++import re
++
++# Test the current behavior
++try:
++    pattern = r"[\p{Han}a-z_][\p{Han}a-z0-9_]{2,30}$"
++    compiled = re.compile(pattern)
++    print("SUCCESS: Pattern compiled successfully")
++except re.error as e:
++    print(f"ERROR: {e}")
++
++# Test with regex module if available
++try:
++    import regex
++    pattern = r"[\p{Han}a-z_][\p{Han}a-z0-9_]{2,30}$"
++    compiled = regex.compile(pattern)
++    print("SUCCESS: Pattern compiled successfully with regex module")
++except ImportError:
++    print("INFO: regex module not available")
++except Exception as e:
++    print(f"ERROR with regex module: {e}")

@@ -1,0 +1,345 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index e0eeccefa6..5c70229263 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -1138,6 +1138,7 @@ class QuerySet:
+         """
+         Return a new QuerySet instance that will select only distinct results.
+         """
++        self._not_support_combined_queries('distinct')
+         assert not self.query.is_sliced, \
+             "Cannot create distinct fields once a slice has been taken."
+         obj = self._chain()
+diff --git a/test_comprehensive_distinct.py b/test_comprehensive_distinct.py
+new file mode 100644
+index 0000000000..9dd481654d
+--- /dev/null
++++ b/test_comprehensive_distinct.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Value, IntegerField
++from django.contrib.auth.models import User
++from django.db import NotSupportedError
++
++def test_distinct_on_combinators():
++    """Test that distinct() raises NotSupportedError on all combinator types"""
++    
++    # Create base querysets
++    qs1 = User.objects.filter(username='user1').annotate(rank=Value(0, IntegerField()))
++    qs2 = User.objects.filter(username='user2').annotate(rank=Value(1, IntegerField()))
++    
++    # Test union
++    print("Testing distinct() on union queryset:")
++    union_qs = qs1.union(qs2)
++    try:
++        union_qs.distinct('username')
++        print("  FAIL: distinct() should have raised NotSupportedError")
++    except NotSupportedError as e:
++        print(f"  PASS: {e}")
++    except Exception as e:
++        print(f"  UNEXPECTED ERROR: {e}")
++    
++    # Test intersection
++    print("\nTesting distinct() on intersection queryset:")
++    intersection_qs = qs1.intersection(qs2)
++    try:
++        intersection_qs.distinct('username')
++        print("  FAIL: distinct() should have raised NotSupportedError")
++    except NotSupportedError as e:
++        print(f"  PASS: {e}")
++    except Exception as e:
++        print(f"  UNEXPECTED ERROR: {e}")
++    
++    # Test difference
++    print("\nTesting distinct() on difference queryset:")
++    difference_qs = qs1.difference(qs2)
++    try:
++        difference_qs.distinct('username')
++        print("  FAIL: distinct() should have raised NotSupportedError")
++    except NotSupportedError as e:
++        print(f"  PASS: {e}")
++    except Exception as e:
++        print(f"  UNEXPECTED ERROR: {e}")
++    
++    # Test distinct() without field names
++    print("\nTesting distinct() without field names on union queryset:")
++    try:
++        union_qs.distinct()
++        print("  FAIL: distinct() should have raised NotSupportedError")
++    except NotSupportedError as e:
++        print(f"  PASS: {e}")
++    except Exception as e:
++        print(f"  UNEXPECTED ERROR: {e}")
++    
++    # Test that regular queryset still works
++    print("\nTesting distinct() on regular queryset (should work):")
++    try:
++        regular_qs = User.objects.filter(username='user1')
++        distinct_regular = regular_qs.distinct('username')
++        print("  PASS: distinct() works on regular queryset")
++    except Exception as e:
++        print(f"  FAIL: distinct() should work on regular queryset: {e}")
++
++if __name__ == '__main__':
++    test_distinct_on_combinators()
+diff --git a/test_import_check.py b/test_import_check.py
+new file mode 100644
+index 0000000000..b81c274b5e
+--- /dev/null
++++ b/test_import_check.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++try:
++    from django.db.models.query import QuerySet
++    from django.contrib.auth.models import User
++    from django.db.models import Value, IntegerField
++    
++    print("PASS: Successfully imported QuerySet and related classes")
++    
++    # Test that basic queryset operations still work
++    qs = User.objects.all()
++    print("PASS: Basic queryset creation works")
++    
++    # Test that distinct works on regular querysets
++    distinct_qs = qs.distinct()
++    print("PASS: distinct() works on regular querysets")
++    
++    # Test that union works
++    qs1 = User.objects.filter(username='user1')
++    qs2 = User.objects.filter(username='user2')
++    union_qs = qs1.union(qs2)
++    print("PASS: union() works")
++    
++    # Test that our fix works
++    try:
++        union_qs.distinct()
++        print("FAIL: distinct() should raise NotSupportedError on union querysets")
++    except Exception as e:
++        if "not supported" in str(e).lower():
++            print("PASS: distinct() correctly raises NotSupportedError on union querysets")
++        else:
++            print("FAIL: Unexpected error: {}".format(e))
++    
++    print("\nAll basic functionality tests passed!")
++    
++except Exception as e:
++    print("FAIL: Import or basic functionality error: {}".format(e))
++    sys.exit(1)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..b27566d01b
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Value, IntegerField
++from django.contrib.auth.models import User
++from django.db import NotSupportedError
++
++def test_pr_scenario():
++    """
++    Test the exact scenario described in the PR:
++    After using .annotate() on 2 different querysets
++    and then .union()
++    .distinct() should now raise NotSupportedError
++    """
++    
++    print("Testing PR scenario:")
++    print("1. Create two annotated querysets")
++    
++    # Simulate the PR scenario
++    qs = User.objects.all()  # Base queryset
++    qs1 = qs.filter(username='Dub').annotate(rank=Value(0, IntegerField()))
++    qs2 = qs.filter(username='Sam1').annotate(rank=Value(1, IntegerField()))
++    
++    print("2. Union the querysets")
++    qs = qs1.union(qs2)
++    
++    print("3. Try to apply distinct() - this should now raise NotSupportedError")
++    try:
++        qs = qs.order_by('username').distinct('username')
++        print("FAIL: distinct() should have raised NotSupportedError")
++        print("The bug still exists!")
++        return False
++    except NotSupportedError as e:
++        print("PASS: distinct() correctly raised NotSupportedError")
++        print("Error message: {}".format(e))
++        print("The bug has been fixed!")
++        return True
++    except Exception as e:
++        print("FAIL: Unexpected error: {}".format(e))
++        return False
++
++def test_expected_behavior():
++    """
++    Test that the expected behavior mentioned in the PR is now enforced.
++    The PR expected to get a wrapped union like:
++    SELECT DISTINCT ON (table.name) * FROM (SELECT ... UNION SELECT ...) AS table
++    
++    But this is not supported by Django, so it should raise an error instead.
++    """
++    print("\nTesting expected behavior:")
++    print("The PR wanted wrapped union with distinct, but Django doesn't support this.")
++    print("Instead, Django now correctly raises NotSupportedError.")
++    
++    # This is the behavior the PR wanted but isn't supported
++    qs1 = User.objects.filter(username='user1').annotate(rank=Value(0, IntegerField()))
++    qs2 = User.objects.filter(username='user2').annotate(rank=Value(1, IntegerField()))
++    union_qs = qs1.union(qs2)
++    
++    try:
++        # This would generate the SQL the PR wanted, but it's not supported
++        distinct_union = union_qs.distinct('username')
++        print("FAIL: This should raise NotSupportedError")
++        return False
++    except NotSupportedError:
++        print("PASS: Correctly raises NotSupportedError instead of silently failing")
++        return True
++
++if __name__ == '__main__':
++    scenario_passed = test_pr_scenario()
++    behavior_passed = test_expected_behavior()
++    
++    if scenario_passed and behavior_passed:
++        print("\nSUCCESS: All tests passed! The PR issue has been resolved.")
++    else:
++        print("\nFAILURE: Some tests failed. The issue may not be fully resolved.")
+diff --git a/test_union_distinct.py b/test_union_distinct.py
+new file mode 100644
+index 0000000000..a1467f08fb
+--- /dev/null
++++ b/test_union_distinct.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Value, IntegerField
++from django.contrib.auth.models import User
++
++# Test the union distinct issue without executing queries
++def test_union_distinct_behavior():
++    # Create union queryset without executing
++    qs1 = User.objects.filter(username='user1').annotate(rank=Value(0, IntegerField()))
++    qs2 = User.objects.filter(username='user2').annotate(rank=Value(1, IntegerField()))
++    union_qs = qs1.union(qs2)
++    
++    print("Testing union queryset:")
++    print(f"Union queryset has combinator: {bool(union_qs.query.combinator)}")
++    print(f"Combinator type: {union_qs.query.combinator}")
++    
++    try:
++        distinct_qs = union_qs.distinct('username')
++        print("\ndistinct() did not raise an error - this is the bug!")
++        print("This should have raised NotSupportedError")
++        return False  # Bug exists
++    except Exception as e:
++        print(f"\ndistinct() raised an error: {e}")
++        print("This is the expected behavior after the fix.")
++        return True  # Bug is fixed
++
++if __name__ == '__main__':
++    bug_fixed = test_union_distinct_behavior()
++    if not bug_fixed:
++        print("\nBug confirmed: distinct() should raise NotSupportedError on union querysets")
++    else:
++        print("\nBug is fixed!")

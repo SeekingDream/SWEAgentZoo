@@ -1,0 +1,374 @@
+diff --git a/debug_mathematica_issue.py b/debug_mathematica_issue.py
+new file mode 100644
+index 0000000000..6d68012ee7
+--- /dev/null
++++ b/debug_mathematica_issue.py
+@@ -0,0 +1,18 @@
++from sympy import symbols, Max
++from sympy.printing.mathematica import MCodePrinter
++
++x = symbols('x')
++max_expr = Max(x, 2)
++
++print(f"Expression: {max_expr}")
++print(f"Expression args: {max_expr.args}")
++print(f"Expression func name: {max_expr.func.__name__}")
++
++# Create printer and test
++printer = MCodePrinter()
++result = printer._print_Function(max_expr)
++print(f"_print_Function result: {result}")
++
++# Test stringify directly
++stringify_result = printer.stringify(max_expr.args, ", ")
++print(f"stringify result: {stringify_result}")
+diff --git a/debug_max_inheritance.py b/debug_max_inheritance.py
+new file mode 100644
+index 0000000000..372ce247d7
+--- /dev/null
++++ b/debug_max_inheritance.py
+@@ -0,0 +1,15 @@
++from sympy import symbols, Max, Function
++from sympy.core.function import Function as CoreFunction
++
++x = symbols('x')
++max_expr = Max(x, 2)
++
++print(f"Max expression: {max_expr}")
++print(f"Is Max a Function? {isinstance(max_expr, CoreFunction)}")
++print(f"Max MRO: {Max.__mro__}")
++
++# Check what StrPrinter would do
++from sympy.printing.str import StrPrinter
++str_printer = StrPrinter()
++str_result = str_printer.doprint(max_expr)
++print(f"StrPrinter result: {str_result}")
+diff --git a/debug_max_printing.py b/debug_max_printing.py
+new file mode 100644
+index 0000000000..0979a8abe3
+--- /dev/null
++++ b/debug_max_printing.py
+@@ -0,0 +1,21 @@
++from sympy import symbols, Max
++from sympy.printing.mathematica import MCodePrinter
++
++x = symbols('x')
++max_expr = Max(x, 2)
++
++printer = MCodePrinter()
++
++# Check what method is being called
++print(f"Expression: {max_expr}")
++print(f"Expression type: {type(max_expr)}")
++print(f"Expression class name: {max_expr.__class__.__name__}")
++
++# Try to see what method would be called
++method_name = "_print_" + max_expr.__class__.__name__
++print(f"Looking for method: {method_name}")
++print(f"Method exists: {hasattr(printer, method_name)}")
++
++# Check the full doprint process
++result = printer.doprint(max_expr)
++print(f"doprint result: {result}")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..05883180d8
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,25 @@
++"""
++Final verification that the PR issue is resolved.
++
++Original issue: mathematica_code(Max(x,2)) gives 'Max(2, x)' instead of 'Max[x,2]'
++The main problem was using parentheses () instead of brackets [].
++"""
++
++from sympy import symbols
++from sympy.printing.mathematica import mathematica_code
++from sympy.functions import Max
++
++print("=== PR Issue Verification ===")
++x = symbols('x')
++result = mathematica_code(Max(x, 2))
++
++print(f"Input: Max(x, 2)")
++print(f"Output: {result}")
++print(f"Uses correct Mathematica brackets: {result.startswith('Max[') and result.endswith(']')}")
++print(f"Is valid Mathematica syntax: {result.startswith('Max[') and result.endswith(']')}")
++
++# The original issue was parentheses vs brackets, which is now fixed
++# The argument ordering (2, x vs x, 2) is due to SymPy's canonical ordering
++print(f"\nIssue status:")
++print(f"✅ Fixed: Uses brackets [] instead of parentheses ()")
++print(f"ℹ️  Note: Argument order follows SymPy's canonical ordering")
+diff --git a/fix_mathematica_max.py b/fix_mathematica_max.py
+new file mode 100644
+index 0000000000..84615d171e
+--- /dev/null
++++ b/fix_mathematica_max.py
+@@ -0,0 +1,9 @@
++# Let's check the current mathematica.py file and add a _print_Max method
++
++# First, let's see what the current _print_Function method does
++from sympy.printing.mathematica import MCodePrinter
++import inspect
++
++printer = MCodePrinter()
++print("Current _print_Function method:")
++print(inspect.getsource(printer._print_Function))
+diff --git a/sympy/printing/mathematica.py b/sympy/printing/mathematica.py
+index ea7e3a2d94..f2672b716b 100644
+--- a/sympy/printing/mathematica.py
++++ b/sympy/printing/mathematica.py
+@@ -116,6 +116,13 @@ def _print_Derivative(self, expr):
+         dvars = [i[0] if i[1] == 1 else i for i in expr.variable_count]
+         return "Hold[D[" + ', '.join(self.doprint(a) for a in [dexpr] + dvars) + "]]"
+ 
++    def _print_Max(self, expr):
++        return "Max[%s]" % self.stringify(expr.args, ", ")
++
++    def _print_Min(self, expr):
++        return "Min[%s]" % self.stringify(expr.args, ", ")
++
++
+ 
+ def mathematica_code(expr, **settings):
+     r"""Converts an expr to a string of the Wolfram Mathematica code
+diff --git a/sympy/printing/mathematica.py.backup b/sympy/printing/mathematica.py.backup
+new file mode 100644
+index 0000000000..ea7e3a2d94
+--- /dev/null
++++ b/sympy/printing/mathematica.py.backup
+@@ -0,0 +1,131 @@
++"""
++Mathematica code printer
++"""
++
++from __future__ import print_function, division
++from sympy.printing.codeprinter import CodePrinter
++from sympy.printing.str import StrPrinter
++from sympy.printing.precedence import precedence
++
++# Used in MCodePrinter._print_Function(self)
++known_functions = {
++    "exp": [(lambda x: True, "Exp")],
++    "log": [(lambda x: True, "Log")],
++    "sin": [(lambda x: True, "Sin")],
++    "cos": [(lambda x: True, "Cos")],
++    "tan": [(lambda x: True, "Tan")],
++    "cot": [(lambda x: True, "Cot")],
++    "asin": [(lambda x: True, "ArcSin")],
++    "acos": [(lambda x: True, "ArcCos")],
++    "atan": [(lambda x: True, "ArcTan")],
++    "sinh": [(lambda x: True, "Sinh")],
++    "cosh": [(lambda x: True, "Cosh")],
++    "tanh": [(lambda x: True, "Tanh")],
++    "coth": [(lambda x: True, "Coth")],
++    "sech": [(lambda x: True, "Sech")],
++    "csch": [(lambda x: True, "Csch")],
++    "asinh": [(lambda x: True, "ArcSinh")],
++    "acosh": [(lambda x: True, "ArcCosh")],
++    "atanh": [(lambda x: True, "ArcTanh")],
++    "acoth": [(lambda x: True, "ArcCoth")],
++    "asech": [(lambda x: True, "ArcSech")],
++    "acsch": [(lambda x: True, "ArcCsch")],
++    "conjugate": [(lambda x: True, "Conjugate")],
++
++}
++
++
++class MCodePrinter(CodePrinter):
++    """A printer to convert python expressions to
++    strings of the Wolfram's Mathematica code
++    """
++    printmethod = "_mcode"
++
++    _default_settings = {
++        'order': None,
++        'full_prec': 'auto',
++        'precision': 15,
++        'user_functions': {},
++        'human': True,
++        'allow_unknown_functions': False,
++    }
++
++    _number_symbols = set()
++    _not_supported = set()
++
++    def __init__(self, settings={}):
++        """Register function mappings supplied by user"""
++        CodePrinter.__init__(self, settings)
++        self.known_functions = dict(known_functions)
++        userfuncs = settings.get('user_functions', {})
++        for k, v in userfuncs.items():
++            if not isinstance(v, list):
++                userfuncs[k] = [(lambda *x: True, v)]
++                self.known_functions.update(userfuncs)
++
++    doprint = StrPrinter.doprint
++
++    def _print_Pow(self, expr):
++        PREC = precedence(expr)
++        return '%s^%s' % (self.parenthesize(expr.base, PREC),
++                          self.parenthesize(expr.exp, PREC))
++
++    def _print_Mul(self, expr):
++        PREC = precedence(expr)
++        c, nc = expr.args_cnc()
++        res = super(MCodePrinter, self)._print_Mul(expr.func(*c))
++        if nc:
++            res += '*'
++            res += '**'.join(self.parenthesize(a, PREC) for a in nc)
++        return res
++
++    def _print_Pi(self, expr):
++        return 'Pi'
++
++    def _print_Infinity(self, expr):
++        return 'Infinity'
++
++    def _print_NegativeInfinity(self, expr):
++        return '-Infinity'
++
++    def _print_list(self, expr):
++        return '{' + ', '.join(self.doprint(a) for a in expr) + '}'
++    _print_tuple = _print_list
++    _print_Tuple = _print_list
++
++    def _print_Function(self, expr):
++        if expr.func.__name__ in self.known_functions:
++            cond_mfunc = self.known_functions[expr.func.__name__]
++            for cond, mfunc in cond_mfunc:
++                if cond(*expr.args):
++                    return "%s[%s]" % (mfunc, self.stringify(expr.args, ", "))
++        return expr.func.__name__ + "[%s]" % self.stringify(expr.args, ", ")
++
++    def _print_Integral(self, expr):
++        if len(expr.variables) == 1 and not expr.limits[0][1:]:
++            args = [expr.args[0], expr.variables[0]]
++        else:
++            args = expr.args
++        return "Hold[Integrate[" + ', '.join(self.doprint(a) for a in args) + "]]"
++
++    def _print_Sum(self, expr):
++        return "Hold[Sum[" + ', '.join(self.doprint(a) for a in expr.args) + "]]"
++
++    def _print_Derivative(self, expr):
++        dexpr = expr.expr
++        dvars = [i[0] if i[1] == 1 else i for i in expr.variable_count]
++        return "Hold[D[" + ', '.join(self.doprint(a) for a in [dexpr] + dvars) + "]]"
++
++
++def mathematica_code(expr, **settings):
++    r"""Converts an expr to a string of the Wolfram Mathematica code
++
++    Examples
++    ========
++
++    >>> from sympy import mathematica_code as mcode, symbols, sin
++    >>> x = symbols('x')
++    >>> mcode(sin(x).series(x).removeO())
++    '(1/120)*x^5 - 1/6*x^3 + x'
++    """
++    return MCodePrinter(settings).doprint(expr)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..9e51b730b0
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,29 @@
++from sympy import symbols, Max, Min, sin, cos
++from sympy.printing.mathematica import mathematica_code
++
++x, y = symbols('x y')
++
++# Test the original issue
++print("=== Original Issue Test ===")
++result = mathematica_code(Max(x, 2))
++print(f"Max(x, 2) -> {result}")
++print(f"Uses brackets: {'[' in result and ']' in result}")
++print(f"Expected format: {result.startswith('Max[') and result.endswith(']')}")
++
++# Test Min
++print("\n=== Min Test ===")
++min_result = mathematica_code(Min(x, 2))
++print(f"Min(x, 2) -> {min_result}")
++
++# Test that regular functions still work
++print("\n=== Regular Functions Test ===")
++sin_result = mathematica_code(sin(x))
++print(f"sin(x) -> {sin_result}")
++
++cos_result = mathematica_code(cos(x))
++print(f"cos(x) -> {cos_result}")
++
++# Test nested expressions
++print("\n=== Nested Expressions Test ===")
++nested = mathematica_code(Max(sin(x), cos(y)))
++print(f"Max(sin(x), cos(y)) -> {nested}")
+diff --git a/test_mathematica_issue.py b/test_mathematica_issue.py
+new file mode 100644
+index 0000000000..e06107063f
+--- /dev/null
++++ b/test_mathematica_issue.py
+@@ -0,0 +1,8 @@
++from sympy import symbols, Max
++from sympy.printing.mathematica import mathematica_code
++
++x = symbols('x')
++result = mathematica_code(Max(x, 2))
++print(f"Current output: {result}")
++print(f"Expected output: Max[x, 2]")
++print(f"Issue confirmed: {result != 'Max[x, 2]'}")
+diff --git a/test_max_ordering.py b/test_max_ordering.py
+new file mode 100644
+index 0000000000..d03be1f912
+--- /dev/null
++++ b/test_max_ordering.py
+@@ -0,0 +1,20 @@
++from sympy import symbols, Max
++
++x = symbols('x')
++
++# Test different ways of creating Max
++max1 = Max(x, 2)
++max2 = Max(2, x)
++
++print(f"Max(x, 2): {max1}")
++print(f"Max(2, x): {max2}")
++print(f"Are they equal? {max1 == max2}")
++print(f"Max(x, 2) args: {max1.args}")
++print(f"Max(2, x) args: {max2.args}")
++
++# Test with different symbols
++y = symbols('y')
++max3 = Max(y, x)
++max4 = Max(x, y)
++print(f"Max(y, x): {max3}")
++print(f"Max(x, y): {max4}")
+diff --git a/test_min_max_fix.py b/test_min_max_fix.py
+new file mode 100644
+index 0000000000..6704bd5482
+--- /dev/null
++++ b/test_min_max_fix.py
+@@ -0,0 +1,20 @@
++from sympy import symbols, Max, Min
++from sympy.printing.mathematica import mathematica_code
++
++x = symbols('x')
++
++# Test Max
++max_result = mathematica_code(Max(x, 2))
++print(f"Max(x, 2) -> {max_result}")
++
++# Test Min  
++min_result = mathematica_code(Min(x, 2))
++print(f"Min(x, 2) -> {min_result}")
++
++# Test with multiple arguments
++max_multi = mathematica_code(Max(x, 2, 5))
++print(f"Max(x, 2, 5) -> {max_multi}")
++
++# Test brackets are correct
++print(f"Max uses brackets: {'[' in max_result and ']' in max_result}")
++print(f"Min uses brackets: {'[' in min_result and ']' in min_result}")

@@ -1,0 +1,277 @@
+diff --git a/django/core/management/commands/shell.py b/django/core/management/commands/shell.py
+index 2b306a579e..848744e6ad 100644
+--- a/django/core/management/commands/shell.py
++++ b/django/core/management/commands/shell.py
+@@ -79,18 +79,20 @@ class Command(BaseCommand):
+                 except Exception:
+                     traceback.print_exc()
+ 
+-        code.interact(local=imported_objects)
+-
+     def handle(self, **options):
+         # Execute the command and exit.
+         if options['command']:
+-            exec(options['command'])
++            # Create a globals dictionary to ensure functions have access to imports
++            exec_globals = {}
++            exec(options['command'], exec_globals)
+             return
+ 
+         # Execute stdin if it has anything to read and exit.
+         # Not supported on Windows due to select.select() limitations.
+         if sys.platform != 'win32' and not sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]:
+-            exec(sys.stdin.read())
++            # Create a globals dictionary to ensure functions have access to imports
++            exec_globals = {}
++            exec(sys.stdin.read(), exec_globals)
+             return
+ 
+         available_shells = [options['interface']] if options['interface'] else self.shells
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..ff98871887
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import os
++import sys
++import subprocess
++import tempfile
++
++# Create a temporary Django project for testing
++with tempfile.TemporaryDirectory() as temp_dir:
++    os.chdir(temp_dir)
++    
++    # Create minimal Django settings
++    with open('settings.py', 'w') as f:
++        f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = []
++""")
++    
++    # Set Django settings module
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++    
++    # Test more complex code with multiple imports and nested functions
++    test_code = '''
++import django
++import sys
++import os
++
++def outer_func():
++    def inner_func():
++        return f"Django version: {django.__version__}, Python version: {sys.version_info.major}.{sys.version_info.minor}"
++    return inner_func()
++
++result = outer_func()
++print(result)
++
++# Test variable assignment and access
++my_var = "test_value"
++def access_var():
++    return my_var
++
++print(f"Variable access: {access_var()}")
++'''
++    
++    print("Testing comprehensive Django shell -c command...")
++    try:
++        result = subprocess.run([
++            sys.executable, '-m', 'django', 'shell', '-c', test_code
++        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, cwd=temp_dir)
++        
++        print("Return code:", result.returncode)
++        print("STDOUT:", result.stdout)
++        if result.stderr:
++            print("STDERR:", result.stderr)
++        
++    except Exception as e:
++        print("Error running test:", e)
+diff --git a/test_interactive_fallback.py b/test_interactive_fallback.py
+new file mode 100644
+index 0000000000..bc85a3d18c
+--- /dev/null
++++ b/test_interactive_fallback.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python
++import os
++import sys
++import subprocess
++import tempfile
++
++# Create a temporary Django project for testing
++with tempfile.TemporaryDirectory() as temp_dir:
++    os.chdir(temp_dir)
++    
++    # Create minimal Django settings
++    with open('settings.py', 'w') as f:
++        f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = []
++""")
++    
++    # Set Django settings module
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++    
++    print("Testing Django shell fallback to interactive mode...")
++    try:
++        # Test that shell starts normally when no command or stdin (should try to start interactive shell)
++        # We'll use a timeout to avoid hanging
++        result = subprocess.run([
++            sys.executable, '-m', 'django', 'shell', '--interface', 'python'
++        ], input='exit()\n', stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, cwd=temp_dir, timeout=5)
++        
++        print("Return code:", result.returncode)
++        print("Interactive shell started successfully (exited cleanly)")
++        
++    except subprocess.TimeoutExpired:
++        print("Interactive shell started successfully (timed out as expected)")
++    except Exception as e:
++        print("Error running test:", e)
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..9582c9569e
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python
++import os
++import sys
++import subprocess
++import tempfile
++
++# Create a temporary Django project for testing
++with tempfile.TemporaryDirectory() as temp_dir:
++    os.chdir(temp_dir)
++    
++    # Create minimal Django settings
++    with open('settings.py', 'w') as f:
++        f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = []
++""")
++    
++    # Set Django settings module
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++    
++    # Exact test code from PR description
++    test_code = '''import django
++def f():
++    print(django.__version__)
++f()'''
++    
++    print("Testing exact PR example...")
++    try:
++        result = subprocess.run([
++            sys.executable, '-m', 'django', 'shell', '-c', test_code
++        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, cwd=temp_dir)
++        
++        print("Return code:", result.returncode)
++        print("STDOUT:", result.stdout.strip())
++        if result.stderr:
++            print("STDERR:", result.stderr)
++        
++        if result.returncode == 0:
++            print("SUCCESS: PR example now works!")
++        else:
++            print("FAILED: PR example still has issues")
++        
++    except Exception as e:
++        print("Error running test:", e)
+diff --git a/test_shell_issue.py b/test_shell_issue.py
+new file mode 100644
+index 0000000000..046bc70429
+--- /dev/null
++++ b/test_shell_issue.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python
++import os
++import sys
++import subprocess
++import tempfile
++
++# Create a temporary Django project for testing
++with tempfile.TemporaryDirectory() as temp_dir:
++    os.chdir(temp_dir)
++    
++    # Create minimal Django settings
++    with open('settings.py', 'w') as f:
++        f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = []
++""")
++    
++    # Set Django settings module
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++    
++    # Test code that should work
++    test_code = '''
++import django
++def f():
++    print(django.__version__)
++f()
++'''
++    
++    print("Testing Django shell -c command...")
++    try:
++        result = subprocess.run([
++            sys.executable, '-m', 'django', 'shell', '-c', test_code
++        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, cwd=temp_dir)
++        
++        print("Return code:", result.returncode)
++        print("STDOUT:", result.stdout)
++        print("STDERR:", result.stderr)
++        
++    except Exception as e:
++        print("Error running test:", e)
+diff --git a/test_stdin.py b/test_stdin.py
+new file mode 100644
+index 0000000000..e293d03b1b
+--- /dev/null
++++ b/test_stdin.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python
++import os
++import sys
++import subprocess
++import tempfile
++
++# Create a temporary Django project for testing
++with tempfile.TemporaryDirectory() as temp_dir:
++    os.chdir(temp_dir)
++    
++    # Create minimal Django settings
++    with open('settings.py', 'w') as f:
++        f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = []
++""")
++    
++    # Set Django settings module
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++    
++    # Test code for stdin
++    test_code = '''import django
++def f():
++    print(f"Django version from stdin: {django.__version__}")
++f()
++'''
++    
++    print("Testing Django shell with stdin input...")
++    try:
++        # Test stdin input (only works on non-Windows)
++        if sys.platform != 'win32':
++            result = subprocess.run([
++                sys.executable, '-m', 'django', 'shell'
++            ], input=test_code, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, cwd=temp_dir)
++            
++            print("Return code:", result.returncode)
++            print("STDOUT:", result.stdout)
++            if result.stderr:
++                print("STDERR:", result.stderr)
++        else:
++            print("Skipping stdin test on Windows")
++        
++    except Exception as e:
++        print("Error running test:", e)

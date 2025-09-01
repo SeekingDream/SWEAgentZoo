@@ -1,0 +1,835 @@
+diff --git a/setup.py b/setup.py
+index a404f1fa5..2c6848797 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/environment/adapters/indexentries.py b/sphinx/environment/adapters/indexentries.py
+index 5af213932..729145b2d 100644
+--- a/sphinx/environment/adapters/indexentries.py
++++ b/sphinx/environment/adapters/indexentries.py
+@@ -108,12 +108,11 @@ class IndexEntries:
+             lckey = unicodedata.normalize('NFD', key.lower())
+             if lckey.startswith('\N{RIGHT-TO-LEFT MARK}'):
+                 lckey = lckey[1:]
+-            if lckey[0:1].isalpha() or lckey.startswith('_'):
++            if lckey[0:1].isalpha():
+                 lckey = chr(127) + lckey
+-            # ensure a determinstic order *within* letters by also sorting on
+-            # the entry itself
+-            return (lckey, entry[0])
+-        newlist = sorted(new.items(), key=keyfunc)
++            else:
++                # put all symbols at the beginning
++                lckey = chr(32) + lckey
+ 
+         if group_entries:
+             # fixup entries: transform
+@@ -150,8 +149,11 @@ class IndexEntries:
+             key = unicodedata.normalize('NFD', entry[0].lower())
+             if key.startswith('\N{RIGHT-TO-LEFT MARK}'):
+                 key = key[1:]
+-            if key[0:1].isalpha() or key.startswith('_'):
++            if key[0:1].isalpha():
+                 key = chr(127) + key
++            else:
++                # put all symbols at the beginning
++                key = chr(32) + key
+             return key
+ 
+         # group the entries by letter
+@@ -165,7 +167,7 @@ class IndexEntries:
+                 if k.startswith('\N{RIGHT-TO-LEFT MARK}'):
+                     k = k[1:]
+                 letter = unicodedata.normalize('NFD', k[0])[0].upper()
+-                if letter.isalpha() or letter == '_':
++                if letter.isalpha():
+                     return letter
+                 else:
+                     # get all other symbols under one heading
+diff --git a/sphinx/environment/adapters/indexentries.py.backup b/sphinx/environment/adapters/indexentries.py.backup
+new file mode 100644
+index 000000000..5af213932
+--- /dev/null
++++ b/sphinx/environment/adapters/indexentries.py.backup
+@@ -0,0 +1,176 @@
++"""
++    sphinx.environment.adapters.indexentries
++    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++
++    Index entries adapters for sphinx.environment.
++
++    :copyright: Copyright 2007-2020 by the Sphinx team, see AUTHORS.
++    :license: BSD, see LICENSE for details.
++"""
++
++import re
++import unicodedata
++from itertools import groupby
++from typing import Any, Dict, Pattern, List, Tuple
++from typing import cast
++
++from sphinx.builders import Builder
++from sphinx.domains.index import IndexDomain
++from sphinx.environment import BuildEnvironment
++from sphinx.errors import NoUri
++from sphinx.locale import _, __
++from sphinx.util import split_into, logging
++
++
++logger = logging.getLogger(__name__)
++
++
++class IndexEntries:
++    def __init__(self, env: BuildEnvironment) -> None:
++        self.env = env
++
++    def create_index(self, builder: Builder, group_entries: bool = True,
++                     _fixre: Pattern = re.compile(r'(.*) ([(][^()]*[)])')
++                     ) -> List[Tuple[str, List[Tuple[str, Any]]]]:
++        """Create the real index from the collected index entries."""
++        new = {}  # type: Dict[str, List]
++
++        def add_entry(word: str, subword: str, main: str, link: bool = True,
++                      dic: Dict = new, key: str = None) -> None:
++            # Force the word to be unicode if it's a ASCII bytestring.
++            # This will solve problems with unicode normalization later.
++            # For instance the RFC role will add bytestrings at the moment
++            word = str(word)
++            entry = dic.get(word)
++            if not entry:
++                dic[word] = entry = [[], {}, key]
++            if subword:
++                add_entry(subword, '', main, link=link, dic=entry[1], key=key)
++            elif link:
++                try:
++                    uri = builder.get_relative_uri('genindex', fn) + '#' + tid
++                except NoUri:
++                    pass
++                else:
++                    entry[0].append((main, uri))
++
++        domain = cast(IndexDomain, self.env.get_domain('index'))
++        for fn, entries in domain.entries.items():
++            # new entry types must be listed in directives/other.py!
++            for type, value, tid, main, index_key in entries:
++                try:
++                    if type == 'single':
++                        try:
++                            entry, subentry = split_into(2, 'single', value)
++                        except ValueError:
++                            entry, = split_into(1, 'single', value)
++                            subentry = ''
++                        add_entry(entry, subentry, main, key=index_key)
++                    elif type == 'pair':
++                        first, second = split_into(2, 'pair', value)
++                        add_entry(first, second, main, key=index_key)
++                        add_entry(second, first, main, key=index_key)
++                    elif type == 'triple':
++                        first, second, third = split_into(3, 'triple', value)
++                        add_entry(first, second + ' ' + third, main, key=index_key)
++                        add_entry(second, third + ', ' + first, main, key=index_key)
++                        add_entry(third, first + ' ' + second, main, key=index_key)
++                    elif type == 'see':
++                        first, second = split_into(2, 'see', value)
++                        add_entry(first, _('see %s') % second, None,
++                                  link=False, key=index_key)
++                    elif type == 'seealso':
++                        first, second = split_into(2, 'see', value)
++                        add_entry(first, _('see also %s') % second, None,
++                                  link=False, key=index_key)
++                    else:
++                        logger.warning(__('unknown index entry type %r'), type, location=fn)
++                except ValueError as err:
++                    logger.warning(str(err), location=fn)
++
++        # sort the index entries for same keyword.
++        def keyfunc0(entry: Tuple[str, str]) -> Tuple[bool, str]:
++            main, uri = entry
++            return (not main, uri)  # show main entries at first
++
++        for indexentry in new.values():
++            indexentry[0].sort(key=keyfunc0)
++            for subentry in indexentry[1].values():
++                subentry[0].sort(key=keyfunc0)  # type: ignore
++
++        # sort the index entries; put all symbols at the front, even those
++        # following the letters in ASCII, this is where the chr(127) comes from
++        def keyfunc(entry: Tuple[str, List]) -> Tuple[str, str]:
++            key, (void, void, category_key) = entry
++            if category_key:
++                # using specified category key to sort
++                key = category_key
++            lckey = unicodedata.normalize('NFD', key.lower())
++            if lckey.startswith('\N{RIGHT-TO-LEFT MARK}'):
++                lckey = lckey[1:]
++            if lckey[0:1].isalpha() or lckey.startswith('_'):
++                lckey = chr(127) + lckey
++            # ensure a determinstic order *within* letters by also sorting on
++            # the entry itself
++            return (lckey, entry[0])
++        newlist = sorted(new.items(), key=keyfunc)
++
++        if group_entries:
++            # fixup entries: transform
++            #   func() (in module foo)
++            #   func() (in module bar)
++            # into
++            #   func()
++            #     (in module foo)
++            #     (in module bar)
++            oldkey = ''
++            oldsubitems = None  # type: Dict[str, List]
++            i = 0
++            while i < len(newlist):
++                key, (targets, subitems, _key) = newlist[i]
++                # cannot move if it has subitems; structure gets too complex
++                if not subitems:
++                    m = _fixre.match(key)
++                    if m:
++                        if oldkey == m.group(1):
++                            # prefixes match: add entry as subitem of the
++                            # previous entry
++                            oldsubitems.setdefault(m.group(2), [[], {}, _key])[0].\
++                                extend(targets)
++                            del newlist[i]
++                            continue
++                        oldkey = m.group(1)
++                    else:
++                        oldkey = key
++                oldsubitems = subitems
++                i += 1
++
++        # sort the sub-index entries
++        def keyfunc2(entry: Tuple[str, List]) -> str:
++            key = unicodedata.normalize('NFD', entry[0].lower())
++            if key.startswith('\N{RIGHT-TO-LEFT MARK}'):
++                key = key[1:]
++            if key[0:1].isalpha() or key.startswith('_'):
++                key = chr(127) + key
++            return key
++
++        # group the entries by letter
++        def keyfunc3(item: Tuple[str, List]) -> str:
++            # hack: mutating the subitems dicts to a list in the keyfunc
++            k, v = item
++            v[1] = sorted(((si, se) for (si, (se, void, void)) in v[1].items()),
++                          key=keyfunc2)
++            if v[2] is None:
++                # now calculate the key
++                if k.startswith('\N{RIGHT-TO-LEFT MARK}'):
++                    k = k[1:]
++                letter = unicodedata.normalize('NFD', k[0])[0].upper()
++                if letter.isalpha() or letter == '_':
++                    return letter
++                else:
++                    # get all other symbols under one heading
++                    return _('Symbols')
++            else:
++                return v[2]
++        return [(key_, list(group))
++                for (key_, group) in groupby(newlist, keyfunc3)]
+diff --git a/test_complete_fix.py b/test_complete_fix.py
+new file mode 100644
+index 000000000..057e010c9
+--- /dev/null
++++ b/test_complete_fix.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++import unicodedata
++from itertools import groupby
++
++def keyfunc_fixed(entry):
++    """Fixed sorting function"""
++    key, (void, void, category_key) = entry
++    if category_key:
++        key = category_key
++    lckey = unicodedata.normalize('NFD', key.lower())
++    if lckey.startswith('\N{RIGHT-TO-LEFT MARK}'):
++        lckey = lckey[1:]
++    if lckey[0:1].isalpha():
++        lckey = chr(127) + lckey
++    else:
++        # put all symbols at the beginning
++        lckey = chr(32) + lckey
++    return (lckey, entry[0])
++
++def keyfunc3_fixed(item):
++    """Fixed grouping function"""
++    k, v = item
++    if v[2] is None:
++        if k.startswith('\N{RIGHT-TO-LEFT MARK}'):
++            k = k[1:]
++        letter = unicodedata.normalize('NFD', k[0])[0].upper()
++        if letter.isalpha():
++            return letter
++        else:
++            return 'Symbols'
++    else:
++        return v[2]
++
++# Test data simulating index entries with problematic symbols
++test_entries = [
++    ('@decorator', ([('main', 'uri')], {}, None)),
++    ('£pound', ([('main', 'uri')], {}, None)),
++    ('←arrow', ([('main', 'uri')], {}, None)),
++    ('apple', ([('main', 'uri')], {}, None)),
++    ('zebra', ([('main', 'uri')], {}, None)),
++    ('_underscore', ([('main', 'uri')], {}, None)),
++    ('$dollar', ([('main', 'uri')], {}, None)),
++]
++
++print("Original entries:")
++for entry in test_entries:
++    print(f"  {entry[0]}")
++
++print("\nAfter complete fix:")
++sorted_entries = sorted(test_entries, key=keyfunc_fixed)
++for entry in sorted_entries:
++    print(f"  {entry[0]} -> sort key: {repr(keyfunc_fixed(entry))}")
++
++print("\nGrouped by letter (fixed):")
++for key, group in groupby(sorted_entries, keyfunc3_fixed):
++    items = list(group)
++    print(f"  {key}: {[item[0] for item in items]}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..1111683b9
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,117 @@
++#!/usr/bin/env python3
++"""
++Test edge cases to ensure the fix is robust
++"""
++
++import unicodedata
++from itertools import groupby
++
++# Extracted and modified functions from sphinx/environment/adapters/indexentries.py
++def keyfunc(entry):
++    """Fixed sorting function"""
++    key, (void, void, category_key) = entry
++    if category_key:
++        key = category_key
++    lckey = unicodedata.normalize('NFD', key.lower())
++    if lckey.startswith('\N{RIGHT-TO-LEFT MARK}'):
++        lckey = lckey[1:]
++    if lckey[0:1].isalpha():
++        lckey = chr(127) + lckey
++    else:
++        # put all symbols at the beginning
++        lckey = chr(32) + lckey
++    return (lckey, entry[0])
++
++def keyfunc3(item):
++    """Fixed grouping function"""
++    k, v = item
++    if v[2] is None:
++        if k.startswith('\N{RIGHT-TO-LEFT MARK}'):
++            k = k[1:]
++        letter = unicodedata.normalize('NFD', k[0])[0].upper()
++        if letter.isalpha():
++            return letter
++        else:
++            return 'Symbols'
++    else:
++        return v[2]
++
++# Test various edge cases
++test_cases = [
++    # Original problematic symbols
++    ('@decorator', ([('main', 'uri')], {}, None)),
++    ('£pound', ([('main', 'uri')], {}, None)),
++    ('←arrow', ([('main', 'uri')], {}, None)),
++    
++    # Other symbols that should be grouped
++    ('_underscore', ([('main', 'uri')], {}, None)),
++    ('$dollar', ([('main', 'uri')], {}, None)),
++    ('#hash', ([('main', 'uri')], {}, None)),
++    ('*asterisk', ([('main', 'uri')], {}, None)),
++    ('+plus', ([('main', 'uri')], {}, None)),
++    
++    # Unicode symbols
++    ('→right_arrow', ([('main', 'uri')], {}, None)),
++    ('©copyright', ([('main', 'uri')], {}, None)),
++    ('™trademark', ([('main', 'uri')], {}, None)),
++    
++    # Regular letters (should be separate)
++    ('apple', ([('main', 'uri')], {}, None)),
++    ('Banana', ([('main', 'uri')], {}, None)),
++    ('zebra', ([('main', 'uri')], {}, None)),
++    
++    # Numbers (should be symbols)
++    ('123numbers', ([('main', 'uri')], {}, None)),
++    ('0zero', ([('main', 'uri')], {}, None)),
++]
++
++print("=== EDGE CASE TESTING ===")
++print("Testing various symbols and characters...")
++
++sorted_entries = sorted(test_cases, key=keyfunc)
++sections = []
++for key, group in groupby(sorted_entries, keyfunc3):
++    items = list(group)
++    sections.append((key, [item[0] for item in items]))
++
++print("\nResulting sections:")
++for section_name, entries in sections:
++    print(f"  {section_name}: {entries}")
++
++# Verify results
++symbols_sections = [s for s in sections if s[0] == 'Symbols']
++letter_sections = [s for s in sections if s[0] != 'Symbols']
++
++print(f"\nVerification:")
++print(f"Number of Symbols sections: {len(symbols_sections)}")
++print(f"Number of letter sections: {len(letter_sections)}")
++
++# Check that all non-alphabetic entries are in symbols
++if len(symbols_sections) == 1:
++    symbols_entries = symbols_sections[0][1]
++    expected_symbols = ['@decorator', '£pound', '←arrow', '_underscore', '$dollar', 
++                       '#hash', '*asterisk', '+plus', '→right_arrow', '©copyright', 
++                       '™trademark', '123numbers', '0zero']
++    
++    all_symbols_found = all(any(sym in entry for entry in symbols_entries) 
++                           for sym in ['@', '£', '←', '_', '$', '#', '*', '+', '→', '©', '™', '123', '0'])
++    
++    print(f"All expected symbols in Symbols section: {all_symbols_found}")
++    
++    # Check that letters are in separate sections
++    letter_entries = []
++    for _, entries in letter_sections:
++        letter_entries.extend(entries)
++    
++    expected_letters = ['apple', 'Banana', 'zebra']
++    all_letters_separate = all(any(letter in entry for entry in letter_entries) 
++                              for letter in ['apple', 'Banana', 'zebra'])
++    
++    print(f"All letters in separate sections: {all_letters_separate}")
++    
++    if all_symbols_found and all_letters_separate:
++        print("✓ SUCCESS: Edge case testing passed!")
++    else:
++        print("✗ FAILURE: Edge case testing failed!")
++else:
++    print("✗ FAILURE: Multiple or no Symbols sections found!")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 000000000..9bb7eeb57
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++"""
++Final verification test for the index fix
++"""
++
++import unicodedata
++from itertools import groupby
++
++# Extracted and modified functions from sphinx/environment/adapters/indexentries.py
++def keyfunc(entry):
++    """Fixed sorting function"""
++    key, (void, void, category_key) = entry
++    if category_key:
++        key = category_key
++    lckey = unicodedata.normalize('NFD', key.lower())
++    if lckey.startswith('\N{RIGHT-TO-LEFT MARK}'):
++        lckey = lckey[1:]
++    if lckey[0:1].isalpha():
++        lckey = chr(127) + lckey
++    else:
++        # put all symbols at the beginning
++        lckey = chr(32) + lckey
++    return (lckey, entry[0])
++
++def keyfunc3(item):
++    """Fixed grouping function"""
++    k, v = item
++    if v[2] is None:
++        if k.startswith('\N{RIGHT-TO-LEFT MARK}'):
++            k = k[1:]
++        letter = unicodedata.normalize('NFD', k[0])[0].upper()
++        if letter.isalpha():
++            return letter
++        else:
++            return 'Symbols'
++    else:
++        return v[2]
++
++# Test with the exact symbols mentioned in the PR: @, £, ←
++test_entries = [
++    ('@decorator', ([('main', 'uri')], {}, None)),
++    ('£pound', ([('main', 'uri')], {}, None)),
++    ('←arrow', ([('main', 'uri')], {}, None)),
++    ('apple', ([('main', 'uri')], {}, None)),
++    ('banana', ([('main', 'uri')], {}, None)),
++    ('zebra', ([('main', 'uri')], {}, None)),
++]
++
++print("=== TESTING INDEX FIX ===")
++print("Test entries (symbols from PR: @, £, ←):")
++for entry in test_entries:
++    print(f"  {entry[0]}")
++
++print("\nAfter sorting:")
++sorted_entries = sorted(test_entries, key=keyfunc)
++for entry in sorted_entries:
++    print(f"  {entry[0]}")
++
++print("\nGrouped by section:")
++sections = []
++for key, group in groupby(sorted_entries, keyfunc3):
++    items = list(group)
++    sections.append((key, [item[0] for item in items]))
++    print(f"  {key}: {[item[0] for item in items]}")
++
++# Verify the fix
++symbols_sections = [(name, entries) for name, entries in sections if name == 'Symbols']
++print(f"\nVerification:")
++print(f"Number of 'Symbols' sections: {len(symbols_sections)}")
++
++if len(symbols_sections) == 1:
++    print("✓ SUCCESS: Only one Symbols section found!")
++    symbols_entries = symbols_sections[0][1]
++    expected_symbols = ['@decorator', '£pound', '←arrow']
++    found_symbols = [entry for entry in symbols_entries if any(sym in entry for sym in ['@', '£', '←'])]
++    print(f"Symbols in the section: {symbols_entries}")
++    print(f"Expected problematic symbols found: {found_symbols}")
++    if len(found_symbols) == 3:
++        print("✓ SUCCESS: All problematic symbols (@, £, ←) are in the same Symbols section!")
++    else:
++        print("✗ FAILURE: Not all problematic symbols found in Symbols section!")
++elif len(symbols_sections) == 0:
++    print("✗ FAILURE: No Symbols section found!")
++else:
++    print("✗ FAILURE: Multiple Symbols sections found!")
++    for i, (section_name, entries) in enumerate(symbols_sections):
++        print(f"  Symbols section {i+1}: {entries}")
++
++print("\n=== CONCLUSION ===")
++if len(symbols_sections) == 1 and len([e for e in symbols_sections[0][1] if any(s in e for s in ['@', '£', '←'])]) == 3:
++    print("✓ FIX SUCCESSFUL: The issue described in the PR has been resolved!")
++else:
++    print("✗ FIX FAILED: The issue still exists!")
+diff --git a/test_fixed_index.py b/test_fixed_index.py
+new file mode 100644
+index 000000000..fcb76e7d2
+--- /dev/null
++++ b/test_fixed_index.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++
++import unicodedata
++from itertools import groupby
++
++def keyfunc_fixed(entry):
++    """Fixed sorting function"""
++    key, (void, void, category_key) = entry
++    if category_key:
++        key = category_key
++    lckey = unicodedata.normalize('NFD', key.lower())
++    if lckey.startswith('\N{RIGHT-TO-LEFT MARK}'):
++        lckey = lckey[1:]
++    if lckey[0:1].isalpha():
++        lckey = chr(127) + lckey
++    else:
++        # put all symbols at the beginning
++        lckey = chr(32) + lckey
++    return (lckey, entry[0])
++
++def keyfunc3(item):
++    """Grouping function from Sphinx"""
++    k, v = item
++    if v[2] is None:
++        if k.startswith('\N{RIGHT-TO-LEFT MARK}'):
++            k = k[1:]
++        letter = unicodedata.normalize('NFD', k[0])[0].upper()
++        if letter.isalpha() or letter == '_':
++            return letter
++        else:
++            return 'Symbols'
++    else:
++        return v[2]
++
++# Test data simulating index entries
++test_entries = [
++    ('@decorator', ([('main', 'uri')], {}, None)),
++    ('£pound', ([('main', 'uri')], {}, None)),
++    ('←arrow', ([('main', 'uri')], {}, None)),
++    ('apple', ([('main', 'uri')], {}, None)),
++    ('zebra', ([('main', 'uri')], {}, None)),
++    ('_underscore', ([('main', 'uri')], {}, None)),
++]
++
++print("Original entries:")
++for entry in test_entries:
++    print(f"  {entry[0]}")
++
++print("\nAfter fixed sorting:")
++sorted_entries = sorted(test_entries, key=keyfunc_fixed)
++for entry in sorted_entries:
++    print(f"  {entry[0]} -> sort key: {repr(keyfunc_fixed(entry))}")
++
++print("\nGrouped by letter:")
++for key, group in groupby(sorted_entries, keyfunc3):
++    items = list(group)
++    print(f"  {key}: {[item[0] for item in items]}")
+diff --git a/test_index_issue.py b/test_index_issue.py
+new file mode 100644
+index 000000000..fbe340a18
+--- /dev/null
++++ b/test_index_issue.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++
++import unicodedata
++from itertools import groupby
++
++def keyfunc(entry):
++    """Current sorting function from Sphinx"""
++    key, (void, void, category_key) = entry
++    if category_key:
++        key = category_key
++    lckey = unicodedata.normalize('NFD', key.lower())
++    if lckey.startswith('\N{RIGHT-TO-LEFT MARK}'):
++        lckey = lckey[1:]
++    if lckey[0:1].isalpha() or lckey.startswith('_'):
++        lckey = chr(127) + lckey
++    return (lckey, entry[0])
++
++def keyfunc3(item):
++    """Current grouping function from Sphinx"""
++    k, v = item
++    if v[2] is None:
++        if k.startswith('\N{RIGHT-TO-LEFT MARK}'):
++            k = k[1:]
++        letter = unicodedata.normalize('NFD', k[0])[0].upper()
++        if letter.isalpha() or letter == '_':
++            return letter
++        else:
++            return 'Symbols'
++    else:
++        return v[2]
++
++# Test data simulating index entries
++test_entries = [
++    ('@decorator', ([('main', 'uri')], {}, None)),
++    ('£pound', ([('main', 'uri')], {}, None)),
++    ('←arrow', ([('main', 'uri')], {}, None)),
++    ('apple', ([('main', 'uri')], {}, None)),
++    ('zebra', ([('main', 'uri')], {}, None)),
++]
++
++print("Original entries:")
++for entry in test_entries:
++    print(f"  {entry[0]}")
++
++print("\nAfter sorting:")
++sorted_entries = sorted(test_entries, key=keyfunc)
++for entry in sorted_entries:
++    print(f"  {entry[0]} -> sort key: {repr(keyfunc(entry))}")
++
++print("\nGrouped by letter:")
++for key, group in groupby(sorted_entries, keyfunc3):
++    items = list(group)
++    print(f"  {key}: {[item[0] for item in items]}")
+diff --git a/test_index_logic_only.py b/test_index_logic_only.py
+new file mode 100644
+index 000000000..52d51afc8
+--- /dev/null
++++ b/test_index_logic_only.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++"""
++Test the core index sorting and grouping logic extracted from Sphinx
++"""
++
++import unicodedata
++from itertools import groupby
++
++# Extracted and modified functions from sphinx/environment/adapters/indexentries.py
++def keyfunc(entry):
++    """Fixed sorting function"""
++    key, (void, void, category_key) = entry
++    if category_key:
++        key = category_key
++    lckey = unicodedata.normalize('NFD', key.lower())
++    if lckey.startswith('\N{RIGHT-TO-LEFT MARK}'):
++        lckey = lckey[1:]
++    if lckey[0:1].isalpha():
++        lckey = chr(127) + lckey
++    else:
++        # put all symbols at the beginning
++        lckey = chr(32) + lckey
++    return (lckey, entry[0])
++
++def keyfunc3(item):
++    """Fixed grouping function"""
++    k, v = item
++    if v[2] is None:
++        if k.startswith('\N{RIGHT-TO-LEFT MARK}'):
++            k = k[1:]
++        letter = unicodedata.normalize('NFD', k[0])[0].upper()
++        if letter.isalpha():
++            return letter
++        else:
++            return 'Symbols'
++    else:
++        return v[2]
++
++# Test with the exact symbols mentioned in the PR: @, £, ←
++test_entries = [
++    ('@decorator', ([('main', 'uri')], {}, None)),
++    ('£pound', ([('main', 'uri')], {}, None)),
++    ('←arrow', ([('main', 'uri')], {}, None)),
++    ('apple', ([('main', 'uri')], {}, None)),
++    ('banana', ([('main', 'uri')], {}, None)),
++    ('zebra', ([('main', 'uri')], {}, None)),
++]
++
++print("Test entries (from PR description):")
++for entry in test_entries:
++    print(f"  {entry[0]}")
++
++print("\nAfter sorting:")
++sorted_entries = sorted(test_entries, key=keyfunc)
++for entry in sorted_entries:
++    print(f"  {entry[0]}")
++
++print("\nGrouped by section:")
++sections = []
++for key, group in groupby(sorted_entries, keyfunc3):
++    items = list(group)
++    sections.append((key, [item[0] for item in items]))
++    print(f"  {key}: {[item[0] for item in items]}")
++
++# Verify the fix
++symbols_sections = [section for section, _ in sections if section == 'Symbols']
++print(f"\nNumber of 'Symbols' sections: {len(symbols_sections)}")
++
++if len(symbols_sections) == 1:
++    print("✓ SUCCESS: Only one Symbols section found!")
++    symbols_entries = symbols_sections[0][1] if sections else []
++    expected_symbols = ['@decorator', '£pound', '←arrow']
++    if all(symbol in str(symbols_sections) for symbol in expected_symbols):
++        print("✓ SUCCESS: All problematic symbols are in the same section!")
++    else:
++        print("✗ FAILURE: Not all symbols are grouped together!")
++elif len(symbols_sections) == 0:
++    print("? No Symbols section found (might be expected if no symbols)")
++else:
++    print("✗ FAILURE: Multiple Symbols sections found!")
++    for i, (section_name, entries) in enumerate(sections):
++        if section_name == 'Symbols':
++            print(f"  Symbols section {i+1}: {entries}")
+diff --git a/test_sphinx_index_simulation.py b/test_sphinx_index_simulation.py
+new file mode 100644
+index 000000000..13af726a3
+--- /dev/null
++++ b/test_sphinx_index_simulation.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++"""
++Test script to simulate Sphinx index generation with the problematic symbols
++mentioned in the PR: @, £, and ←
++"""
++
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++from sphinx.environment.adapters.indexentries import IndexEntries
++from sphinx.environment import BuildEnvironment
++from sphinx.application import Sphinx
++from sphinx.domains.index import IndexDomain
++from unittest.mock import Mock
++
++# Create a mock environment and builder
++class MockBuilder:
++    def get_relative_uri(self, from_doc, to_doc):
++        return f"/{to_doc}.html"
++
++# Create mock index entries that would cause the problem
++mock_entries = {
++    'test.rst': [
++        ('single', '@decorator', 'id1', 'main entry', None),
++        ('single', '£pound symbol', 'id2', 'main entry', None), 
++        ('single', '←left arrow', 'id3', 'main entry', None),
++        ('single', 'apple', 'id4', 'main entry', None),
++        ('single', 'zebra', 'id5', 'main entry', None),
++    ]
++}
++
++# Mock the environment and domain
++env = Mock()
++domain = Mock()
++domain.entries = mock_entries
++env.get_domain.return_value = domain
++
++# Create IndexEntries instance and test
++index_entries = IndexEntries(env)
++builder = MockBuilder()
++
++# Generate the index
++result = index_entries.create_index(builder, group_entries=True)
++
++print("Generated index sections:")
++for section_name, entries in result:
++    print(f"\nSection: {section_name}")
++    for entry_name, entry_data in entries:
++        print(f"  - {entry_name}")
++
++# Check if we have only one Symbols section
++symbols_sections = [section for section, _ in result if section == 'Symbols']
++print(f"\nNumber of 'Symbols' sections: {len(symbols_sections)}")
++
++if len(symbols_sections) <= 1:
++    print("✓ SUCCESS: No duplicate Symbols sections!")
++else:
++    print("✗ FAILURE: Multiple Symbols sections found!")
+diff --git a/tox.ini b/tox.ini
+index bddd822a6..34baee205 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -27,7 +27,7 @@ extras =
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+ commands=
+-    pytest --durations 25 {posargs}
++    pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

@@ -1,0 +1,302 @@
+diff --git a/final_integration_test.py b/final_integration_test.py
+new file mode 100644
+index 000000000..60dff7422
+--- /dev/null
++++ b/final_integration_test.py
+@@ -0,0 +1,61 @@
++import numpy as np
++from sklearn.pipeline import Pipeline
++from sklearn.model_selection import GridSearchCV
++from sklearn.neighbors import NeighborhoodComponentsAnalysis
++from sklearn.neighbors import KNeighborsClassifier
++
++print("Final integration test...")
++
++# Create sample data
++np.random.seed(42)  # For reproducible results
++X = np.random.random_sample((30, 5))
++y = np.random.randint(2, size=30)
++
++# Create pipeline
++nca = NeighborhoodComponentsAnalysis()
++knn = KNeighborsClassifier()
++pipe = Pipeline([('nca', nca), ('knn', knn)])
++
++# Test various parameter grid scenarios that could occur in practice
++test_scenarios = [
++    {
++        'name': 'Original issue - mixed int/float types',
++        'params': {
++            'nca__tol': [0.1, 0.5, 1],  # 1 is int, not float
++            'nca__n_components': np.arange(1, 4)  # np.int64, not int
++        }
++    },
++    {
++        'name': 'All numpy types',
++        'params': {
++            'nca__tol': np.array([0.1, 0.01]),  # numpy float64
++            'nca__n_components': np.array([2, 3], dtype=np.int32)  # numpy int32
++        }
++    },
++    {
++        'name': 'Mixed numpy and Python types',
++        'params': {
++            'nca__tol': [np.float64(0.1), 0.01],  # mix of numpy and Python
++            'nca__n_components': [np.int64(2), 3],  # mix of numpy and Python
++            'nca__max_iter': [50, np.int32(100)]  # int parameter
++        }
++    }
++]
++
++for scenario in test_scenarios:
++    print(f"\nTesting: {scenario['name']}")
++    try:
++        gs = GridSearchCV(
++            estimator=pipe, 
++            param_grid=scenario['params'], 
++            cv=2, 
++            error_score='raise',
++            n_jobs=1  # Avoid multiprocessing issues in testing
++        )
++        gs.fit(X, y)
++        print(f"  SUCCESS: Best score = {gs.best_score_:.3f}")
++        print(f"  Best params: {gs.best_params_}")
++    except Exception as e:
++        print(f"  FAILED: {type(e).__name__}: {e}")
++
++print("\nFinal integration test completed!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..47cca66e1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,26 @@
++import numpy as np
++from sklearn.pipeline import Pipeline
++from sklearn.model_selection import GridSearchCV
++from sklearn.neighbors import NeighborhoodComponentsAnalysis
++from sklearn.neighbors import KNeighborsClassifier
++
++# Create sample data
++X = np.random.random_sample((100, 10))
++y = np.random.randint(2, size=100)
++
++# Create pipeline
++nca = NeighborhoodComponentsAnalysis()
++knn = KNeighborsClassifier()
++pipe = Pipeline([('nca', nca), ('knn', knn)])
++
++# Create parameter grid that will cause the issue
++params = {'nca__tol': [0.1, 0.5, 1],  # 1 is int, not float
++          'nca__n_components': np.arange(1, 10)}  # np.int64, not int
++
++# Try to run GridSearchCV
++try:
++    gs = GridSearchCV(estimator=pipe, param_grid=params, error_score='raise')
++    gs.fit(X, y)
++    print("SUCCESS: GridSearchCV completed without errors")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/sklearn/utils/validation.py b/sklearn/utils/validation.py
+index 8747844e5..7d6a41136 100644
+--- a/sklearn/utils/validation.py
++++ b/sklearn/utils/validation.py
+@@ -971,13 +971,25 @@ def check_scalar(x, name, target_type, min_val=None, max_val=None):
+     ValueError
+         If the parameter's value violates the given bounds.
+     """
+-
+-    if not isinstance(x, target_type):
+-        raise TypeError('`{}` must be an instance of {}, not {}.'
+-                        .format(name, target_type, type(x)))
++    # Handle numeric type flexibility for GridSearchCV compatibility
++    if target_type == int:
++        # Accept any integral type (including numpy integers)
++        if not isinstance(x, numbers.Integral):
++            raise TypeError("`{}` must be an instance of {} or integral type, not {}."
++                            .format(name, target_type, type(x)))
++    elif target_type == float:
++        # Accept any real number type (including integers)
++        if not isinstance(x, numbers.Real):
++            raise TypeError("`{}` must be an instance of {} or real number type, not {}."
++                            .format(name, target_type, type(x)))
++    else:
++        # For other types, use the original strict checking
++        if not isinstance(x, target_type):
++            raise TypeError("`{}` must be an instance of {}, not {}."
++                            .format(name, target_type, type(x)))
+ 
+     if min_val is not None and x < min_val:
+-        raise ValueError('`{}`= {}, must be >= {}.'.format(name, x, min_val))
++        raise ValueError("`{}`= {}, must be >= {}.".format(name, x, min_val))
+ 
+     if max_val is not None and x > max_val:
+-        raise ValueError('`{}`= {}, must be <= {}.'.format(name, x, max_val))
++        raise ValueError("`{}`= {}, must be <= {}.".format(name, x, max_val))
+diff --git a/test_boundary_conditions.py b/test_boundary_conditions.py
+new file mode 100644
+index 000000000..8d1468a1e
+--- /dev/null
++++ b/test_boundary_conditions.py
+@@ -0,0 +1,31 @@
++from sklearn.utils.validation import check_scalar
++import numpy as np
++
++print("Testing boundary conditions...")
++
++# Test min_val and max_val with different numeric types
++test_cases = [
++    (5, 'test', int, 1, 10, True, "int in valid range"),
++    (np.int64(5), 'test', int, 1, 10, True, "np.int64 in valid range"),
++    (0, 'test', int, 1, 10, False, "int below min_val"),
++    (np.int64(15), 'test', int, 1, 10, False, "np.int64 above max_val"),
++    (5.5, 'test', float, 1.0, 10.0, True, "float in valid range"),
++    (5, 'test', float, 1.0, 10.0, True, "int as float in valid range"),
++    (np.int64(5), 'test', float, 1.0, 10.0, True, "np.int64 as float in valid range"),
++    (0.5, 'test', float, 1.0, 10.0, False, "float below min_val"),
++    (15.5, 'test', float, 1.0, 10.0, False, "float above max_val"),
++]
++
++for value, name, target_type, min_val, max_val, should_pass, description in test_cases:
++    try:
++        check_scalar(value, name, target_type, min_val, max_val)
++        result = "PASS"
++        success = should_pass
++    except (TypeError, ValueError) as e:
++        result = f"FAIL: {e}"
++        success = not should_pass
++    
++    status = "PASS" if success else "FAIL"
++    print(f"{status} {description}: {result}")
++
++print("Boundary condition tests completed!")
+diff --git a/test_direct_nca_usage.py b/test_direct_nca_usage.py
+new file mode 100644
+index 000000000..3cf743895
+--- /dev/null
++++ b/test_direct_nca_usage.py
+@@ -0,0 +1,52 @@
++import numpy as np
++from sklearn.neighbors import NeighborhoodComponentsAnalysis
++
++print("Testing direct NCA usage with various parameter types...")
++
++# Create sample data
++X = np.random.random_sample((20, 5))
++y = np.random.randint(2, size=20)
++
++# Test cases for direct NCA usage
++test_cases = [
++    {'n_components': 3, 'tol': 0.01, 'max_iter': 50, 'description': 'Python types'},
++    {'n_components': np.int64(3), 'tol': np.float64(0.01), 'max_iter': np.int32(50), 'description': 'Numpy types'},
++    {'n_components': 3, 'tol': 1, 'max_iter': 50, 'description': 'Mixed types (int tol)'},
++]
++
++for i, case in enumerate(test_cases):
++    print(f"\nTest {i+1}: {case['description']}")
++    try:
++        nca = NeighborhoodComponentsAnalysis(
++            n_components=case['n_components'],
++            tol=case['tol'],
++            max_iter=case['max_iter'],
++            verbose=0
++        )
++        nca.fit(X, y)
++        print(f"  SUCCESS: NCA fitted successfully")
++        print(f"  Components shape: {nca.components_.shape}")
++    except Exception as e:
++        print(f"  FAILED: {type(e).__name__}: {e}")
++
++# Test invalid parameters (should still fail)
++print(f"\nTesting invalid parameters (should fail):")
++invalid_cases = [
++    {'n_components': -1, 'description': 'Negative n_components'},
++    {'tol': -0.1, 'description': 'Negative tol'},
++    {'max_iter': 0, 'description': 'Zero max_iter'},
++    {'n_components': 'invalid', 'description': 'String n_components'},
++]
++
++for case in invalid_cases:
++    print(f"\nTesting: {case['description']}")
++    try:
++        nca = NeighborhoodComponentsAnalysis(n_components=case.get('n_components', 3),
++                                           tol=case.get('tol', 0.01),
++                                           max_iter=case.get('max_iter', 50))
++        nca.fit(X, y)
++        print(f"  UNEXPECTED SUCCESS: Should have failed!")
++    except Exception as e:
++        print(f"  EXPECTED FAILURE: {type(e).__name__}: {e}")
++
++print("\nDirect NCA usage tests completed!")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 000000000..9c185361c
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,66 @@
++import numpy as np
++from sklearn.utils.validation import check_scalar
++import numbers
++
++print("Testing check_scalar with various numeric types...")
++
++# Test cases that should work
++test_cases = [
++    # (value, name, target_type, should_pass, description)
++    (5, 'test_int', int, True, "Python int with int target"),
++    (np.int64(5), 'test_np_int64', int, True, "numpy int64 with int target"),
++    (np.int32(5), 'test_np_int32', int, True, "numpy int32 with int target"),
++    (5.0, 'test_float', float, True, "Python float with float target"),
++    (np.float64(5.0), 'test_np_float64', float, True, "numpy float64 with float target"),
++    (5, 'test_int_as_float', float, True, "Python int with float target (should work)"),
++    (np.int64(5), 'test_np_int_as_float', float, True, "numpy int64 with float target (should work)"),
++    (True, 'test_bool', bool, True, "Boolean with bool target"),
++    ("test", 'test_str', str, True, "String with str target"),
++    
++    # Test cases that should fail
++    (5.5, 'test_float_as_int', int, False, "Float with int target (should fail)"),
++    ("5", 'test_str_as_int', int, False, "String with int target (should fail)"),
++    (5, 'test_int_as_str', str, False, "Int with str target (should fail)"),
++]
++
++for value, name, target_type, should_pass, description in test_cases:
++    try:
++        check_scalar(value, name, target_type)
++        result = "PASS"
++        success = should_pass
++    except (TypeError, ValueError) as e:
++        result = f"FAIL: {e}"
++        success = not should_pass
++    
++    status = "PASS" if success else "FAIL"
++    print(f"{status} {description}: {result}")
++
++print("\nTesting the original GridSearchCV issue...")
++
++# Test the specific GridSearchCV scenario
++from sklearn.pipeline import Pipeline
++from sklearn.model_selection import GridSearchCV
++from sklearn.neighbors import NeighborhoodComponentsAnalysis
++from sklearn.neighbors import KNeighborsClassifier
++
++X = np.random.random_sample((50, 5))  # Smaller for faster testing
++y = np.random.randint(2, size=50)
++
++nca = NeighborhoodComponentsAnalysis()
++knn = KNeighborsClassifier()
++pipe = Pipeline([('nca', nca), ('knn', knn)])
++
++# Test the problematic parameter combinations
++params = {
++    'nca__tol': [0.1, 0.5, 1],  # 1 is int, not float
++    'nca__n_components': np.arange(1, 4)  # np.int64, not int
++}
++
++try:
++    gs = GridSearchCV(estimator=pipe, param_grid=params, cv=2, error_score='raise')
++    gs.fit(X, y)
++    print("PASS GridSearchCV with mixed types: SUCCESS")
++except Exception as e:
++    print(f"FAIL GridSearchCV with mixed types: FAILED - {e}")
++
++print("\nAll tests completed!")

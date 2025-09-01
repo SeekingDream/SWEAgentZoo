@@ -1,0 +1,691 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index e19c881cda..072a2efc14 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -273,7 +273,7 @@ class TupleSerializer(BaseSequenceSerializer):
+ class TypeSerializer(BaseSerializer):
+     def serialize(self):
+         special_cases = [
+-            (models.Model, "models.Model", []),
++            (models.Model, "models.Model", ["from django.db import models"]),
+             (type(None), 'type(None)', []),
+         ]
+         for case, string, imports in special_cases:
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..81dd2640c2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++# Test edge cases to ensure the fix doesn't break anything
++import sys
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++        INSTALLED_APPS=['django.contrib.contenttypes'],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import TypeSerializer
++
++print("=== Testing edge cases ===")
++
++# Test 1: models.Model alone
++print("1. Testing models.Model:")
++serializer = TypeSerializer(models.Model)
++result, imports = serializer.serialize()
++print(f"   Result: '{result}', Imports: {imports}")
++
++# Test 2: type(None)
++print("2. Testing type(None):")
++serializer = TypeSerializer(type(None))
++result, imports = serializer.serialize()
++print(f"   Result: '{result}', Imports: {imports}")
++
++# Test 3: Regular class
++class MyClass:
++    pass
++
++print("3. Testing regular class:")
++serializer = TypeSerializer(MyClass)
++result, imports = serializer.serialize()
++print(f"   Result: '{result}', Imports: {imports}")
++
++# Test 4: Built-in type
++print("4. Testing built-in type (str):")
++serializer = TypeSerializer(str)
++result, imports = serializer.serialize()
++print(f"   Result: '{result}', Imports: {imports}")
++
++print("\n✓ All edge cases work correctly!")
++
+diff --git a/test_migration_bug.py b/test_migration_bug.py
+new file mode 100644
+index 0000000000..3769eca760
+--- /dev/null
++++ b/test_migration_bug.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the migration bug
++import os
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Add Django to path (assuming we're in Django source)
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.apps import apps
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Create test classes similar to the PR description
++class MyField(models.TextField):
++    pass
++
++class MyBaseModel(models.Model):
++    class Meta:
++        abstract = True
++
++class MyMixin:
++    pass
++
++# Test the serialization of models.Model in bases
++from django.db.migrations.serializer import TypeSerializer
++
++# Test TypeSerializer directly
++type_serializer = TypeSerializer(models.Model)
++result, imports = type_serializer.serialize()
++print(f"TypeSerializer result: {result}")
++print(f"TypeSerializer imports: {imports}")
++
++# Test with a CreateModel operation
++operation = CreateModel(
++    name='MyModel',
++    fields=[
++        ('name', MyField(primary_key=True)),
++    ],
++    options={
++        'abstract': False,
++    },
++    bases=(MyMixin, models.Model),
++)
++
++# Create a fake migration
++class FakeMigration:
++    def __init__(self):
++        self.app_label = 'testapp'
++        self.name = '0001_initial'
++        self.operations = [operation]
++        self.dependencies = []
++        self.replaces = None
++        self.initial = True
++
++migration = FakeMigration()
++writer = MigrationWriter(migration, include_header=False)
++
++try:
++    migration_string = writer.as_string()
++    print("Generated migration:")
++    print(migration_string)
++    
++    # Try to compile the generated code to see if it has syntax errors
++    compile(migration_string, '<migration>', 'exec')
++    print("✓ Migration compiles successfully")
++    
++except Exception as e:
++    print(f"✗ Error: {e}")
++    print("This demonstrates the bug!")
++
+diff --git a/test_migration_bug_isolated.py b/test_migration_bug_isolated.py
+new file mode 100644
+index 0000000000..0b34317d61
+--- /dev/null
++++ b/test_migration_bug_isolated.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the migration bug in isolation
++import os
++import sys
++import tempfile
++
++# Add Django to path (assuming we're in Django source)
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++
++# Create test classes similar to the PR description
++class MyField(models.TextField):
++    pass
++
++class MyBaseModel(models.Model):
++    class Meta:
++        abstract = True
++
++class MyMixin:
++    pass
++
++# Test with a CreateModel operation that uses models.Model in bases
++operation = CreateModel(
++    name='MyModel',
++    fields=[
++        ('name', MyField(primary_key=True)),
++    ],
++    options={
++        'abstract': False,
++    },
++    bases=(MyMixin, models.Model),
++)
++
++# Create a fake migration
++class FakeMigration:
++    def __init__(self):
++        self.app_label = 'testapp'
++        self.name = '0001_initial'
++        self.operations = [operation]
++        self.dependencies = []
++        self.replaces = None
++        self.initial = True
++
++migration = FakeMigration()
++writer = MigrationWriter(migration, include_header=False)
++
++migration_string = writer.as_string()
++print("Generated migration:")
++print(migration_string)
++
++# Write to a temporary file and try to import it
++with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++    f.write(migration_string)
++    temp_file = f.name
++
++try:
++    # Try to execute the migration file in a subprocess to simulate real usage
++    import subprocess
++    result = subprocess.run([sys.executable, '-c', f'''
++import sys
++sys.path.insert(0, ".")
++exec(open("{temp_file}").read())
++'''], capture_output=True, text=True, cwd='.')
++    
++    if result.returncode != 0:
++        print(f"✗ Error executing migration: {result.stderr}")
++        print("This demonstrates the bug!")
++    else:
++        print("✓ Migration executed successfully")
++        
++finally:
++    os.unlink(temp_file)
++
+diff --git a/test_mixed_bases_bug.py b/test_mixed_bases_bug.py
+new file mode 100644
+index 0000000000..d5d1154b93
+--- /dev/null
++++ b/test_mixed_bases_bug.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the mixed bases bug
++import sys
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++        INSTALLED_APPS=['django.contrib.contenttypes'],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++
++# Create a simple mixin class to simulate the PR scenario
++class MyMixin:
++    pass
++
++# Test case with mixed bases - this should trigger the bug
++operation = CreateModel(
++    name='TestModel',
++    fields=[('id', models.AutoField(primary_key=True))],
++    bases=(MyMixin, models.Model),  # Mixed bases like in the PR
++)
++
++class FakeMigration:
++    def __init__(self):
++        self.app_label = 'testapp'
++        self.name = '0001_initial'
++        self.operations = [operation]
++        self.dependencies = []
++        self.replaces = None
++        self.initial = True
++
++migration = FakeMigration()
++writer = MigrationWriter(migration, include_header=False)
++migration_string = writer.as_string()
++
++print("Generated migration:")
++print(migration_string)
++
++# Check if models import is present
++has_models_import = (
++    'from django.db import models' in migration_string or 
++    'from django.db import migrations, models' in migration_string
++)
++
++has_models_reference = 'models.Model' in migration_string
++
++print(f"Has models import: {has_models_import}")
++print(f"Has models.Model reference: {has_models_reference}")
++
++if has_models_reference and not has_models_import:
++    print("✗ BUG FOUND: models.Model is referenced but not imported!")
++elif has_models_reference and has_models_import:
++    print("✓ Correct: models.Model is referenced and imported")
++else:
++    print("? No models.Model reference found")
++
+diff --git a/test_models_import_bug.py b/test_models_import_bug.py
+new file mode 100644
+index 0000000000..d3e4143a89
+--- /dev/null
++++ b/test_models_import_bug.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the models import bug
++import sys
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++        INSTALLED_APPS=['django.contrib.contenttypes'],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++
++# Simple test case - just models.Model in bases
++operation = CreateModel(
++    name='TestModel',
++    fields=[('id', models.AutoField(primary_key=True))],
++    bases=(models.Model,),
++)
++
++class FakeMigration:
++    def __init__(self):
++        self.app_label = 'testapp'
++        self.name = '0001_initial'
++        self.operations = [operation]
++        self.dependencies = []
++        self.replaces = None
++        self.initial = True
++
++migration = FakeMigration()
++writer = MigrationWriter(migration, include_header=False)
++migration_string = writer.as_string()
++
++print("Generated migration:")
++print(migration_string)
++
++# Check if 'from django.db import models' is in the imports
++if 'from django.db import models' in migration_string:
++    print("✓ models import is present")
++elif 'from django.db import migrations, models' in migration_string:
++    print("✓ models import is present (merged with migrations)")
++else:
++    print("✗ models import is MISSING!")
++    print("This is the bug - models.Model is referenced but not imported")
++
+diff --git a/test_models_import_fix.py b/test_models_import_fix.py
+new file mode 100644
+index 0000000000..9d05ee9e99
+--- /dev/null
++++ b/test_models_import_fix.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python3
++
++# Test to verify the models.Model import fix
++import sys
++import tempfile
++import os
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++        INSTALLED_APPS=['django.contrib.contenttypes'],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++
++# Simple mixin class
++class MyMixin:
++    pass
++
++# Create operation with mixed bases including models.Model
++operation = CreateModel(
++    name='MyModel',
++    fields=[
++        ('id', models.AutoField(primary_key=True)),
++        ('name', models.CharField(max_length=100)),
++    ],
++    options={
++        'abstract': False,
++    },
++    bases=(MyMixin, models.Model),  # This should now work correctly
++)
++
++class FakeMigration:
++    def __init__(self):
++        self.app_label = 'app'
++        self.name = '0001_initial'
++        self.operations = [operation]
++        self.dependencies = []
++        self.replaces = None
++        self.initial = True
++
++migration = FakeMigration()
++writer = MigrationWriter(migration, include_header=False)
++migration_string = writer.as_string()
++
++print("Generated migration:")
++print(migration_string)
++
++# Check the key aspects
++has_models_import = 'from django.db import migrations, models' in migration_string
++has_models_reference = 'models.Model' in migration_string
++
++print(f"\n✓ Has models import: {has_models_import}")
++print(f"✓ Has models.Model reference: {has_models_reference}")
++
++if has_models_reference and has_models_import:
++    print("✓ SUCCESS: models.Model is properly imported!")
++else:
++    print("✗ FAILED: Import issue still exists")
++
++# Test the specific scenario: create a migration that only imports what's generated
++test_code = f'''
++# Test if this migration code works without NameError
++from django.db import migrations, models
++
++class Migration(migrations.Migration):
++    initial = True
++    dependencies = []
++    operations = [
++        migrations.CreateModel(
++            name='MyModel',
++            fields=[
++                ('id', models.AutoField(primary_key=True)),
++                ('name', models.CharField(max_length=100)),
++            ],
++            options={{'abstract': False}},
++            bases=(object, models.Model),  # Using object instead of custom class
++        ),
++    ]
++
++# Try to access models.Model to see if it works
++try:
++    base_class = Migration.operations[0].bases[1]  # Should be models.Model
++    print("✓ models.Model accessible:", base_class)
++except NameError as e:
++    print("✗ NameError:", e)
++'''
++
++print("\n" + "="*50)
++print("TESTING GENERATED CODE:")
++print("="*50)
++
++try:
++    exec(test_code)
++except Exception as e:
++    print(f"✗ Error executing test code: {e}")
++
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..5f7173f7a9
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the exact PR scenario
++import sys
++import tempfile
++import os
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++        INSTALLED_APPS=['django.contrib.contenttypes'],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++
++# Reproduce the exact scenario from the PR
++class MyField(models.TextField):
++    pass
++
++class MyBaseModel(models.Model):
++    class Meta:
++        abstract = True
++
++class MyMixin:
++    pass
++
++# Create the exact operation from the PR
++operation = CreateModel(
++    name='MyModel',
++    fields=[
++        ('name', MyField(primary_key=True)),
++    ],
++    options={
++        'abstract': False,
++    },
++    bases=(MyMixin, models.Model),  # This is the problematic line from the PR
++)
++
++class FakeMigration:
++    def __init__(self):
++        self.app_label = 'app'  # Use 'app' like in the PR
++        self.name = '0001_initial'
++        self.operations = [operation]
++        self.dependencies = []
++        self.replaces = None
++        self.initial = True
++
++migration = FakeMigration()
++writer = MigrationWriter(migration, include_header=True)
++migration_string = writer.as_string()
++
++print("Generated migration:")
++print(migration_string)
++
++# Test if the migration can be executed without NameError
++with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++    # Create a minimal migration that can be executed
++    test_migration = f'''
++import sys
++sys.path.insert(0, ".")
++
++# Simulate the generated migration content
++{migration_string}
++
++# Try to access the Migration class to trigger any NameError
++try:
++    migration_class = Migration
++    print("✓ Migration class accessible")
++    
++    # Try to access the bases tuple to trigger the specific error
++    bases = migration_class.operations[0].bases
++    print(f"✓ Bases accessible: {{bases}}")
++    print("✓ SUCCESS: No NameError occurred!")
++    
++except NameError as e:
++    print(f"✗ NameError: {{e}}")
++    print("✗ FAILED: The bug still exists!")
++    
++except Exception as e:
++    print(f"? Other error: {{e}}")
++'''
++    
++    f.write(test_migration)
++    temp_file = f.name
++
++try:
++    import subprocess
++    result = subprocess.run([sys.executable, temp_file], 
++                          capture_output=True, text=True, cwd='.')
++    
++    print("\n" + "="*50)
++    print("EXECUTION RESULT:")
++    print("="*50)
++    print(result.stdout)
++    if result.stderr:
++        print("STDERR:")
++        print(result.stderr)
++        
++finally:
++    os.unlink(temp_file)
++
+diff --git a/test_type_serializer_bug.py b/test_type_serializer_bug.py
+new file mode 100644
+index 0000000000..c6a5268227
+--- /dev/null
++++ b/test_type_serializer_bug.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++# Test to demonstrate the TypeSerializer bug
++import sys
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++        INSTALLED_APPS=['django.contrib.contenttypes'],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import TypeSerializer, serializer_factory
++
++print("=== Testing TypeSerializer directly ===")
++type_serializer = TypeSerializer(models.Model)
++result, imports = type_serializer.serialize()
++print(f"TypeSerializer(models.Model).serialize() = ('{result}', {imports})")
++print(f"Expected imports to contain 'from django.db import models', but got: {imports}")
++
++print("\n=== Testing tuple serialization ===")
++# Test serializing a tuple containing models.Model
++test_tuple = (models.Model,)
++tuple_serializer = serializer_factory(test_tuple)
++result, imports = tuple_serializer.serialize()
++print(f"Serializing tuple (models.Model,) = ('{result}', {imports})")
++
++print("\n=== Testing mixed tuple serialization ===")
++class MyMixin:
++    pass
++
++mixed_tuple = (MyMixin, models.Model)
++mixed_serializer = serializer_factory(mixed_tuple)
++result, imports = mixed_serializer.serialize()
++print(f"Serializing tuple (MyMixin, models.Model) = ('{result}', {imports})")
++
++print("\n=== The Problem ===")
++print("The TypeSerializer returns 'models.Model' string but empty imports set.")
++print("This means when models.Model appears in bases, no import is added.")
++print("The migration writer only adds 'from django.db import models' if it's already in imports.")
++

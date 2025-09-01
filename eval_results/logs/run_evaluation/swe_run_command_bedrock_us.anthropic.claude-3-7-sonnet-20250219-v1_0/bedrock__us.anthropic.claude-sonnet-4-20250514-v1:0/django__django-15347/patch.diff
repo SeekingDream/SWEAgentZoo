@@ -1,0 +1,129 @@
+diff --git a/django/contrib/messages/storage/cookie.py b/django/contrib/messages/storage/cookie.py
+index 1d390c71dd..e48d4edb08 100644
+--- a/django/contrib/messages/storage/cookie.py
++++ b/django/contrib/messages/storage/cookie.py
+@@ -19,7 +19,7 @@ class MessageEncoder(json.JSONEncoder):
+             # Using 0/1 here instead of False/True to produce more compact json
+             is_safedata = 1 if isinstance(obj.message, SafeData) else 0
+             message = [self.message_key, is_safedata, obj.level, obj.message]
+-            if obj.extra_tags:
++            if obj.extra_tags is not None:
+                 message.append(obj.extra_tags)
+             return message
+         return super().default(obj)
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..6c22115a5a
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++# Reproduce the bug described in the PR
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-key-for-reproduction',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the bug
++from django.contrib.messages.storage.base import Message
++from django.contrib.messages.storage.cookie import MessageEncoder, MessageDecoder
++
++print("=== Reproducing the bug ===")
++
++# Create a message with empty string extra_tags
++original_message = Message(10, "Here is a message", extra_tags="")
++print(f"Original message extra_tags: {repr(original_message.extra_tags)}")
++print(f"Original message extra_tags == '': {original_message.extra_tags == ''}")
++
++# Encode and decode the message
++encoded_message = MessageEncoder().encode(original_message)
++print(f"Encoded message: {encoded_message}")
++
++decoded_message = MessageDecoder().decode(encoded_message)
++print(f"Decoded message extra_tags: {repr(decoded_message.extra_tags)}")
++print(f"Decoded message extra_tags is None: {decoded_message.extra_tags is None}")
++
++print("\n=== Bug confirmed ===")
++print(f"Original extra_tags == '': {original_message.extra_tags == ''}")
++print(f"Decoded extra_tags is None: {decoded_message.extra_tags is None}")
++print(f"Bug exists: {original_message.extra_tags == '' and decoded_message.extra_tags is None}")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..0337170b00
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-key-for-comprehensive-testing',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.messages.storage.base import Message
++from django.contrib.messages.storage.cookie import MessageEncoder, MessageDecoder
++
++def test_case(description, extra_tags):
++    print(f"\n=== Testing: {description} ===")
++    original_message = Message(10, "Test message", extra_tags=extra_tags)
++    print(f"Original extra_tags: {repr(original_message.extra_tags)}")
++    
++    encoded_message = MessageEncoder().encode(original_message)
++    print(f"Encoded: {encoded_message}")
++    
++    decoded_message = MessageDecoder().decode(encoded_message)
++    print(f"Decoded extra_tags: {repr(decoded_message.extra_tags)}")
++    
++    # Check if they're equal
++    equal = original_message.extra_tags == decoded_message.extra_tags
++    print(f"Values equal: {equal}")
++    
++    return equal
++
++# Test various cases
++all_passed = True
++
++# Test case 1: Empty string (the main bug)
++all_passed &= test_case("Empty string", "")
++
++# Test case 2: None value
++all_passed &= test_case("None value", None)
++
++# Test case 3: Non-empty string
++all_passed &= test_case("Non-empty string", "important urgent")
++
++# Test case 4: Single space (edge case)
++all_passed &= test_case("Single space", " ")
++
++# Test case 5: Zero (falsy but not None)
++all_passed &= test_case("Zero string", "0")
++
++print(f"\n=== SUMMARY ===")
++print(f"All tests passed: {all_passed}")

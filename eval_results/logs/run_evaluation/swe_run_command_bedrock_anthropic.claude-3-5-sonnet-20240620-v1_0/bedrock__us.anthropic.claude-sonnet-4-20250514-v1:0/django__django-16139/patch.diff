@@ -1,0 +1,233 @@
+diff --git a/demonstrate_fix.py b/demonstrate_fix.py
+new file mode 100644
+index 0000000000..592b700104
+--- /dev/null
++++ b/demonstrate_fix.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python3
++
++def demonstrate_fix():
++    """Demonstrate how the fix addresses the original problem"""
++    
++    print("=== UserChangeForm Password Link Fix Demonstration ===\n")
++    
++    print("PROBLEM:")
++    print("When UserAdmin is accessed via to_field (e.g., ?_to_field=uuid),")
++    print("the password reset link was hardcoded as '../password/' which")
++    print("resulted in a 404 error.\n")
++    
++    print("BEFORE FIX:")
++    print('password.help_text = password.help_text.format("../password/")')
++    print("This would generate: ../password/")
++    print("Which breaks when accessed via: /user/22222222-3333-4444-5555-666677778888/change/?_to_field=uuid\n")
++    
++    print("AFTER FIX:")
++    print('password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")')
++    print("This generates: ../../<user_pk>/password/")
++    print("Which works correctly regardless of how UserAdmin is accessed.\n")
++    
++    print("EXAMPLE:")
++    print("For a user with pk=123:")
++    print("- Old approach: ../password/ (broken with to_field)")
++    print("- New approach: ../../123/password/ (works in all cases)")
++    print("\n✓ Fix successfully implemented in django/contrib/auth/forms.py")
++
++if __name__ == '__main__':
++    demonstrate_fix()
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index b3cfc6723c..f6c4b7fc2f 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -163,7 +163,7 @@ class UserChangeForm(forms.ModelForm):
+         super().__init__(*args, **kwargs)
+         password = self.fields.get("password")
+         if password:
+-            password.help_text = password.help_text.format("../password/")
++            password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")
+         user_permissions = self.fields.get("user_permissions")
+         if user_permissions:
+             user_permissions.queryset = user_permissions.queryset.select_related(
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..82b1dba45b
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.contrib.auth.forms import UserChangeForm
++
++def test_userchangeform_password_link():
++    """Test that UserChangeForm generates correct password reset link"""
++    
++    # Create a test user
++    user = User.objects.create_user(username='testuser', email='test@example.com')
++    
++    # Create the form with the user instance
++    form = UserChangeForm(instance=user)
++    
++    # Get the password field help text
++    password_field = form.fields.get('password')
++    if password_field:
++        help_text = password_field.help_text
++        print(f"Password field help text: {help_text}")
++        
++        # Check that the help text contains the correct path with user pk
++        expected_path = f"../../{user.pk}/password/"
++        if expected_path in help_text:
++            print(f"✓ SUCCESS: Help text contains correct path: {expected_path}")
++            return True
++        else:
++            print(f"✗ FAILURE: Help text does not contain expected path: {expected_path}")
++            return False
++    else:
++        print("✗ FAILURE: Password field not found")
++        return False
++
++if __name__ == '__main__':
++    try:
++        success = test_userchangeform_password_link()
++        sys.exit(0 if success else 1)
++    except Exception as e:
++        print(f"✗ ERROR: {e}")
++        sys.exit(1)
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 0000000000..c2af50dde0
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.contrib.auth.forms import UserChangeForm
++
++def test_userchangeform_password_link():
++    """Test that UserChangeForm generates correct password reset link"""
++    
++    # Create a mock user instance (without saving to database)
++    user = User(pk=123, username='testuser', email='test@example.com')
++    
++    # Create the form with the user instance
++    form = UserChangeForm(instance=user)
++    
++    # Get the password field help text
++    password_field = form.fields.get('password')
++    if password_field:
++        help_text = password_field.help_text
++        print(f"Password field help text: {help_text}")
++        
++        # Check that the help text contains the correct path with user pk
++        expected_path = f"../../{user.pk}/password/"
++        if expected_path in help_text:
++            print(f"✓ SUCCESS: Help text contains correct path: {expected_path}")
++            print(f"✓ The fix correctly uses the user's pk ({user.pk}) in the URL")
++            return True
++        else:
++            print(f"✗ FAILURE: Help text does not contain expected path: {expected_path}")
++            return False
++    else:
++        print("✗ FAILURE: Password field not found")
++        return False
++
++if __name__ == '__main__':
++    try:
++        success = test_userchangeform_password_link()
++        sys.exit(0 if success else 1)
++    except Exception as e:
++        print(f"✗ ERROR: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..60157fae62
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++
++def verify_fix():
++    """Verify that the UserChangeForm fix has been applied correctly"""
++    
++    # Read the forms.py file
++    with open('./django/contrib/auth/forms.py', 'r') as f:
++        content = f.read()
++    
++    # Look for the fixed line
++    expected_line = 'password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")'
++    old_line = 'password.help_text = password.help_text.format("../password/")'
++    
++    if expected_line in content:
++        print("✓ SUCCESS: Fix has been applied correctly")
++        print(f"✓ Found expected line: {expected_line}")
++        
++        if old_line in content:
++            print("✗ WARNING: Old problematic line still exists in the file")
++            return False
++        else:
++            print("✓ Old problematic line has been removed")
++            return True
++    else:
++        print("✗ FAILURE: Fix has not been applied")
++        print(f"✗ Expected line not found: {expected_line}")
++        
++        if old_line in content:
++            print(f"✗ Old problematic line still exists: {old_line}")
++        
++        return False
++
++if __name__ == '__main__':
++    success = verify_fix()
++    exit(0 if success else 1)

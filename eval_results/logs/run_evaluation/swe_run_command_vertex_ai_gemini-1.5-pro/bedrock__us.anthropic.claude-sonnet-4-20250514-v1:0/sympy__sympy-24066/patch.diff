@@ -1,0 +1,186 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..7f5381909b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++from sympy import exp
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++print("Testing the issue...")
++
++expr = units.second / (units.ohm * units.farad)
++dim = SI._collect_factor_and_dimension(expr)[1]
++
++print(f"Expression: {expr}")
++print(f"Dimension: {dim}")
++print(f"Is dimensionless: {SI.get_dimension_system().is_dimensionless(dim)}")
++
++print("\nTesting buggy expression...")
++buggy_expr = 100 + exp(expr)
++print(f"Buggy expression: {buggy_expr}")
++
++try:
++    result = SI._collect_factor_and_dimension(buggy_expr)
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/sympy/physics/units/unitsystem.py b/sympy/physics/units/unitsystem.py
+index 3daf84c108..20c57a440e 100644
+--- a/sympy/physics/units/unitsystem.py
++++ b/sympy/physics/units/unitsystem.py
+@@ -190,10 +190,30 @@ def _collect_factor_and_dimension(self, expr):
+                 dim /= idim**count
+             return factor, dim
+         elif isinstance(expr, Function):
+-            fds = [self._collect_factor_and_dimension(
+-                arg) for arg in expr.args]
+-            return (expr.func(*(f[0] for f in fds)),
+-                    *(d[1] for d in fds))
++            from sympy.functions.elementary.exponential import exp, log
++            from sympy.functions.elementary.trigonometric import sin, cos, tan, asin, acos, atan
++            from sympy.functions.elementary.hyperbolic import sinh, cosh, tanh, asinh, acosh, atanh
++            
++            # Functions that require dimensionless arguments and return dimensionless results
++            dimensionless_functions = (exp, log, sin, cos, tan, asin, acos, atan,
++                                     sinh, cosh, tanh, asinh, acosh, atanh)
++            
++            fds = [self._collect_factor_and_dimension(arg) for arg in expr.args]
++            
++            if isinstance(expr, dimensionless_functions):
++                # Check that all arguments are dimensionless
++                for i, (factor, dim) in enumerate(fds):
++                    if not self.get_dimension_system().is_dimensionless(dim):
++                        raise ValueError(
++                            'Dimension of "{}" is {}, '
++                            'but it should be Dimension(1)'.format(
++                                expr.args[i], dim))
++                # Return the function applied to scale factors with dimensionless result
++                return expr.func(*(f[0] for f in fds)), Dimension(1)
++            else:
++                # For other functions, preserve original behavior
++                return (expr.func(*(f[0] for f in fds)),
++                        *(d[1] for d in fds))
+         elif isinstance(expr, Dimension):
+             return S.One, expr
+         else:
+diff --git a/test_basic_units.py b/test_basic_units.py
+new file mode 100644
+index 0000000000..d612986a25
+--- /dev/null
++++ b/test_basic_units.py
+@@ -0,0 +1,22 @@
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++print("=== Testing Basic Unit Operations ===")
++
++# Test basic operations still work
++test_cases = [
++    units.meter * units.second,
++    units.kilogram / units.meter**3,
++    units.joule / units.second,
++    units.volt * units.ampere,
++    units.meter + units.meter,
++]
++
++for expr in test_cases:
++    try:
++        result = SI._collect_factor_and_dimension(expr)
++        print(f"✓ {expr} -> {result}")
++    except Exception as e:
++        print(f"✗ {expr} failed: {e}")
++
++print("\n=== Basic Unit Testing Complete ===")
+diff --git a/test_complex.py b/test_complex.py
+new file mode 100644
+index 0000000000..284ef599f9
+--- /dev/null
++++ b/test_complex.py
+@@ -0,0 +1,24 @@
++from sympy import exp, sin, cos, log
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++print("=== Testing Complex Expressions ===")
++
++# Test complex expressions with multiple mathematical functions
++dimensionless_expr = units.second / (units.ohm * units.farad)
++
++test_cases = [
++    exp(dimensionless_expr) + sin(dimensionless_expr),
++    cos(dimensionless_expr) * exp(dimensionless_expr),
++    log(exp(dimensionless_expr)),
++    exp(sin(dimensionless_expr))
++]
++
++for i, expr in enumerate(test_cases, 1):
++    try:
++        result = SI._collect_factor_and_dimension(expr)
++        print(f"✓ Test {i}: {expr} -> {result}")
++    except Exception as e:
++        print(f"✗ Test {i}: {expr} failed: {e}")
++
++print("\n=== Complex Testing Complete ===")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..288b56b4fb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,55 @@
++from sympy import exp, sin, cos, log, tan, sqrt
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++print("=== Comprehensive Testing ===")
++
++# Test 1: Original issue - exp with dimensionless argument
++print("\n1. Testing exp with dimensionless argument:")
++expr = units.second / (units.ohm * units.farad)
++dim = SI._collect_factor_and_dimension(expr)[1]
++print(f"Expression: {expr}")
++print(f"Is dimensionless: {SI.get_dimension_system().is_dimensionless(dim)}")
++
++buggy_expr = 100 + exp(expr)
++try:
++    result = SI._collect_factor_and_dimension(buggy_expr)
++    print(f"exp({expr}) + 100 -> Result: {result}")
++    print("✓ SUCCESS: No error thrown")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++# Test 2: exp with dimensional argument (should fail)
++print("\n2. Testing exp with dimensional argument (should fail):")
++dimensional_expr = units.meter
++try:
++    result = SI._collect_factor_and_dimension(exp(dimensional_expr))
++    print(f"✗ FAILED: Should have thrown error but got: {result}")
++except ValueError as e:
++    print(f"✓ SUCCESS: Correctly threw error: {e}")
++except Exception as e:
++    print(f"? UNEXPECTED: {e}")
++
++# Test 3: Other mathematical functions
++print("\n3. Testing other mathematical functions:")
++dimensionless_expr = units.radian  # radian is dimensionless
++test_functions = [sin, cos, tan, log]
++
++for func in test_functions:
++    try:
++        result = SI._collect_factor_and_dimension(func(dimensionless_expr))
++        print(f"✓ {func.__name__}({dimensionless_expr}) -> {result}")
++    except Exception as e:
++        print(f"✗ {func.__name__}({dimensionless_expr}) failed: {e}")
++
++# Test 4: Non-mathematical functions (should preserve original behavior)
++print("\n4. Testing non-mathematical functions:")
++try:
++    # sqrt is not in our dimensionless_functions list, so it should preserve dimensions
++    result = SI._collect_factor_and_dimension(sqrt(units.meter**2))
++    print(f"sqrt(meter^2) -> {result}")
++    print("✓ Non-mathematical function preserves behavior")
++except Exception as e:
++    print(f"✗ Non-mathematical function failed: {e}")
++
++print("\n=== Testing Complete ===")

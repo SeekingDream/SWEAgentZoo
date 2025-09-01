@@ -1,0 +1,263 @@
+diff --git a/lib/matplotlib/axis.py b/lib/matplotlib/axis.py
+index e6e7e29f11..d4f935d491 100644
+--- a/lib/matplotlib/axis.py
++++ b/lib/matplotlib/axis.py
+@@ -1237,8 +1237,10 @@ class Axis(martist.Artist):
+         if auto is not None:
+             self._set_autoscale_on(bool(auto))
+ 
++        # Always process callbacks for limit changes, regardless of emit parameter
++        self.axes.callbacks.process(f"{name}lim_changed", self.axes)
++        
+         if emit:
+-            self.axes.callbacks.process(f"{name}lim_changed", self.axes)
+             # Call all of the other axes that are shared with this one
+             for other in self._get_shared_axes():
+                 if other is not self.axes:
+@@ -1246,7 +1248,6 @@ class Axis(martist.Artist):
+                         v0, v1, emit=False, auto=auto)
+                     if other.figure != self.figure:
+                         other.figure.canvas.draw_idle()
+-
+         self.stale = True
+         return v0, v1
+ 
+diff --git a/test_comprehensive_xlim.py b/test_comprehensive_xlim.py
+new file mode 100644
+index 0000000000..a03c89ecd7
+--- /dev/null
++++ b/test_comprehensive_xlim.py
+@@ -0,0 +1,101 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def test_shared_axes_callbacks():
++    """Test that xlim_changed callbacks work correctly with shared axes."""
++    print("=== Testing shared axes callbacks ===")
++    
++    # Test 1: Two axes sharing x
++    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
++    ax2.sharex(ax1)
++    
++    callback_calls = {'ax1': 0, 'ax2': 0}
++    
++    def ax1_callback(ax):
++        callback_calls['ax1'] += 1
++        print(f"ax1 callback: {callback_calls['ax1']}")
++    
++    def ax2_callback(ax):
++        callback_calls['ax2'] += 1
++        print(f"ax2 callback: {callback_calls['ax2']}")
++    
++    ax1.callbacks.connect('xlim_changed', ax1_callback)
++    ax2.callbacks.connect('xlim_changed', ax2_callback)
++    
++    print("Setting xlim on ax1:")
++    ax1.set_xlim(0, 10)
++    assert callback_calls['ax1'] == 1, f"Expected ax1 callback count 1, got {callback_calls['ax1']}"
++    assert callback_calls['ax2'] == 1, f"Expected ax2 callback count 1, got {callback_calls['ax2']}"
++    
++    print("Setting xlim on ax2:")
++    ax2.set_xlim(5, 15)
++    assert callback_calls['ax1'] == 2, f"Expected ax1 callback count 2, got {callback_calls['ax1']}"
++    assert callback_calls['ax2'] == 2, f"Expected ax2 callback count 2, got {callback_calls['ax2']}"
++    
++    plt.close(fig)
++    print("✓ Two axes sharing x: PASSED")
++
++def test_three_shared_axes():
++    """Test with three shared axes."""
++    print("\n=== Testing three shared axes ===")
++    
++    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15, 4))
++    ax2.sharex(ax1)
++    ax3.sharex(ax1)
++    
++    callback_calls = {'ax1': 0, 'ax2': 0, 'ax3': 0}
++    
++    def make_callback(name):
++        def callback(ax):
++            callback_calls[name] += 1
++            print(f"{name} callback: {callback_calls[name]}")
++        return callback
++    
++    ax1.callbacks.connect('xlim_changed', make_callback('ax1'))
++    ax2.callbacks.connect('xlim_changed', make_callback('ax2'))
++    ax3.callbacks.connect('xlim_changed', make_callback('ax3'))
++    
++    print("Setting xlim on ax1:")
++    ax1.set_xlim(0, 10)
++    assert all(callback_calls[ax] == 1 for ax in ['ax1', 'ax2', 'ax3']), f"Expected all counts to be 1, got {callback_calls}"
++    
++    print("Setting xlim on ax2:")
++    ax2.set_xlim(2, 8)
++    assert all(callback_calls[ax] == 2 for ax in ['ax1', 'ax2', 'ax3']), f"Expected all counts to be 2, got {callback_calls}"
++    
++    plt.close(fig)
++    print("✓ Three shared axes: PASSED")
++
++def test_emit_false():
++    """Test that emit=False still works correctly."""
++    print("\n=== Testing emit=False parameter ===")
++    
++    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
++    ax2.sharex(ax1)
++    
++    callback_calls = {'ax1': 0, 'ax2': 0}
++    
++    def make_callback(name):
++        def callback(ax):
++            callback_calls[name] += 1
++            print(f"{name} callback: {callback_calls[name]}")
++        return callback
++    
++    ax1.callbacks.connect('xlim_changed', make_callback('ax1'))
++    ax2.callbacks.connect('xlim_changed', make_callback('ax2'))
++    
++    print("Setting xlim on ax1 with emit=False:")
++    ax1.set_xlim(0, 10, emit=False)
++    # With our fix, callbacks should still be triggered even with emit=False
++    assert callback_calls['ax1'] == 1, f"Expected ax1 callback count 1, got {callback_calls['ax1']}"
++    # But shared axes should not be updated when emit=False
++    assert callback_calls['ax2'] == 0, f"Expected ax2 callback count 0, got {callback_calls['ax2']}"
++    
++    plt.close(fig)
++    print("✓ emit=False behavior: PASSED")
++
++if __name__ == "__main__":
++    test_shared_axes_callbacks()
++    test_three_shared_axes()
++    test_emit_false()
++    print("\n🎉 All tests passed!")
+diff --git a/test_non_shared_axes.py b/test_non_shared_axes.py
+new file mode 100644
+index 0000000000..66ecc6c515
+--- /dev/null
++++ b/test_non_shared_axes.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def test_non_shared_axes():
++    """Test that non-shared axes still work correctly."""
++    print("=== Testing non-shared axes ===")
++    
++    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
++    # No sharing between axes
++    
++    callback_calls = {'ax1': 0, 'ax2': 0}
++    
++    def ax1_callback(ax):
++        callback_calls['ax1'] += 1
++        print(f"ax1 callback: {callback_calls['ax1']}")
++    
++    def ax2_callback(ax):
++        callback_calls['ax2'] += 1
++        print(f"ax2 callback: {callback_calls['ax2']}")
++    
++    ax1.callbacks.connect('xlim_changed', ax1_callback)
++    ax2.callbacks.connect('xlim_changed', ax2_callback)
++    
++    print("Setting xlim on ax1 (no sharing):")
++    ax1.set_xlim(0, 10)
++    assert callback_calls['ax1'] == 1, f"Expected ax1 callback count 1, got {callback_calls['ax1']}"
++    assert callback_calls['ax2'] == 0, f"Expected ax2 callback count 0, got {callback_calls['ax2']}"
++    
++    print("Setting xlim on ax2 (no sharing):")
++    ax2.set_xlim(5, 15)
++    assert callback_calls['ax1'] == 1, f"Expected ax1 callback count 1, got {callback_calls['ax1']}"
++    assert callback_calls['ax2'] == 1, f"Expected ax2 callback count 1, got {callback_calls['ax2']}"
++    
++    plt.close(fig)
++    print("✓ Non-shared axes: PASSED")
++
++if __name__ == "__main__":
++    test_non_shared_axes()
++    print("\n🎉 Non-shared axes test passed!")
+diff --git a/test_xlim_callback.py b/test_xlim_callback.py
+new file mode 100644
+index 0000000000..bd3481399a
+--- /dev/null
++++ b/test_xlim_callback.py
+@@ -0,0 +1,36 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Create a simple test to demonstrate the issue
++fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
++
++# Share x-axis
++ax2.sharex(ax1)
++
++# Track callback calls
++callback_calls = {'ax1': 0, 'ax2': 0}
++
++def ax1_callback(ax):
++    callback_calls['ax1'] += 1
++    print(f"ax1 xlim_changed callback called: {callback_calls['ax1']}")
++
++def ax2_callback(ax):
++    callback_calls['ax2'] += 1
++    print(f"ax2 xlim_changed callback called: {callback_calls['ax2']}")
++
++# Register callbacks
++ax1.callbacks.connect('xlim_changed', ax1_callback)
++ax2.callbacks.connect('xlim_changed', ax2_callback)
++
++print("Setting xlim on ax1 (should trigger both callbacks):")
++ax1.set_xlim(0, 10)
++
++print(f"\nCallback counts after setting ax1 xlim: ax1={callback_calls['ax1']}, ax2={callback_calls['ax2']}")
++
++print("\nSetting xlim on ax2 (should trigger both callbacks):")
++ax2.set_xlim(5, 15)
++
++print(f"\nCallback counts after setting ax2 xlim: ax1={callback_calls['ax1']}, ax2={callback_calls['ax2']}")
++
++# Expected: Both callbacks should be called when either axis limit changes
++# Current bug: Only the axis being directly modified gets its callback called
+diff --git a/test_ylim_callback.py b/test_ylim_callback.py
+new file mode 100644
+index 0000000000..f5c936ede5
+--- /dev/null
++++ b/test_ylim_callback.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def test_shared_y_axes_callbacks():
++    """Test that ylim_changed callbacks work correctly with shared axes."""
++    print("=== Testing shared y-axes callbacks ===")
++    
++    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(6, 8))
++    ax2.sharey(ax1)
++    
++    callback_calls = {'ax1': 0, 'ax2': 0}
++    
++    def ax1_callback(ax):
++        callback_calls['ax1'] += 1
++        print(f"ax1 ylim callback: {callback_calls['ax1']}")
++    
++    def ax2_callback(ax):
++        callback_calls['ax2'] += 1
++        print(f"ax2 ylim callback: {callback_calls['ax2']}")
++    
++    ax1.callbacks.connect('ylim_changed', ax1_callback)
++    ax2.callbacks.connect('ylim_changed', ax2_callback)
++    
++    print("Setting ylim on ax1:")
++    ax1.set_ylim(0, 10)
++    assert callback_calls['ax1'] == 1, f"Expected ax1 callback count 1, got {callback_calls['ax1']}"
++    assert callback_calls['ax2'] == 1, f"Expected ax2 callback count 1, got {callback_calls['ax2']}"
++    
++    print("Setting ylim on ax2:")
++    ax2.set_ylim(5, 15)
++    assert callback_calls['ax1'] == 2, f"Expected ax1 callback count 2, got {callback_calls['ax1']}"
++    assert callback_calls['ax2'] == 2, f"Expected ax2 callback count 2, got {callback_calls['ax2']}"
++    
++    plt.close(fig)
++    print("✓ Shared y-axes callbacks: PASSED")
++
++if __name__ == "__main__":
++    test_shared_y_axes_callbacks()
++    print("\n🎉 Y-axis test passed!")

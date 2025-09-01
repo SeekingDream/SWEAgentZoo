@@ -1,0 +1,225 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..d4297b7184
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from collections import namedtuple
++
++# Add the current directory to Python path so we can import django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++django.setup()
++
++from django.db.models.sql.query import Query
++
++# Create different types of tuples
++Point = namedtuple('Point', ['x', 'y'])
++Range = namedtuple('Range', ['start', 'end'])
++
++# Test cases
++test_cases = [
++    ("Regular tuple", (1, 2)),
++    ("Regular list", [1, 2]),
++    ("Named tuple Point", Point(1, 2)),
++    ("Named tuple Range", Range(10, 20)),
++    ("Nested tuple with named tuple", (Point(1, 2), 3)),
++    ("List with named tuple", [Point(1, 2), Range(10, 20)]),
++]
++
++# Create a Query instance to test resolve_lookup_value
++query = Query(model=None)
++
++print("Testing various tuple/list types with resolve_lookup_value...")
++print("=" * 60)
++
++for description, test_value in test_cases:
++    print(f"\nTesting: {description}")
++    print(f"Original: {test_value} (type: {type(test_value)})")
++    
++    try:
++        result = query.resolve_lookup_value(test_value, can_reuse=None, allow_joins=True)
++        print(f"Result: {result} (type: {type(result)})")
++        
++        # Check if the type is preserved
++        if type(result) == type(test_value):
++            print("✓ Type preserved correctly")
++        else:
++            print(f"✗ Type not preserved: expected {type(test_value)}, got {type(result)}")
++            
++    except Exception as e:
++        print(f"✗ ERROR: {e}")
++
++print("\n" + "=" * 60)
++print("Test completed!")
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 4648daf395..366d179489 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1070,17 +1070,22 @@ class Query(BaseExpression):
+         return sql, params
+ 
+     def resolve_lookup_value(self, value, can_reuse, allow_joins):
+-        if hasattr(value, 'resolve_expression'):
++        if hasattr(value, "resolve_expression"):
+             value = value.resolve_expression(
+                 self, reuse=can_reuse, allow_joins=allow_joins,
+             )
+         elif isinstance(value, (list, tuple)):
+             # The items of the iterable may be expressions and therefore need
+             # to be resolved independently.
+-            return type(value)(
++            resolved_values = [
+                 self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
+                 for sub_value in value
+-            )
++            ]
++            # Named tuples have _fields attribute and need arguments expanded
++            if hasattr(type(value), "_fields"):
++                return type(value)(*resolved_values)
++            else:
++                return type(value)(resolved_values)
+         return value
+ 
+     def solve_lookup_type(self, lookup):
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..bac6537367
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from collections import namedtuple
++
++# Add the current directory to Python path so we can import django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++django.setup()
++
++from django.db.models.sql.query import Query
++
++# Create different types of tuples
++Point = namedtuple('Point', ['x', 'y'])
++
++# Test cases
++test_cases = [
++    ("Regular tuple", (1, 2)),
++    ("Regular list", [1, 2]),
++    ("Named tuple Point", Point(1, 2)),
++]
++
++# Create a Query instance to test resolve_lookup_value
++query = Query(model=None)
++
++print("Testing tuple/list types with resolve_lookup_value...")
++print("=" * 50)
++
++for description, test_value in test_cases:
++    print(f"\nTesting: {description}")
++    print(f"Original: {test_value} (type: {type(test_value)})")
++    
++    try:
++        result = query.resolve_lookup_value(test_value, can_reuse=None, allow_joins=True)
++        print(f"Result: {result} (type: {type(result)})")
++        
++        # Check if the type is preserved
++        if type(result) == type(test_value):
++            print("SUCCESS: Type preserved correctly")
++        else:
++            print(f"ERROR: Type not preserved: expected {type(test_value)}, got {type(result)}")
++            
++    except Exception as e:
++        print(f"ERROR: {e}")
++
++print("\nTest completed!")
+diff --git a/test_namedtuple_issue.py b/test_namedtuple_issue.py
+new file mode 100644
+index 0000000000..622aa3b473
+--- /dev/null
++++ b/test_namedtuple_issue.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from collections import namedtuple
++
++# Add the current directory to Python path so we can import django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal Django settings
++with open('test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++""")
++
++django.setup()
++
++from django.db.models.sql.query import Query
++
++# Create a named tuple
++Point = namedtuple('Point', ['x', 'y'])
++point = Point(1, 2)
++
++# Create a Query instance to test resolve_lookup_value
++query = Query(model=None)
++
++print("Testing named tuple with resolve_lookup_value...")
++print(f"Original point: {point}")
++print(f"Point type: {type(point)}")
++
++try:
++    # This should fail in the current implementation
++    result = query.resolve_lookup_value(point, can_reuse=None, allow_joins=True)
++    print(f"Result: {result}")
++    print("SUCCESS: Named tuple resolved correctly!")
++except Exception as e:
++    print(f"ERROR: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..953cd78059
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,12 @@
++
++SECRET_KEY = 'test-key'
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]

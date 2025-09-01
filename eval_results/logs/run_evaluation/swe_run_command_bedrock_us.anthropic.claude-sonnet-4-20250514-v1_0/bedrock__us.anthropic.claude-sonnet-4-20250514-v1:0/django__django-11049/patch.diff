@@ -1,0 +1,331 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index f32ce64629..bc0e47b1cd 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1587,10 +1587,14 @@ class DurationField(Field):
+     empty_strings_allowed = False
+     default_error_messages = {
+         'invalid': _("'%(value)s' value has an invalid format. It must be in "
+-                     "[DD] [HH:[MM:]]ss[.uuuuuu] format.")
++                     "[DD] [[HH:]MM:]ss[.uuuuuu] format.")
+     }
+     description = _("Duration")
+ 
++    def __init__(self, *args, **kwargs):
++        kwargs.setdefault("help_text", _("Duration format: [DD] [[HH:]MM:]ss[.uuuuuu]"))
++        super().__init__(*args, **kwargs)
++
+     def get_internal_type(self):
+         return "DurationField"
+ 
+diff --git a/test_duration.py b/test_duration.py
+new file mode 100644
+index 0000000000..351acd121f
+--- /dev/null
++++ b/test_duration.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++class TestModel(models.Model):
++    duration = models.DurationField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the current behavior
++field = models.DurationField()
++
++# Test cases that should work
++test_cases = [
++    "14:00",      # Should be 14 minutes (00:14:00)
++    "1:30:45",    # Should be 1 hour 30 minutes 45 seconds
++    "45",         # Should be 45 seconds
++    "1:30",       # Should be 1 minute 30 seconds
++]
++
++print("Testing valid duration formats:")
++for case in test_cases:
++    try:
++        result = field.to_python(case)
++        print(f"'{case}' -> {result}")
++    except ValidationError as e:
++        print(f"'{case}' -> ERROR: {e}")
++
++# Test invalid case to see current error message
++print("\nTesting invalid duration format:")
++try:
++    result = field.to_python("invalid")
++except ValidationError as e:
++    print(f"Current error message: {e}")
+diff --git a/test_duration_comprehensive.py b/test_duration_comprehensive.py
+new file mode 100644
+index 0000000000..32bffc1154
+--- /dev/null
++++ b/test_duration_comprehensive.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++# Test the DurationField
++field = models.DurationField()
++
++print("=== Testing DurationField help_text ===")
++print(f"Help text: {field.help_text}")
++
++print("\n=== Testing valid duration formats ===")
++valid_cases = [
++    ("45", "45 seconds"),
++    ("1:30", "1 minute 30 seconds"), 
++    ("14:00", "14 minutes"),
++    ("1:30:45", "1 hour 30 minutes 45 seconds"),
++    ("2:15:30", "2 hours 15 minutes 30 seconds"),
++    ("1 12:30:45", "1 day 12 hours 30 minutes 45 seconds"),
++    ("5 0:0:30", "5 days 30 seconds"),
++    ("30.5", "30.5 seconds"),
++    ("1:30.123456", "1 minute 30.123456 seconds"),
++]
++
++for case, description in valid_cases:
++    try:
++        result = field.to_python(case)
++        print(f"✓ '{case}' ({description}) -> {result}")
++    except ValidationError as e:
++        print(f"✗ '{case}' ({description}) -> ERROR: {e}")
++
++print("\n=== Testing invalid duration formats ===")
++invalid_cases = [
++    "invalid",
++    "25:61:00",  # Invalid minutes
++    "abc:def",
++    "",
++    "1:2:3:4",   # Too many colons
++]
++
++for case in invalid_cases:
++    try:
++        result = field.to_python(case)
++        print(f"✗ '{case}' should have failed but got: {result}")
++    except ValidationError as e:
++        print(f"✓ '{case}' -> Expected error: {e}")
++
++print("\n=== Verifying correct error message format ===")
++try:
++    field.to_python("invalid_format")
++except ValidationError as e:
++    error_msg = str(e)
++    if "[[HH:]MM:]ss" in error_msg:
++        print("✓ Error message contains correct format: [[HH:]MM:]ss")
++    else:
++        print("✗ Error message format is incorrect")
++    print(f"Full error message: {error_msg}")
+diff --git a/test_duration_simple.py b/test_duration_simple.py
+new file mode 100644
+index 0000000000..87a129037c
+--- /dev/null
++++ b/test_duration_simple.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++# Test the DurationField
++field = models.DurationField()
++
++print("=== Testing DurationField help_text ===")
++print("Help text:", repr(field.help_text))
++
++print("\n=== Testing valid duration formats ===")
++valid_cases = [
++    ("45", "45 seconds"),
++    ("1:30", "1 minute 30 seconds"), 
++    ("14:00", "14 minutes"),
++    ("1:30:45", "1 hour 30 minutes 45 seconds"),
++]
++
++for case, description in valid_cases:
++    try:
++        result = field.to_python(case)
++        print("OK '{}' ({}) -> {}".format(case, description, result))
++    except ValidationError as e:
++        print("ERROR '{}' ({}) -> {}".format(case, description, e))
++
++print("\n=== Testing invalid duration formats ===")
++invalid_cases = ["invalid", "abc:def"]
++
++for case in invalid_cases:
++    try:
++        result = field.to_python(case)
++        print("UNEXPECTED '{}' should have failed but got: {}".format(case, result))
++    except ValidationError as e:
++        print("EXPECTED '{}' -> Error: {}".format(case, e))
++
++print("\n=== Verifying correct error message format ===")
++try:
++    field.to_python("invalid_format")
++except ValidationError as e:
++    error_msg = str(e)
++    if "[[HH:]MM:]ss" in error_msg:
++        print("OK: Error message contains correct format")
++    else:
++        print("ERROR: Error message format is incorrect")
++    print("Full error message:", error_msg)
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..4582580737
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++print("=== Final Verification of DurationField Changes ===")
++
++# Test 1: Default help_text
++field1 = models.DurationField()
++print("1. Default help_text:", repr(field1.help_text))
++
++# Test 2: Custom help_text should override default
++field2 = models.DurationField(help_text="Custom help text")
++print("2. Custom help_text:", repr(field2.help_text))
++
++# Test 3: Error message format verification
++print("3. Testing error message format:")
++try:
++    field1.to_python("invalid")
++except ValidationError as e:
++    error_msg = str(e)
++    print("   Error message:", error_msg)
++    
++    # Check for correct format indicators
++    checks = [
++        ("[[HH:]MM:]ss" in error_msg, "Contains correct minute/hour format"),
++        ("[DD]" in error_msg, "Contains day format"),
++        ("[.uuuuuu]" in error_msg, "Contains microsecond format"),
++        ("[HH:[MM:]]" not in error_msg, "Does not contain old incorrect format")
++    ]
++    
++    for check, description in checks:
++        status = "PASS" if check else "FAIL"
++        print("   {} - {}".format(status, description))
++
++# Test 4: Verify actual parsing behavior matches the documented format
++print("4. Testing parsing behavior matches documented format:")
++test_cases = [
++    ("30", "seconds only"),
++    ("5:30", "minutes:seconds"),
++    ("2:05:30", "hours:minutes:seconds"),
++    ("1 12:30:45", "days hours:minutes:seconds"),
++    ("45.123", "seconds with microseconds"),
++]
++
++for case, description in test_cases:
++    try:
++        result = field1.to_python(case)
++        print("   PASS - '{}' ({}) -> {}".format(case, description, result))
++    except ValidationError:
++        print("   FAIL - '{}' ({}) should be valid".format(case, description))
++
++print("\n=== Summary ===")
++print("Changes implemented:")
++print("1. Corrected error message format from '[DD] [HH:[MM:]]ss[.uuuuuu]' to '[DD] [[HH:]MM:]ss[.uuuuuu]'")
++print("2. Added default help_text with correct format information")
++print("3. Both changes preserve existing functionality while improving user experience")

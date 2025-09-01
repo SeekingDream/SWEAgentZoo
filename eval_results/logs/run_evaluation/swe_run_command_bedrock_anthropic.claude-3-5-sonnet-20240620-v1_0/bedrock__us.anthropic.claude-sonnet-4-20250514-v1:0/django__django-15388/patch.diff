@@ -1,0 +1,108 @@
+diff --git a/django/template/autoreload.py b/django/template/autoreload.py
+index cf1b20ba95..a07bcff490 100644
+--- a/django/template/autoreload.py
++++ b/django/template/autoreload.py
+@@ -19,16 +19,37 @@ def get_template_directories():
+         if not isinstance(backend, DjangoTemplates):
+             continue
+ 
+-        items.update(cwd / to_path(dir) for dir in backend.engine.dirs)
++        for dir_path in backend.engine.dirs:
++            resolved_dir = cwd / to_path(dir_path)
++            # Skip directories that are the current working directory or ancestors of it
++            # to avoid watching the entire project directory which can cause performance issues
++            # and conflicts with normal Python module file watching.
++            try:
++                resolved_dir = resolved_dir.resolve()
++                # Skip if the resolved directory is the current directory or an ancestor of it
++                if resolved_dir == cwd or resolved_dir in cwd.parents:
++                    continue
++            except (OSError, ValueError):
++                # Skip directories that can't be resolved
++                continue
++            items.add(resolved_dir)
+ 
+         for loader in backend.engine.template_loaders:
+             if not hasattr(loader, 'get_dirs'):
+                 continue
+-            items.update(
+-                cwd / to_path(directory)
+-                for directory in loader.get_dirs()
+-                if not is_django_path(directory)
+-            )
++            for directory in loader.get_dirs():
++                if is_django_path(directory):
++                    continue
++                resolved_dir = cwd / to_path(directory)
++                # Apply the same filtering logic for loader directories
++                try:
++                    resolved_dir = resolved_dir.resolve()
++                    # Skip if the resolved directory is the current directory or an ancestor of it
++                    if resolved_dir == cwd or resolved_dir in cwd.parents:
++                        continue
++                except (OSError, ValueError):
++                    continue
++                items.add(resolved_dir)
+     return items
+ 
+ 
+diff --git a/django/template/autoreload.py.backup b/django/template/autoreload.py.backup
+new file mode 100644
+index 0000000000..cf1b20ba95
+--- /dev/null
++++ b/django/template/autoreload.py.backup
+@@ -0,0 +1,54 @@
++from pathlib import Path
++
++from django.dispatch import receiver
++from django.template import engines
++from django.template.backends.django import DjangoTemplates
++from django.utils._os import to_path
++from django.utils.autoreload import (
++    autoreload_started, file_changed, is_django_path,
++)
++
++
++def get_template_directories():
++    # Iterate through each template backend and find
++    # any template_loader that has a 'get_dirs' method.
++    # Collect the directories, filtering out Django templates.
++    cwd = Path.cwd()
++    items = set()
++    for backend in engines.all():
++        if not isinstance(backend, DjangoTemplates):
++            continue
++
++        items.update(cwd / to_path(dir) for dir in backend.engine.dirs)
++
++        for loader in backend.engine.template_loaders:
++            if not hasattr(loader, 'get_dirs'):
++                continue
++            items.update(
++                cwd / to_path(directory)
++                for directory in loader.get_dirs()
++                if not is_django_path(directory)
++            )
++    return items
++
++
++def reset_loaders():
++    for backend in engines.all():
++        if not isinstance(backend, DjangoTemplates):
++            continue
++        for loader in backend.engine.template_loaders:
++            loader.reset()
++
++
++@receiver(autoreload_started, dispatch_uid='template_loaders_watch_changes')
++def watch_for_template_changes(sender, **kwargs):
++    for directory in get_template_directories():
++        sender.watch_dir(directory, '**/*')
++
++
++@receiver(file_changed, dispatch_uid='template_loaders_file_changed')
++def template_changed(sender, file_path, **kwargs):
++    for template_dir in get_template_directories():
++        if template_dir in file_path.parents:
++            reset_loaders()
++            return True

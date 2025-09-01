@@ -1,0 +1,263 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 422bc5d178..ef539a9f82 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1188,7 +1188,7 @@ class ModelChoiceField(ChoiceField):
+     # This class is a subclass of ChoiceField for purity, but it doesn't
+     # actually use any of ChoiceField's implementation.
+     default_error_messages = {
+-        'invalid_choice': _('Select a valid choice. That choice is not one of'
++        'invalid_choice': _('Select a valid choice. %(value)s is not one of' 
+                             ' the available choices.'),
+     }
+     iterator = ModelChoiceIterator
+@@ -1278,13 +1278,18 @@ class ModelChoiceField(ChoiceField):
+     def to_python(self, value):
+         if value in self.empty_values:
+             return None
++        original_value = value
+         try:
+             key = self.to_field_name or 'pk'
+             if isinstance(value, self.queryset.model):
+                 value = getattr(value, key)
+             value = self.queryset.get(**{key: value})
+         except (ValueError, TypeError, self.queryset.model.DoesNotExist):
+-            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice')
++            raise ValidationError(
++                self.error_messages['invalid_choice'],
++                code='invalid_choice',
++                params={'value': original_value},
++            )
+         return value
+ 
+     def validate(self, value):
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 0000000000..50e1515330
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelChoiceField
++from django.core.exceptions import ValidationError
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test instances
++obj1 = TestModel.objects.create(name="Test 1")
++obj2 = TestModel.objects.create(name="Test 2")
++
++# Create a ModelChoiceField
++field = ModelChoiceField(queryset=TestModel.objects.all())
++
++print("Testing ModelChoiceField with various invalid choices...")
++
++test_cases = [
++    "999",           # Invalid string ID
++    999,             # Invalid integer ID
++    "invalid_str",   # Invalid string
++    None,            # None (should not raise invalid_choice error)
++    "",              # Empty string (should not raise invalid_choice error)
++]
++
++for i, test_value in enumerate(test_cases):
++    print(f"\nTest case {i+1}: {repr(test_value)}")
++    try:
++        result = field.to_python(test_value)
++        print(f"  Result: {result}")
++    except ValidationError as e:
++        print(f"  ValidationError code: {e.code}")
++        print(f"  ValidationError message: {e.message}")
++        print(f"  ValidationError params: {e.params}")
++    except Exception as e:
++        print(f"  Other exception: {type(e).__name__}: {e}")
++
++print("\n" + "="*50)
++print("Testing that valid choices still work...")
++
++try:
++    result = field.to_python(str(obj1.pk))
++    print(f"Valid choice result: {result}")
++except Exception as e:
++    print(f"Unexpected error with valid choice: {e}")
+diff --git a/test_custom_field.py b/test_custom_field.py
+new file mode 100644
+index 0000000000..2645553a8a
+--- /dev/null
++++ b/test_custom_field.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelChoiceField
++from django.core.exceptions import ValidationError
++
++# Create a test model with a custom field
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test instances
++obj1 = TestModel.objects.create(name="test1")
++obj2 = TestModel.objects.create(name="test2")
++
++# Create a ModelChoiceField with custom to_field_name
++field = ModelChoiceField(queryset=TestModel.objects.all(), to_field_name='name')
++
++print("Testing ModelChoiceField with custom to_field_name...")
++
++try:
++    result = field.to_python("invalid_name")
++except ValidationError as e:
++    print(f"ValidationError code: {e.code}")
++    print(f"ValidationError message: {e.message}")
++    print(f"ValidationError params: {e.params}")
++
++print("\nTesting valid choice with custom to_field_name...")
++try:
++    result = field.to_python("test1")
++    print(f"Valid choice result: {result}")
++except Exception as e:
++    print(f"Unexpected error: {e}")
+diff --git a/test_modelchoicefield_issue.py b/test_modelchoicefield_issue.py
+new file mode 100644
+index 0000000000..27d84e82f6
+--- /dev/null
++++ b/test_modelchoicefield_issue.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelChoiceField
++from django.core.exceptions import ValidationError
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test instances
++obj1 = TestModel.objects.create(name="Test 1")
++obj2 = TestModel.objects.create(name="Test 2")
++
++# Create a ModelChoiceField
++field = ModelChoiceField(queryset=TestModel.objects.all())
++
++print("Testing ModelChoiceField with invalid choice...")
++
++try:
++    # Try to validate an invalid choice
++    field.to_python("999")  # This should raise ValidationError
++except ValidationError as e:
++    print(f"ValidationError message: {e.message}")
++    print(f"ValidationError params: {e.params}")
++    
++print("\nFor comparison, testing ModelMultipleChoiceField...")
++
++from django.forms import ModelMultipleChoiceField
++multi_field = ModelMultipleChoiceField(queryset=TestModel.objects.all())
++
++try:
++    # Try to validate an invalid choice
++    multi_field._check_values(["999"])  # This should raise ValidationError
++except ValidationError as e:
++    print(f"ValidationError message: {e.message}")
++    print(f"ValidationError params: {e.params}")

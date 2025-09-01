@@ -1,0 +1,104 @@
+diff --git a/lib/matplotlib/__init__.py b/lib/matplotlib/__init__.py
+index c268a56724..10625e10ab 100644
+--- a/lib/matplotlib/__init__.py
++++ b/lib/matplotlib/__init__.py
+@@ -1175,7 +1175,18 @@ def get_backend():
+     --------
+     matplotlib.use
+     """
+-    return rcParams['backend']
++    backend = rcParams._get_backend_or_none()
++    if backend is not None:
++        return backend
++    # If backend is auto sentinel, resolve it without closing figures
++    from matplotlib import pyplot as plt
++    # Temporarily store current figures
++    current_figs = plt._pylab_helpers.Gcf.figs.copy()
++    # Get the backend (this will trigger resolution)
++    resolved_backend = rcParams["backend"]
++    # Restore figures that were closed
++    plt._pylab_helpers.Gcf.figs.update(current_figs)
++    return resolved_backend
+ 
+ 
+ def interactive(b):
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..9845a3d07f
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,14 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++# fig1 = plt.figure()  # <- UNCOMMENT THIS LINE AND IT WILL WORK
++# plt.ion()            # <- ALTERNATIVELY, UNCOMMENT THIS LINE AND IT WILL ALSO WORK
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++
++print("Before:", before)
++print("After:", after)
++print("Are they equal?", before == after)
+diff --git a/test_close_functionality.py b/test_close_functionality.py
+new file mode 100644
+index 0000000000..16cd715dc8
+--- /dev/null
++++ b/test_close_functionality.py
+@@ -0,0 +1,16 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++print("Testing that plt.close() works after get_backend()")
++with rc_context():
++    fig = plt.figure()
++
++print(f"Before get_backend(): {len(plt._pylab_helpers.Gcf.figs)} figures")
++backend = get_backend()
++print(f"After get_backend(): {len(plt._pylab_helpers.Gcf.figs)} figures")
++
++# Test that plt.close() works
++plt.close(fig)
++print(f"After plt.close(fig): {len(plt._pylab_helpers.Gcf.figs)} figures")
++
++print("Test passed!" if len(plt._pylab_helpers.Gcf.figs) == 0 else "Test failed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..6227324818
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,32 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++print("Test 1: Figure created before rc_context")
++fig1 = plt.figure()
++with rc_context():
++    fig2 = plt.figure()
++before = f'{len(plt._pylab_helpers.Gcf.figs)} figures'
++backend = get_backend()
++after = f'{len(plt._pylab_helpers.Gcf.figs)} figures'
++print(f"Before: {before}, After: {after}, Backend: {backend}")
++plt.close('all')
++
++print("\nTest 2: Interactive mode on")
++plt.ion()
++with rc_context():
++    fig3 = plt.figure()
++before = f'{len(plt._pylab_helpers.Gcf.figs)} figures'
++backend = get_backend()
++after = f'{len(plt._pylab_helpers.Gcf.figs)} figures'
++print(f"Before: {before}, After: {after}, Backend: {backend}")
++plt.close('all')
++
++print("\nTest 3: Multiple calls to get_backend()")
++with rc_context():
++    fig4 = plt.figure()
++before = f'{len(plt._pylab_helpers.Gcf.figs)} figures'
++backend1 = get_backend()
++backend2 = get_backend()
++after = f'{len(plt._pylab_helpers.Gcf.figs)} figures'
++print(f"Before: {before}, After: {after}, Backend1: {backend1}, Backend2: {backend2}")
++plt.close('all')

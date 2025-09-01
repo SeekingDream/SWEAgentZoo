@@ -1,0 +1,474 @@
+diff --git a/fix_idiff.py b/fix_idiff.py
+new file mode 100644
+index 0000000000..974e6ae5ba
+--- /dev/null
++++ b/fix_idiff.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++
++# Read the current file
++with open('./sympy/geometry/util.py', 'r') as f:
++    content = f.read()
++
++# Find the idiff function and replace it
++import re
++
++# The new idiff function
++new_idiff = '''def idiff(eq, y, x, n=1):
++    """Return ``dy/dx`` assuming that ``eq == 0``.
++
++    Parameters
++    ==========
++
++    y : the dependent variable or a list of dependent variables (with y first)
++    x : the variable that the derivative is being taken with respect to
++    n : the order of the derivative (default is 1)
++
++    Examples
++    ========
++
++    >>> from sympy.abc import x, y, a
++    >>> from sympy.geometry.util import idiff
++
++    >>> circ = x**2 + y**2 - 4
++    >>> idiff(circ, y, x)
++    -x/y
++    >>> idiff(circ, y, x, 2).simplify()
++    -(x**2 + y**2)/y**3
++
++    Here, ``a`` is assumed to be independent of ``x``:
++
++    >>> idiff(x + a + y, y, x)
++    -1
++
++    Now the x-dependence of ``a`` is made explicit by listing ``a`` after
++    ``y`` in a list.
++
++    >>> idiff(x + a + y, [y, a], x)
++    -Derivative(a, x) - 1
++
++    See Also
++    ========
++
++    sympy.core.function.Derivative: represents unevaluated derivatives
++    sympy.core.function.diff: explicitly differentiates wrt symbols
++
++    """
++    from sympy.core.relational import Equality
++    
++    # Handle Eq objects by converting to expression
++    if isinstance(eq, Equality):
++        eq = eq.lhs - eq.rhs
++    
++    if is_sequence(y):
++        dep = set(y)
++        y = y[0]
++    elif isinstance(y, Symbol):
++        dep = {y}
++    elif hasattr(y, 'func') and hasattr(y.func, '__name__'):
++        # Handle function calls like f(x)
++        dep = {y}
++    else:
++        raise ValueError("expecting x-dependent symbol(s) but got: %s" % y)
++
++    # Handle both symbols and function calls
++    if isinstance(y, Symbol):
++        f = dict([(s, Function(
++            s.name)(x)) for s in eq.free_symbols if s != x and s in dep])
++        dydx = Function(y.name)(x).diff(x)
++    else:
++        # y is a function call like f(x)
++        func_name = y.func.__name__
++        f = dict([(s, Function(
++            s.func.__name__ if hasattr(s, 'func') and hasattr(s.func, '__name__') else s.name)(x)) 
++            for s in eq.free_symbols if s != x and s in dep])
++        dydx = Function(func_name)(x).diff(x)
++    
++    eq = eq.subs(f)
++    derivs = {}
++    for i in range(n):
++        solutions = solve(eq.diff(x), dydx)
++        if not solutions:
++            raise ValueError("Could not solve for the derivative")
++        yp = solutions[0].subs(derivs)
++        if i == n - 1:
++            return yp.subs([(v, k) for k, v in f.items()])
++        derivs[dydx] = yp
++        eq = dydx - yp
++        dydx = dydx.diff(x)'''
++
++# Find the start and end of the idiff function
++start_pattern = r'def idiff\(eq, y, x, n=1\):'
++end_pattern = r'\n\ndef '
++
++# Find the start
++start_match = re.search(start_pattern, content)
++if not start_match:
++    print("Could not find idiff function start")
++    exit(1)
++
++start_pos = start_match.start()
++
++# Find the end (next function definition)
++remaining_content = content[start_pos:]
++end_match = re.search(end_pattern, remaining_content)
++if not end_match:
++    print("Could not find idiff function end")
++    exit(1)
++
++end_pos = start_pos + end_match.start()
++
++# Replace the function
++new_content = content[:start_pos] + new_idiff + content[end_pos:]
++
++# Write back to file
++with open('./sympy/geometry/util.py', 'w') as f:
++    f.write(new_content)
++
++print("Successfully updated idiff function")
+diff --git a/sympy/geometry/util.py b/sympy/geometry/util.py
+index d32adc3066..34388932c6 100644
+--- a/sympy/geometry/util.py
++++ b/sympy/geometry/util.py
+@@ -565,28 +565,49 @@ def idiff(eq, y, x, n=1):
+     sympy.core.function.diff: explicitly differentiates wrt symbols
+ 
+     """
++    from sympy.core.relational import Equality
++    
++    # Handle Eq objects by converting to expression
++    if isinstance(eq, Equality):
++        eq = eq.lhs - eq.rhs
++    
+     if is_sequence(y):
+         dep = set(y)
+         y = y[0]
+     elif isinstance(y, Symbol):
+         dep = {y}
++    elif hasattr(y, 'func') and hasattr(y.func, '__name__'):
++        # Handle function calls like f(x)
++        dep = {y}
+     else:
+         raise ValueError("expecting x-dependent symbol(s) but got: %s" % y)
+ 
+-    f = dict([(s, Function(
+-        s.name)(x)) for s in eq.free_symbols if s != x and s in dep])
+-    dydx = Function(y.name)(x).diff(x)
++    # Handle both symbols and function calls
++    if isinstance(y, Symbol):
++        f = dict([(s, Function(
++            s.name)(x)) for s in eq.free_symbols if s != x and s in dep])
++        dydx = Function(y.name)(x).diff(x)
++    else:
++        # y is a function call like f(x)
++        func_name = y.func.__name__
++        f = dict([(s, Function(
++            s.func.__name__ if hasattr(s, 'func') and hasattr(s.func, '__name__') else s.name)(x)) 
++            for s in eq.free_symbols if s != x and s in dep])
++        dydx = Function(func_name)(x).diff(x)
++    
+     eq = eq.subs(f)
+     derivs = {}
+     for i in range(n):
+-        yp = solve(eq.diff(x), dydx)[0].subs(derivs)
++        solutions = solve(eq.diff(x), dydx)
++        if not solutions:
++            raise ValueError("Could not solve for the derivative")
++        yp = solutions[0].subs(derivs)
+         if i == n - 1:
+             return yp.subs([(v, k) for k, v in f.items()])
+         derivs[dydx] = yp
+         eq = dydx - yp
+         dydx = dydx.diff(x)
+ 
+-
+ def intersection(*entities, **kwargs):
+     """The intersection of a collection of GeometryEntity instances.
+ 
+diff --git a/test_idiff_advanced.py b/test_idiff_advanced.py
+new file mode 100644
+index 0000000000..38fa7390c7
+--- /dev/null
++++ b/test_idiff_advanced.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++
++from sympy import *
++from sympy.geometry.util import idiff
++
++x, y = symbols('x y')
++f, g = symbols('f g', cls=Function)
++
++print("Testing advanced cases...")
++
++# Advanced test cases
++advanced_cases = [
++    # Multiple functions in list
++    (f(x) + g(x) + x, [f(x), g(x)], x, "Multiple functions in list"),
++    
++    # Complex function expressions
++    (sin(f(x)) - cos(x), f(x), x, "Trigonometric with function"),
++    (Eq(log(f(x)), x**2), f(x), x, "Logarithmic Eq with function"),
++    
++    # Nested expressions
++    (f(x)**2 + sin(f(x)) - x, f(x), x, "Complex function expression"),
++]
++
++for i, (eq, y_var, x_var, description) in enumerate(advanced_cases, 1):
++    print(f"\n{i}. {description}:")
++    try:
++        result = idiff(eq, y_var, x_var)
++        print(f"   Success: {result}")
++    except Exception as e:
++        print(f"   Error: {e}")
++
++# Test that we can handle different function names
++print(f"\n{len(advanced_cases)+1}. Different function name:")
++h = Function('h')
++try:
++    result = idiff(h(x)**3 - x**3, h(x), x)
++    print(f"   Success: {result}")
++except Exception as e:
++    print(f"   Error: {e}")
+diff --git a/test_idiff_comprehensive.py b/test_idiff_comprehensive.py
+new file mode 100644
+index 0000000000..a7d25ac94d
+--- /dev/null
++++ b/test_idiff_comprehensive.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++
++from sympy import *
++from sympy.geometry.util import idiff
++
++# Test comprehensive cases
++x, y, a = symbols('x y a')
++f, g = symbols('f g', cls=Function)
++
++print("Comprehensive idiff testing...")
++
++# Test cases from the original examples
++test_cases = [
++    # Original working cases
++    (x**2 + y**2 - 4, y, x, "Basic circle"),
++    (x + a + y, y, x, "Linear with parameter"),
++    (x + a + y, [y, a], x, "Linear with explicit dependence"),
++    
++    # New Eq support
++    (Eq(y*exp(y), x*exp(x)), y, x, "Eq with exponentials"),
++    (Eq(x**2 + y**2, 4), y, x, "Eq circle"),
++    (Eq(y, x**2), y, x, "Simple Eq parabola"),
++    
++    # New function support  
++    (f(x)*exp(f(x)) - x*exp(x), f(x), x, "Function exponential"),
++    (f(x)**2 + x**2 - 4, f(x), x, "Function circle"),
++    (f(x) - x**2, f(x), x, "Simple function"),
++    
++    # Mixed cases
++    (Eq(f(x)**2, x**2 + 1), f(x), x, "Eq with function"),
++]
++
++for i, (eq, y_var, x_var, description) in enumerate(test_cases, 1):
++    print(f"\n{i}. {description}:")
++    try:
++        result = idiff(eq, y_var, x_var)
++        print(f"   Success: {result}")
++    except Exception as e:
++        print(f"   Error: {e}")
++
++# Test higher order derivatives
++print(f"\n{len(test_cases)+1}. Higher order derivative:")
++try:
++    result = idiff(x**2 + y**2 - 4, y, x, 2)
++    print(f"   Success: {result}")
++except Exception as e:
++    print(f"   Error: {e}")
++
++print(f"\n{len(test_cases)+2}. Higher order with Eq:")
++try:
++    result = idiff(Eq(x**2 + y**2, 4), y, x, 2)
++    print(f"   Success: {result}")
++except Exception as e:
++    print(f"   Error: {e}")
++
++print(f"\n{len(test_cases)+3}. Higher order with function:")
++try:
++    result = idiff(f(x)**2 + x**2 - 4, f(x), x, 2)
++    print(f"   Success: {result}")
++except Exception as e:
++    print(f"   Error: {e}")
+diff --git a/test_idiff_edge_cases.py b/test_idiff_edge_cases.py
+new file mode 100644
+index 0000000000..c21d55912a
+--- /dev/null
++++ b/test_idiff_edge_cases.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python3
++
++from sympy import *
++from sympy.geometry.util import idiff
++
++x, y = symbols('x y')
++f = Function('f')
++
++print("Testing edge cases...")
++
++# Test cases that should raise errors
++edge_cases = [
++    # Invalid y parameter
++    (x**2 + y**2 - 4, "string", x, "Invalid y parameter (string)"),
++    (x**2 + y**2 - 4, 123, x, "Invalid y parameter (number)"),
++    
++    # Unsolvable equations
++    (x, x, x, "Equation with no derivative solution"),
++]
++
++for i, (eq, y_var, x_var, description) in enumerate(edge_cases, 1):
++    print(f"\n{i}. {description}:")
++    try:
++        result = idiff(eq, y_var, x_var)
++        print(f"   Unexpected success: {result}")
++    except Exception as e:
++        print(f"   Expected error: {e}")
++
++# Test that original PR examples work
++print(f"\n{len(edge_cases)+1}. Original PR example 1:")
++try:
++    result = idiff(Eq(y*exp(y), x*exp(x)), y, x)
++    print(f"   Success: {result}")
++except Exception as e:
++    print(f"   Error: {e}")
++
++print(f"\n{len(edge_cases)+2}. Original PR example 2:")
++try:
++    result = idiff(f(x)*exp(f(x)) - x*exp(x), f(x), x)
++    print(f"   Success: {result}")
++except Exception as e:
++    print(f"   Error: {e}")
++
++print(f"\n{len(edge_cases)+3}. Original PR example 3 (should still work):")
++try:
++    result = idiff(y*exp(y) - x*exp(x), y, x)
++    print(f"   Success: {result}")
++except Exception as e:
++    print(f"   Error: {e}")
+diff --git a/test_idiff_issues.py b/test_idiff_issues.py
+new file mode 100644
+index 0000000000..05dad01809
+--- /dev/null
++++ b/test_idiff_issues.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++
++from sympy import *
++from sympy.geometry.util import idiff
++
++# Test the issues mentioned in the PR
++x, y = symbols('x y')
++f = Function('f')
++
++print("Testing idiff issues...")
++
++# Issue 1: idiff doesn't support Eq
++print("\n1. Testing Eq support:")
++try:
++    result = idiff(Eq(y*exp(y), x*exp(x)), y, x)
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Issue 2: idiff doesn't support f(x) instead of y
++print("\n2. Testing f(x) support:")
++try:
++    result = idiff(f(x)*exp(f(x)) - x*exp(x), f(x), x)
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Working case for comparison
++print("\n3. Working case:")
++try:
++    result = idiff(y*exp(y) - x*exp(x), y, x)
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_original_docstring.py b/test_original_docstring.py
+new file mode 100644
+index 0000000000..73b9a3bcf7
+--- /dev/null
++++ b/test_original_docstring.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++from sympy import *
++from sympy.geometry.util import idiff
++
++print("Testing original docstring examples...")
++
++x, y, a = symbols('x y a')
++
++# Examples from the original docstring
++examples = [
++    (x**2 + y**2 - 4, y, x, 1, "-x/y", "Basic circle"),
++    (x**2 + y**2 - 4, y, x, 2, "-(x**2 + y**2)/y**3", "Circle 2nd derivative"),
++    (x + a + y, y, x, 1, "-1", "Linear with parameter"),
++    (x + a + y, [y, a], x, 1, "-Derivative(a, x) - 1", "Linear with explicit dependence"),
++]
++
++for i, (eq, y_var, x_var, n, expected_str, description) in enumerate(examples, 1):
++    print(f"\n{i}. {description}:")
++    try:
++        result = idiff(eq, y_var, x_var, n)
++        print(f"   Result: {result}")
++        if n == 2:
++            # For second derivative, simplify to match expected form
++            simplified = result.simplify()
++            print(f"   Simplified: {simplified}")
++        print("   ✓ SUCCESS")
++    except Exception as e:
++        print(f"   ✗ FAILED: {e}")
+diff --git a/test_pr_examples.py b/test_pr_examples.py
+new file mode 100644
+index 0000000000..323e366efe
+--- /dev/null
++++ b/test_pr_examples.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++
++from sympy import *
++from sympy.geometry.util import idiff
++
++print("Testing exact PR examples...")
++
++x, y = symbols('x y')
++f = Function('f')
++
++# Exact examples from PR description
++print("1. idiff(Eq(y*exp(y), x*exp(x)), y, x)")
++try:
++    result = idiff(Eq(y*exp(y), x*exp(x)), y, x)
++    print(f"   Result: {result}")
++    print("   ✓ SUCCESS - No more IndexError!")
++except Exception as e:
++    print(f"   ✗ FAILED: {e}")
++
++print("\n2. idiff(f(x)*exp(f(x)) - x*exp(x), f(x), x)")
++try:
++    result = idiff(f(x)*exp(f(x)) - x*exp(x), f(x), x)
++    print(f"   Result: {result}")
++    print("   ✓ SUCCESS - No more ValueError!")
++except Exception as e:
++    print(f"   ✗ FAILED: {e}")
++
++print("\n3. idiff(y*exp(y)- x*exp(x), y, x) [should still work]")
++try:
++    result = idiff(y*exp(y) - x*exp(x), y, x)
++    print(f"   Result: {result}")
++    expected = (x + 1)*exp(x - y)/(y + 1)
++    print(f"   Expected: {expected}")
++    if result.equals(expected):
++        print("   ✓ SUCCESS - Same result as before!")
++    else:
++        print("   ⚠ WARNING - Different result, but may be equivalent")
++except Exception as e:
++    print(f"   ✗ FAILED: {e}")

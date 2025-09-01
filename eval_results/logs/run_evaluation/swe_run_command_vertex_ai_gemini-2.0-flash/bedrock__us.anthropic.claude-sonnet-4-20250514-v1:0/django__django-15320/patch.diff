@@ -1,0 +1,359 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 6f26dff0e0..9f68f496e5 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -1151,6 +1151,7 @@ class Subquery(BaseExpression, Combinable):
+         # Allow the usage of both QuerySet and sql.Query objects.
+         self.query = getattr(queryset, 'query', queryset)
+         self.extra = extra
++        self.query.subquery = True
+         super().__init__(output_field)
+ 
+     def get_source_expressions(self):
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..25c686ab25
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++import django
++from django.conf import settings
++
++# Configure Django
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Subquery
++from django.db.models.sql.query import Query
++
++# Test edge case: what if query.subquery is already True?
++print("=== Edge Case Test ===")
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a query that already has subquery=True
++query = Query(TestModel)
++query.subquery = True
++print(f"Before Subquery creation: query.subquery = {query.subquery}")
++
++# Create Subquery with this query
++subquery = Subquery(query)
++print(f"After Subquery creation: subquery.query.subquery = {subquery.query.subquery}")
++print("Expected: True (should remain True)")
++
++# Test that it still works
++from django.db import connection
++compiler = subquery.query.get_compiler(connection.alias)
++
++try:
++    sql, params = subquery.as_sql(compiler, connection)
++    print(f"Generated SQL: '{sql}'")
++    
++    if sql.startswith('(SELECT') and sql.endswith(')'):
++        print("✓ SUCCESS: Edge case handled correctly!")
++    else:
++        print("✗ FAILURE: Edge case not handled correctly!")
++        
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++
++print("\n=== Edge Case Test Complete ===")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..12e06416e1
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++# Configure Django
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Now test our fix
++from django.db import models
++from django.db.models import Subquery
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the fix
++print("=== Final Verification of Subquery Fix ===")
++
++# Create a queryset
++queryset = TestModel.objects.all()
++
++# Create a Subquery - this should now set subquery=True automatically
++subquery = Subquery(queryset)
++
++print(f"1. subquery.query.subquery = {subquery.query.subquery}")
++print("   Expected: True (this is the fix)")
++
++# Test as_sql method
++from django.db import connection
++compiler = subquery.query.get_compiler(connection.alias)
++
++try:
++    sql, params = subquery.as_sql(compiler, connection)
++    print(f"2. Generated SQL: '{sql}'")
++    print("   Expected: Should start with '(SELECT' and end with ')'")
++    
++    # Verify the SQL is properly formatted
++    if sql.startswith('(SELECT') and sql.endswith(')'):
++        print("   ✓ SUCCESS: SQL is correctly formatted!")
++    else:
++        print("   ✗ FAILURE: SQL is incorrectly formatted!")
++        
++except Exception as e:
++    print(f"   ✗ ERROR: {e}")
++
++print("\n=== Test Complete ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b56e95b870
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++
++# Mock the necessary Django components to reproduce the issue
++class MockQuery:
++    def __init__(self):
++        self.subquery = False
++    
++    def as_sql(self, compiler, connection):
++        if self.subquery:
++            return '(SELECT "apps_app"."id", "apps_app"."name" FROM "apps_app")', ()
++        else:
++            return 'SELECT "apps_app"."id", "apps_app"."name" FROM "apps_app"', ()
++
++class MockSubquery:
++    template = '(%(subquery)s)'
++    
++    def __init__(self, queryset):
++        self.query = MockQuery()
++        self.extra = {}
++    
++    def as_sql(self, compiler, connection, template=None, query=None, **extra_context):
++        template_params = {**self.extra, **extra_context}
++        query = query or self.query
++        subquery_sql, sql_params = query.as_sql(compiler, connection)
++        
++        # This is the problematic line - always removes first and last char
++        template_params['subquery'] = subquery_sql[1:-1]
++        
++        template = template or template_params.get('template', self.template)
++        sql = template % template_params
++        return sql, sql_params
++
++# Test the issue
++print("Testing the issue:")
++q = MockSubquery(None)
++
++print("Without subquery=True:")
++result = q.as_sql(None, None)
++print(f"Result: {result}")
++print(f"SQL: '{result[0]}'")
++
++print("\nWith subquery=True:")
++q.query.subquery = True
++result = q.as_sql(None, None)
++print(f"Result: {result}")
++print(f"SQL: '{result[0]}'")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..9b4135bfc9
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++# Mock the necessary Django components to test the fix
++class MockQuery:
++    def __init__(self):
++        self.subquery = False
++    
++    def as_sql(self, compiler, connection):
++        if self.subquery:
++            return '(SELECT "apps_app"."id", "apps_app"."name" FROM "apps_app")', ()
++        else:
++            return 'SELECT "apps_app"."id", "apps_app"."name" FROM "apps_app"', ()
++
++class MockSubqueryFixed:
++    template = '(%(subquery)s)'
++    
++    def __init__(self, queryset):
++        self.query = MockQuery()
++        self.extra = {}
++        # This is the fix - set subquery = True in constructor
++        self.query.subquery = True
++    
++    def as_sql(self, compiler, connection, template=None, query=None, **extra_context):
++        template_params = {**self.extra, **extra_context}
++        query = query or self.query
++        subquery_sql, sql_params = query.as_sql(compiler, connection)
++        
++        # This line now works correctly because subquery=True ensures parentheses
++        template_params['subquery'] = subquery_sql[1:-1]
++        
++        template = template or template_params.get('template', self.template)
++        sql = template % template_params
++        return sql, sql_params
++
++# Test the fix
++print("Testing the fix:")
++q = MockSubqueryFixed(None)
++
++print("With fix (subquery=True set in constructor):")
++result = q.as_sql(None, None)
++print(f"Result: {result}")
++print(f"SQL: '{result[0]}'")
++
++# Verify the query.subquery attribute is set
++print(f"query.subquery = {q.query.subquery}")
++
++# Test that the SQL is valid (starts with SELECT and ends properly)
++sql = result[0]
++if sql.startswith('(SELECT') and sql.endswith(')'):
++    print("✓ SQL is correctly formatted!")
++else:
++    print("✗ SQL is incorrectly formatted!")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..282edb7e8f
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++
++# Simulate the exact scenario from the PR description
++class MockConnection:
++    pass
++
++class MockCompiler:
++    pass
++
++class MockQuerySet:
++    def __init__(self):
++        self.query = MockQuery()
++
++class MockQuery:
++    def __init__(self):
++        self.subquery = False
++    
++    def as_sql(self, compiler, connection):
++        if self.subquery:
++            return '(SELECT "apps_app"."id", "apps_app"."name" FROM "apps_app")', ()
++        else:
++            return 'SELECT "apps_app"."id", "apps_app"."name" FROM "apps_app"', ()
++    
++    def get_compiler(self, backend):
++        return MockCompiler()
++    
++    def __str__(self):
++        sql, _ = self.as_sql(None, None)
++        return sql
++
++class MockSubqueryFixed:
++    template = '(%(subquery)s)'
++    
++    def __init__(self, queryset):
++        # Allow the usage of both QuerySet and sql.Query objects.
++        self.query = getattr(queryset, 'query', queryset)
++        self.extra = {}
++        # THE FIX: Set subquery = True in constructor
++        self.query.subquery = True
++    
++    def as_sql(self, compiler, connection, template=None, query=None, **extra_context):
++        template_params = {**self.extra, **extra_context}
++        query = query or self.query
++        subquery_sql, sql_params = query.as_sql(compiler, connection)
++        template_params['subquery'] = subquery_sql[1:-1]
++        
++        template = template or template_params.get('template', self.template)
++        sql = template % template_params
++        return sql, sql_params
++
++# Simulate the PR scenario
++print("=== Simulating PR scenario ===")
++
++# Create a mock App.objects.all() equivalent
++mock_queryset = MockQuerySet()
++
++# Create Subquery with the fix
++q = MockSubqueryFixed(mock_queryset)
++
++print("str(q.query):")
++print(f"'{str(q.query)}'")
++print("# Should be valid SQL")
++
++print("\nq.as_sql(q.query.get_compiler('default'), connection):")
++result = q.as_sql(q.query.get_compiler('default'), MockConnection())
++print(f"{result}")
++print("# Should be valid SQL with proper parentheses")
++
++# Verify the result
++sql = result[0]
++if sql == '(SELECT "apps_app"."id", "apps_app"."name" FROM "apps_app")':
++    print("\n✓ SUCCESS: The fix works! SQL is correctly formatted.")
++else:
++    print(f"\n✗ FAILURE: Expected '(SELECT \"apps_app\".\"id\", \"apps_app\".\"name\" FROM \"apps_app\")', got '{sql}'")

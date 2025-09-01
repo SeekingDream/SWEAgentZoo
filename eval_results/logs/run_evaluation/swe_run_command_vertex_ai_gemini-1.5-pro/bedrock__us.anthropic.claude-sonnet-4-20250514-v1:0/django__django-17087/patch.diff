@@ -1,0 +1,347 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index d88cda6e20..06657ebaab 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -168,7 +168,7 @@ class FunctionTypeSerializer(BaseSerializer):
+         ):
+             klass = self.value.__self__
+             module = klass.__module__
+-            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {
++            return "%s.%s.%s" % (module, klass.__qualname__, self.value.__name__), {
+                 "import %s" % module
+             }
+         # Further error checking
+diff --git a/test_comprehensive_nested_classes.py b/test_comprehensive_nested_classes.py
+new file mode 100644
+index 0000000000..8cc8a8c9c6
+--- /dev/null
++++ b/test_comprehensive_nested_classes.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++
++# Test case 1: Single level nesting (original issue)
++class Profile(models.Model):
++    class Capability(models.TextChoices):
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls):
++            return [cls.BASIC]
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Test case 2: Multiple level nesting
++class OuterModel(models.Model):
++    class MiddleClass:
++        class InnerClass(models.TextChoices):
++            OPTION1 = ("OPT1", "Option 1")
++            OPTION2 = ("OPT2", "Option 2")
++            
++            @classmethod
++            def get_default(cls):
++                return [cls.OPTION1]
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Test case 3: Regular class method (not nested)
++class SimpleModel(models.Model):
++    @classmethod
++    def simple_default(cls):
++        return "simple"
++    
++    class Meta:
++        app_label = 'testapp'
++
++def test_serialization(method, expected_contains, test_name):
++    print(f"\n=== {test_name} ===")
++    serializer = serializer_factory(method)
++    result, imports = serializer.serialize()
++    print(f"Method: {method}")
++    print(f"Serialized result: {result}")
++    print(f"Expected to contain: {expected_contains}")
++    print(f"Is correct? {expected_contains in result}")
++    return expected_contains in result
++
++# Run tests
++all_passed = True
++
++all_passed &= test_serialization(
++    Profile.Capability.default,
++    "Profile.Capability.default",
++    "Single level nesting"
++)
++
++all_passed &= test_serialization(
++    OuterModel.MiddleClass.InnerClass.get_default,
++    "OuterModel.MiddleClass.InnerClass.get_default",
++    "Multiple level nesting"
++)
++
++all_passed &= test_serialization(
++    SimpleModel.simple_default,
++    "SimpleModel.simple_default",
++    "No nesting"
++)
++
++print(f"\n=== SUMMARY ===")
++print(f"All tests passed: {all_passed}")
+diff --git a/test_migration_scenario.py b/test_migration_scenario.py
+new file mode 100644
+index 0000000000..b86e925c35
+--- /dev/null
++++ b/test_migration_scenario.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++
++# Simulate the exact scenario from the PR
++class Profile(models.Model):
++    class Capability(models.TextChoices):
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls):
++            return [cls.BASIC]
++    
++    class Meta:
++        app_label = 'appname'
++
++# Test what would happen when Django tries to serialize the default value
++# This simulates what happens during migration generation
++default_method = Profile.Capability.default
++serializer = serializer_factory(default_method)
++result, imports = serializer.serialize()
++
++print("=== Migration Scenario Test ===")
++print(f"Original issue: appname.models.Capability.default")
++print(f"Expected fix: appname.models.Profile.Capability.default")
++print(f"Actual result: {result}")
++
++# The result will have __main__ instead of appname.models because we're running in __main__
++# But the important part is that it includes Profile.Capability.default
++expected_pattern = "Profile.Capability.default"
++is_correct = expected_pattern in result
++
++print(f"Contains correct nested path: {is_correct}")
++print(f"Fix successful: {is_correct}")
++
++if is_correct:
++    print("\n✅ SUCCESS: The fix correctly generates the full qualified name for nested class methods!")
++else:
++    print("\n❌ FAILURE: The fix did not work as expected.")
+diff --git a/test_nested_class_issue.py b/test_nested_class_issue.py
+new file mode 100644
+index 0000000000..4d3fda534b
+--- /dev/null
++++ b/test_nested_class_issue.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++
++# Reproduce the issue
++class Profile(models.Model):
++    class Capability(models.TextChoices):
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls):
++            return [cls.BASIC]
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Test the serialization of the nested class method
++method = Profile.Capability.default
++serializer = serializer_factory(method)
++result, imports = serializer.serialize()
++
++print("Method:", method)
++print("Method __qualname__:", method.__qualname__)
++print("Method __name__:", method.__name__)
++print("Class __qualname__:", method.__self__.__qualname__)
++print("Class __name__:", method.__self__.__name__)
++print("Serialized result:", result)
++print("Expected result should contain: Profile.Capability.default")
++print("Actual result contains:", result)
++print("Is correct?", "Profile.Capability.default" in result)
+diff --git a/test_regression.py b/test_regression.py
+new file mode 100644
+index 0000000000..9b681e0079
+--- /dev/null
++++ b/test_regression.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++
++# Test that regular class methods still work (regression test)
++class RegularModel(models.Model):
++    @classmethod
++    def regular_method(cls):
++        return "regular"
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Test that nested class methods now work correctly (the fix)
++class ModelWithNested(models.Model):
++    class NestedClass(models.TextChoices):
++        OPTION1 = ("OPT1", "Option 1")
++        
++        @classmethod
++        def nested_method(cls):
++            return [cls.OPTION1]
++    
++    class Meta:
++        app_label = 'testapp'
++
++def test_method_serialization(method, expected_pattern, test_name):
++    print(f"\n=== {test_name} ===")
++    try:
++        serializer = serializer_factory(method)
++        result, imports = serializer.serialize()
++        print(f"Method: {method}")
++        print(f"Serialized: {result}")
++        print(f"Expected pattern: {expected_pattern}")
++        success = expected_pattern in result
++        print(f"✅ PASS" if success else f"❌ FAIL")
++        return success
++    except Exception as e:
++        print(f"❌ ERROR: {e}")
++        return False
++
++# Run regression tests
++print("Running regression tests to ensure the fix doesn't break existing functionality...")
++
++all_passed = True
++
++# Test 1: Regular class method should still work
++all_passed &= test_method_serialization(
++    RegularModel.regular_method,
++    "RegularModel.regular_method",
++    "Regular class method (regression test)"
++)
++
++# Test 2: Nested class method should now work correctly
++all_passed &= test_method_serialization(
++    ModelWithNested.NestedClass.nested_method,
++    "ModelWithNested.NestedClass.nested_method",
++    "Nested class method (the fix)"
++)
++
++print(f"\n=== FINAL RESULT ===")
++if all_passed:
++    print("✅ ALL TESTS PASSED - The fix works correctly and doesn't break existing functionality!")
++else:
++    print("❌ SOME TESTS FAILED - There may be an issue with the fix.")
++
++print(f"Overall success: {all_passed}")

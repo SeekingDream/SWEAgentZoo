@@ -1,0 +1,231 @@
+diff --git a/final_verification_test.py b/final_verification_test.py
+new file mode 100644
+index 0000000000..5f774076ce
+--- /dev/null
++++ b/final_verification_test.py
+@@ -0,0 +1,36 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++print("Final verification test...")
++
++# Reproduce the exact scenario from the PR description
++img = 10**np.random.normal(1, 1, size=(50, 50))
++
++fig, ax = plt.subplots(1, 1)
++plot = ax.imshow(img, cmap='gray')
++cb = fig.colorbar(plot, ax=ax)
++
++print(f"Initial norm: {type(plot.norm).__name__}")
++print(f"Initial vmin, vmax: {plot.norm.vmin:.6f}, {plot.norm.vmax:.6f}")
++
++# This was the problematic line in the PR
++plot.norm = LogNorm()
++print(f"After setting LogNorm - vmin, vmax: {plot.norm.vmin}, {plot.norm.vmax}")
++
++# This should now work (was "no effect" before)
++cb.update_normal(plot)
++print(f"After update_normal - vmin, vmax: {plot.norm.vmin:.6f}, {plot.norm.vmax:.6f}")
++
++# Verify the colorbar is actually functional
++print(f"Colorbar norm type: {type(cb.norm).__name__}")
++print(f"Colorbar vmin, vmax: {cb.norm.vmin:.6f}, {cb.norm.vmax:.6f}")
++
++# Test that the colorbar and plot norms are synchronized
++assert cb.norm is plot.norm, "Colorbar and plot should share the same norm instance"
++assert isinstance(cb.norm, LogNorm), "Norm should be LogNorm"
++assert cb.norm.vmin > 0, "LogNorm vmin should be positive"
++assert cb.norm.vmax > cb.norm.vmin, "vmax should be greater than vmin"
++
++plt.close()
++print("SUCCESS: All assertions passed! The PR issue has been resolved.")
+diff --git a/lib/matplotlib/colorbar.py b/lib/matplotlib/colorbar.py
+index d3d53e3d98..dc490268e5 100644
+--- a/lib/matplotlib/colorbar.py
++++ b/lib/matplotlib/colorbar.py
+@@ -1102,8 +1102,19 @@ class Colorbar:
+ 
+         # transform from 0-1 to vmin-vmax:
+         if not self.norm.scaled():
+-            self.norm.vmin = 0
+-            self.norm.vmax = 1
++            # Use the mappable data to autoscale the norm instead of hardcoding 0,1
++            if hasattr(self, "mappable") and self.mappable.get_array() is not None:
++                self.norm.autoscale_None(self.mappable.get_array())
++            else:
++                # Fallback to 0,1 for cases where no mappable data is available
++                # but avoid this for norms that cannot handle vmin=0 (like LogNorm)
++                if not isinstance(self.norm, colors.LogNorm):
++                    self.norm.vmin = 0
++                    self.norm.vmax = 1
++                else:
++                    # For LogNorm, use a small positive value instead of 0
++                    self.norm.vmin = 1e-7
++                    self.norm.vmax = 1
+         self.norm.vmin, self.norm.vmax = mtransforms.nonsingular(
+             self.norm.vmin, self.norm.vmax, expander=0.1)
+         if (not isinstance(self.norm, colors.BoundaryNorm) and
+diff --git a/test_colorbar_comprehensive.py b/test_colorbar_comprehensive.py
+new file mode 100644
+index 0000000000..fd9f215c0c
+--- /dev/null
++++ b/test_colorbar_comprehensive.py
+@@ -0,0 +1,56 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm, Normalize
++import numpy as np
++
++# Test 1: Original issue - changing norm after colorbar creation
++print("Test 1: Changing norm after colorbar creation")
++img = 10**np.random.normal(1, 1, size=(50, 50))
++fig, ax = plt.subplots(1, 1)
++plot = ax.imshow(img, cmap='gray')
++cb = fig.colorbar(plot, ax=ax)
++
++print(f"Original norm: {type(plot.norm).__name__}")
++print(f"Original vmin, vmax: {plot.norm.vmin}, {plot.norm.vmax}")
++
++# Change to LogNorm
++plot.norm = LogNorm()
++print(f"New norm: {type(plot.norm).__name__}")
++print(f"New vmin, vmax before update: {plot.norm.vmin}, {plot.norm.vmax}")
++
++try:
++    cb.update_normal(plot)
++    print(f"New vmin, vmax after update: {plot.norm.vmin}, {plot.norm.vmax}")
++    print("SUCCESS: update_normal completed without error")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++plt.close()
++
++# Test 2: Creating colorbar with LogNorm from start
++print("\nTest 2: Creating colorbar with LogNorm from start")
++img2 = 10**np.random.normal(1, 1, size=(50, 50))
++fig2, ax2 = plt.subplots(1, 1)
++plot2 = ax2.imshow(img2, cmap='gray', norm=LogNorm())
++try:
++    cb2 = fig2.colorbar(plot2, ax=ax2)
++    print(f"LogNorm vmin, vmax: {plot2.norm.vmin}, {plot2.norm.vmax}")
++    print("SUCCESS: colorbar created with LogNorm")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++plt.close()
++
++# Test 3: Edge case - LogNorm with no data
++print("\nTest 3: LogNorm with no mappable data")
++fig3, ax3 = plt.subplots(1, 1)
++from matplotlib.cm import ScalarMappable
++sm = ScalarMappable(norm=LogNorm(), cmap='gray')
++try:
++    cb3 = fig3.colorbar(sm, ax=ax3)
++    print(f"LogNorm vmin, vmax: {sm.norm.vmin}, {sm.norm.vmax}")
++    print("SUCCESS: colorbar created with LogNorm and no data")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++plt.close()
++print("All tests completed!")
+diff --git a/test_colorbar_issue.py b/test_colorbar_issue.py
+new file mode 100644
+index 0000000000..e1a3ee6076
+--- /dev/null
++++ b/test_colorbar_issue.py
+@@ -0,0 +1,22 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++img = 10**np.random.normal(1, 1, size=(50, 50))
++
++fig, ax = plt.subplots(1, 1)
++plot = ax.imshow(img, cmap='gray')
++cb = fig.colorbar(plot, ax=ax)
++plot.norm = LogNorm()
++print("Testing cb.update_normal(plot)...")
++cb.update_normal(plot)  # no effect
++print("update_normal completed without error")
++
++print("Testing cb.update_bruteforce(plot)...")
++try:
++    cb.update_bruteforce(plot)  # throws ZeroDivisionError
++    print("update_bruteforce completed without error")
++except Exception as e:
++    print(f"Error in update_bruteforce: {type(e).__name__}: {e}")
++
++plt.close()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..e259ffe64b
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,48 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm, Normalize, PowerNorm
++import numpy as np
++
++# Test with different norm types
++print("Testing different norm types...")
++
++img = np.random.random((50, 50))
++
++# Test 1: Regular Normalize (should still work)
++fig1, ax1 = plt.subplots(1, 1)
++plot1 = ax1.imshow(img, cmap='gray')
++cb1 = fig1.colorbar(plot1, ax=ax1)
++plot1.norm = Normalize()
++try:
++    cb1.update_normal(plot1)
++    print("SUCCESS: Normalize works")
++except Exception as e:
++    print(f"ERROR with Normalize: {e}")
++plt.close()
++
++# Test 2: PowerNorm
++fig2, ax2 = plt.subplots(1, 1)
++plot2 = ax2.imshow(img, cmap='gray')
++cb2 = fig2.colorbar(plot2, ax=ax2)
++plot2.norm = PowerNorm(gamma=2.0)
++try:
++    cb2.update_normal(plot2)
++    print("SUCCESS: PowerNorm works")
++except Exception as e:
++    print(f"ERROR with PowerNorm: {e}")
++plt.close()
++
++# Test 3: LogNorm with data containing zeros (should handle gracefully)
++img_with_zeros = np.random.random((50, 50))
++img_with_zeros[0, 0] = 0  # Add a zero value
++fig3, ax3 = plt.subplots(1, 1)
++plot3 = ax3.imshow(img_with_zeros, cmap='gray')
++cb3 = fig3.colorbar(plot3, ax=ax3)
++plot3.norm = LogNorm()
++try:
++    cb3.update_normal(plot3)
++    print("SUCCESS: LogNorm with zeros handled")
++except Exception as e:
++    print(f"ERROR with LogNorm and zeros: {e}")
++plt.close()
++
++print("Edge case testing completed!")
+diff --git a/test_original_pr_example.py b/test_original_pr_example.py
+new file mode 100644
+index 0000000000..c9fffe495f
+--- /dev/null
++++ b/test_original_pr_example.py
+@@ -0,0 +1,13 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++img = 10**np.random.normal(1, 1, size=(50, 50))
++
++fig, ax = plt.subplots(1, 1)
++plot = ax.imshow(img, cmap='gray')
++cb = fig.colorbar(plot, ax=ax)
++plot.norm = LogNorm()
++cb.update_normal(plot)  # should work now
++print("SUCCESS: Original PR example now works!")
++plt.close()

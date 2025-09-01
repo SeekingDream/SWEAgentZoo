@@ -1,0 +1,191 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..500fc9e61
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,33 @@
++import numpy as np
++from sklearn.datasets import load_iris
++from sklearn.ensemble import VotingClassifier
++from sklearn.linear_model import LogisticRegression
++from sklearn.ensemble import RandomForestClassifier
++
++print("Final validation test...")
++
++X, y = load_iris(return_X_y=True)
++
++# Test the exact scenario from the PR description
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier())]
++)
++
++print("Step 1: Initial fit with sample_weight...")
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++print("SUCCESS: Initial fit completed")
++
++print("Step 2: Set lr to None...")
++voter.set_params(lr=None)
++print("SUCCESS: Parameter set")
++
++print("Step 3: Fit again with sample_weight after setting estimator to None...")
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++print("SUCCESS: Second fit completed")
++
++print("Step 4: Test prediction still works...")
++predictions = voter.predict(X)
++print(f"SUCCESS: Predictions shape: {predictions.shape}")
++
++print("\nAll tests passed! The fix resolves the issue described in the PR.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..001812888
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++import numpy as np
++from sklearn.datasets import load_iris
++from sklearn.ensemble import VotingClassifier
++from sklearn.linear_model import LogisticRegression
++from sklearn.ensemble import RandomForestClassifier
++
++# Reproduce the issue
++X, y = load_iris(return_X_y=True)
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier())]
++)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++print("First fit successful")
++
++voter.set_params(lr=None)
++print("Set lr to None")
++
++try:
++    voter.fit(X, y, sample_weight=np.ones(y.shape))
++    print("Second fit successful")
++except Exception as e:
++    print(f"Error occurred: {type(e).__name__}: {e}")
+diff --git a/sklearn/ensemble/voting.py b/sklearn/ensemble/voting.py
+index 7afa7180c..13accdcec 100644
+--- a/sklearn/ensemble/voting.py
++++ b/sklearn/ensemble/voting.py
+@@ -78,7 +78,7 @@ class _BaseVoting(_BaseComposition, TransformerMixin):
+ 
+         if sample_weight is not None:
+             for name, step in self.estimators:
+-                if not has_fit_parameter(step, 'sample_weight'):
++                if step is not None and not has_fit_parameter(step, 'sample_weight'):
+                     raise ValueError('Underlying estimator \'%s\' does not'
+                                      ' support sample weights.' % name)
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..bd1bbc48c
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,56 @@
++import numpy as np
++from sklearn.datasets import load_iris, load_boston
++from sklearn.ensemble import VotingClassifier, VotingRegressor
++from sklearn.linear_model import LogisticRegression, LinearRegression
++from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
++from sklearn.svm import SVC, SVR
++
++print("Testing VotingClassifier...")
++
++# Test 1: Basic case from PR description
++X, y = load_iris(return_X_y=True)
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier())]
++)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++voter.set_params(lr=None)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++print("PASS: Test 1 - Basic case with one estimator set to None")
++
++# Test 2: Multiple estimators set to None
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier()),
++                ('svc', SVC(probability=True))]
++)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++voter.set_params(lr=None, svc=None)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++print("PASS: Test 2 - Multiple estimators set to None")
++
++# Test 3: Estimator that doesn't support sample_weight
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('svc', None)]  # Start with None
++)
++try:
++    voter.fit(X, y, sample_weight=np.ones(y.shape))
++    print("PASS: Test 3 - None estimator doesn't cause sample_weight validation error")
++except Exception as e:
++    print(f"FAIL: Test 3 - {e}")
++
++print("\nTesting VotingRegressor...")
++
++# Test 4: VotingRegressor with sample_weight
++X_reg, y_reg = load_boston(return_X_y=True)
++voter_reg = VotingRegressor(
++    estimators=[('lr', LinearRegression()),
++                ('rf', RandomForestRegressor())]
++)
++voter_reg.fit(X_reg, y_reg, sample_weight=np.ones(y_reg.shape))
++voter_reg.set_params(lr=None)
++voter_reg.fit(X_reg, y_reg, sample_weight=np.ones(y_reg.shape))
++print("PASS: Test 4 - VotingRegressor with None estimator")
++
++print("\nAll tests passed! The fix works correctly.")
+diff --git a/test_edge_case.py b/test_edge_case.py
+new file mode 100644
+index 000000000..901252581
+--- /dev/null
++++ b/test_edge_case.py
+@@ -0,0 +1,42 @@
++import numpy as np
++from sklearn.datasets import load_iris
++from sklearn.ensemble import VotingClassifier
++from sklearn.linear_model import LogisticRegression
++from sklearn.ensemble import RandomForestClassifier
++from sklearn.naive_bayes import GaussianNB
++
++print("Testing edge case: Mix of None and non-sample_weight supporting estimators...")
++
++X, y = load_iris(return_X_y=True)
++
++# Test with an estimator that doesn't support sample_weight
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('nb', GaussianNB()),  # GaussianNB doesn't support sample_weight
++                ('rf', None)]  # None estimator
++)
++
++try:
++    voter.fit(X, y, sample_weight=np.ones(y.shape))
++    print("FAIL: Should have raised ValueError for GaussianNB not supporting sample_weight")
++except ValueError as e:
++    if "does not support sample weights" in str(e):
++        print("PASS: Correctly identified that GaussianNB doesn't support sample_weight")
++    else:
++        print(f"FAIL: Unexpected ValueError: {e}")
++except Exception as e:
++    print(f"FAIL: Unexpected error: {e}")
++
++# Test with None estimator and sample_weight supporting estimator
++voter2 = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', None)]  # None estimator
++)
++
++try:
++    voter2.fit(X, y, sample_weight=np.ones(y.shape))
++    print("PASS: Works correctly with None estimator and sample_weight supporting estimator")
++except Exception as e:
++    print(f"FAIL: Unexpected error: {e}")
++
++print("Edge case testing complete!")

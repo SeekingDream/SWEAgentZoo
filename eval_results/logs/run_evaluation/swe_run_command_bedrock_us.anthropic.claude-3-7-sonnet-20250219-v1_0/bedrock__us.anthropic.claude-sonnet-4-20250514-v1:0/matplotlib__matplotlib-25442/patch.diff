@@ -1,0 +1,250 @@
+diff --git a/lib/matplotlib/offsetbox.py b/lib/matplotlib/offsetbox.py
+index 77768e7383..a011820941 100644
+--- a/lib/matplotlib/offsetbox.py
++++ b/lib/matplotlib/offsetbox.py
+@@ -1508,7 +1508,7 @@ class DraggableBase:
+         ]
+ 
+     # A property, not an attribute, to maintain picklability.
+-    canvas = property(lambda self: self.ref_artist.figure.canvas)
++    canvas = property(lambda self: self.ref_artist.figure.canvas if self.ref_artist.figure is not None else None)
+ 
+     def on_motion(self, evt):
+         if self._check_still_parented() and self.got_artist:
+@@ -1559,13 +1559,15 @@ class DraggableBase:
+     def disconnect(self):
+         """Disconnect the callbacks."""
+         for cid in self.cids:
+-            self.canvas.mpl_disconnect(cid)
++            if self.canvas is not None:
++                self.canvas.mpl_disconnect(cid)
+         try:
+             c1 = self._c1
+         except AttributeError:
+             pass
+         else:
+-            self.canvas.mpl_disconnect(c1)
++            if self.canvas is not None:
++                self.canvas.mpl_disconnect(c1)
+ 
+     def save_offset(self):
+         pass
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..0f5dd6f0ca
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,33 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Create a simple test without mplcursors to isolate the issue
++x = np.arange(1, 11)    
++y1 = x
++
++fig, ax = plt.subplots()
++scatter = ax.scatter(x, y1)
++
++# Simulate what mplcursors might do - create a draggable object
++from matplotlib.offsetbox import DraggableBase
++
++class TestDraggable(DraggableBase):
++    def save_offset(self):
++        pass
++    def update_offset(self, dx, dy):
++        pass
++
++# Create draggable object
++draggable = TestDraggable(scatter)
++
++# Simulate the problematic scenario - remove the artist from figure
++scatter.remove()
++
++# Now try to disconnect - this should trigger the bug
++try:
++    draggable.disconnect()
++    print("No error occurred")
++except AttributeError as e:
++    print(f"AttributeError occurred: {e}")
++
++plt.close()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..28d0aa0903
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,59 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the fix more comprehensively
++x = np.arange(1, 11)    
++y1 = x
++
++fig, ax = plt.subplots()
++scatter = ax.scatter(x, y1)
++
++# Simulate what mplcursors might do - create a draggable object
++from matplotlib.offsetbox import DraggableBase
++
++class TestDraggable(DraggableBase):
++    def save_offset(self):
++        pass
++    def update_offset(self, dx, dy):
++        pass
++
++# Create draggable object
++draggable = TestDraggable(scatter)
++
++print("Test 1: Normal operation")
++try:
++    # This should work fine
++    canvas = draggable.canvas
++    print(f"Canvas obtained successfully: {canvas is not None}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTest 2: After removing artist from figure")
++# Simulate the problematic scenario - remove the artist from figure
++scatter.remove()
++
++try:
++    # This should now return None instead of crashing
++    canvas = draggable.canvas
++    print(f"Canvas is None as expected: {canvas is None}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTest 3: Disconnect after artist removal")
++try:
++    # Now try to disconnect - this should work without error
++    draggable.disconnect()
++    print("Disconnect successful")
++except Exception as e:
++    print(f"Error during disconnect: {e}")
++
++print("\nTest 4: Multiple disconnects")
++try:
++    # Try disconnecting again - should be safe
++    draggable.disconnect()
++    print("Second disconnect successful")
++except Exception as e:
++    print(f"Error during second disconnect: {e}")
++
++plt.close()
++print("\nAll tests completed successfully!")
+diff --git a/test_normal_functionality.py b/test_normal_functionality.py
+new file mode 100644
+index 0000000000..ebe5eb1774
+--- /dev/null
++++ b/test_normal_functionality.py
+@@ -0,0 +1,46 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test that normal functionality still works
++x = np.arange(1, 11)    
++y1 = x
++
++fig, ax = plt.subplots()
++scatter = ax.scatter(x, y1)
++
++# Simulate what mplcursors might do - create a draggable object
++from matplotlib.offsetbox import DraggableBase
++
++class TestDraggable(DraggableBase):
++    def save_offset(self):
++        pass
++    def update_offset(self, dx, dy):
++        pass
++
++print("Testing normal functionality...")
++
++try:
++    # Create draggable object - this uses canvas in __init__
++    draggable = TestDraggable(scatter)
++    print("✓ DraggableBase creation successful")
++    
++    # Test canvas property access
++    canvas = draggable.canvas
++    print(f"✓ Canvas access successful: {canvas is not None}")
++    
++    # Test that canvas has expected methods
++    print(f"✓ Canvas has supports_blit: {hasattr(canvas, 'supports_blit')}")
++    print(f"✓ Canvas has callbacks: {hasattr(canvas, 'callbacks')}")
++    print(f"✓ Canvas has mpl_disconnect: {hasattr(canvas, 'mpl_disconnect')}")
++    
++    # Test normal disconnect (while artist is still in figure)
++    draggable.disconnect()
++    print("✓ Normal disconnect successful")
++    
++except Exception as e:
++    print(f"✗ Error in normal functionality: {e}")
++    import traceback
++    traceback.print_exc()
++
++plt.close()
++print("Normal functionality test completed!")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..8b264a00f4
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,57 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test that mimics the original issue more closely
++print("Testing scenario similar to original mplcursor issue...")
++
++x = np.arange(1, 11)    
++y1 = x
++
++fig, ax = plt.subplots()
++scatter = ax.scatter(x, y1)
++
++# Simulate what mplcursors might do
++from matplotlib.offsetbox import DraggableBase
++
++class MockCursor(DraggableBase):
++    def save_offset(self):
++        pass
++    def update_offset(self, dx, dy):
++        pass
++
++try:
++    # Create cursor-like object
++    cursor = MockCursor(scatter)
++    print("✓ Cursor-like object created successfully")
++    
++    # Simulate clicking/selecting data points (normal operation)
++    canvas = cursor.canvas
++    print("✓ Canvas access during normal operation works")
++    
++    # Simulate the scenario where the artist gets removed from figure
++    # This could happen due to various matplotlib operations
++    scatter.remove()
++    print("✓ Artist removed from figure")
++    
++    # Now simulate what happens when mplcursor tries to clean up
++    # This is where the original bug occurred
++    cursor.disconnect()
++    print("✓ Cleanup/disconnect after artist removal successful")
++    
++    # Test accessing canvas after removal - should be None
++    canvas_after = cursor.canvas
++    print(f"✓ Canvas after removal is None: {canvas_after is None}")
++    
++    print("\n🎉 Original issue has been resolved!")
++    
++except AttributeError as e:
++    if "'NoneType' object has no attribute 'canvas'" in str(e):
++        print(f"✗ Original bug still present: {e}")
++    else:
++        print(f"✗ Different AttributeError: {e}")
++except Exception as e:
++    print(f"✗ Unexpected error: {e}")
++    import traceback
++    traceback.print_exc()
++
++plt.close()

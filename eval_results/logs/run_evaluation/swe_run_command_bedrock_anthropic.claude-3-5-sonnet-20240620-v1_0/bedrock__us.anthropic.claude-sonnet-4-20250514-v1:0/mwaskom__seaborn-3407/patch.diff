@@ -1,0 +1,401 @@
+diff --git a/debug_diag_vars.py b/debug_diag_vars.py
+new file mode 100644
+index 00000000..ee065870
+--- /dev/null
++++ b/debug_diag_vars.py
+@@ -0,0 +1,39 @@
++import numpy as np
++import pandas as pd
++import seaborn as sns
++from seaborn.distributions import histplot
++
++# Create the MultiIndex DataFrame
++data = {
++    ("A", "1"): np.random.rand(100),
++    ("A", "2"): np.random.rand(100),
++    ("B", "1"): np.random.rand(100),
++    ("B", "2"): np.random.rand(100),
++}
++df = pd.DataFrame(data)
++
++# Create a PairGrid
++grid = sns.PairGrid(df)
++
++# Manually trigger the diag_vars setup by calling the first part of map_diag
++print("x_vars:", grid.x_vars)
++print("y_vars:", grid.y_vars)
++
++# Manually replicate the diag_vars setup logic
++if grid.diag_axes is None:
++    diag_vars = []
++    diag_axes = []
++    for i, y_var in enumerate(grid.y_vars):
++        for j, x_var in enumerate(grid.x_vars):
++            if x_var == y_var:
++                print(f"Adding diagonal var: {x_var} (type: {type(x_var)})")
++                diag_vars.append(x_var)
++    
++    print("diag_vars before numpy conversion:", diag_vars)
++    diag_vars_array = np.array(diag_vars, np.object_)
++    print("diag_vars after numpy conversion:", diag_vars_array)
++    print("diag_vars array dtype:", diag_vars_array.dtype)
++    
++    # Test iteration
++    for var in diag_vars_array:
++        print(f"Iterating var: {var} (type: {type(var)})")
+diff --git a/debug_histplot.py b/debug_histplot.py
+new file mode 100644
+index 00000000..b2eac5d1
+--- /dev/null
++++ b/debug_histplot.py
+@@ -0,0 +1,32 @@
++import numpy as np
++import pandas as pd
++import seaborn as sns
++from seaborn.distributions import histplot
++from inspect import signature
++
++# Create the MultiIndex DataFrame
++data = {
++    ("A", "1"): np.random.rand(100),
++    ("A", "2"): np.random.rand(100),
++    ("B", "1"): np.random.rand(100),
++    ("B", "2"): np.random.rand(100),
++}
++df = pd.DataFrame(data)
++
++# Create a PairGrid and manually call the problematic parts
++grid = sns.PairGrid(df)
++
++print("Before map_diag call:")
++print(f"grid.diag_vars: {grid.diag_vars}")
++
++# Check if hue is in histplot signature
++print(f"'hue' in histplot signature: {'hue' in signature(histplot).parameters}")
++
++# Try to manually call the map_diag setup
++try:
++    # This should trigger the diag_vars setup
++    grid.map_diag(histplot)
++except Exception as e:
++    print(f"Error in map_diag: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 00000000..cd9cd0bc
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,32 @@
++import numpy as np
++import pandas as pd
++import seaborn as sns
++
++# Create the MultiIndex DataFrame
++data = {
++    ("A", "1"): np.random.rand(100),
++    ("A", "2"): np.random.rand(100),
++    ("B", "1"): np.random.rand(100),
++    ("B", "2"): np.random.rand(100),
++}
++df = pd.DataFrame(data)
++
++print("DataFrame columns:")
++print(df.columns)
++print("\nDataFrame columns type:")
++print(type(df.columns))
++
++# Create a PairGrid to debug
++grid = sns.PairGrid(df)
++print(f"\nPairGrid x_vars: {grid.x_vars}")
++print(f"PairGrid y_vars: {grid.y_vars}")
++print(f"PairGrid diag_vars: {grid.diag_vars}")
++
++# Test accessing columns directly
++for col in df.columns:
++    print(f"Column {col}: {type(col)}")
++    try:
++        result = df[col]
++        print(f"  Access successful: {len(result)} rows")
++    except Exception as e:
++        print(f"  Access failed: {e}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..ab7d0f15
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,24 @@
++import numpy as np
++import pandas as pd
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++# Create the MultiIndex DataFrame as described in the PR
++data = {
++    ("A", "1"): np.random.rand(100),
++    ("A", "2"): np.random.rand(100),
++    ("B", "1"): np.random.rand(100),
++    ("B", "2"): np.random.rand(100),
++}
++df = pd.DataFrame(data)
++
++print("DataFrame columns:")
++print(df.columns)
++print("\nDataFrame columns type:")
++print(type(df.columns))
++
++try:
++    sns.pairplot(df)
++    print("SUCCESS: pairplot worked!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/seaborn/axisgrid.py b/seaborn/axisgrid.py
+index 75349099..5eaa7997 100644
+--- a/seaborn/axisgrid.py
++++ b/seaborn/axisgrid.py
+@@ -1472,8 +1472,8 @@ class PairGrid(Grid):
+                 for ax in diag_axes[1:]:
+                     share_axis(diag_axes[0], ax, "y")
+ 
+-            self.diag_vars = np.array(diag_vars, np.object_)
+-            self.diag_axes = np.array(diag_axes, np.object_)
++            self.diag_vars = diag_vars
++            self.diag_axes = diag_axes
+ 
+         if "hue" not in signature(func).parameters:
+             return self._map_diag_iter_hue(func, **kwargs)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..390cbc2d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,74 @@
++import numpy as np
++import pandas as pd
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++print("Test 1: Original MultiIndex case")
++data1 = {
++    ("A", "1"): np.random.rand(100),
++    ("A", "2"): np.random.rand(100),
++    ("B", "1"): np.random.rand(100),
++    ("B", "2"): np.random.rand(100),
++}
++df1 = pd.DataFrame(data1)
++try:
++    sns.pairplot(df1)
++    plt.close('all')
++    print("✓ SUCCESS: Basic MultiIndex pairplot")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++print("\nTest 2: MultiIndex with hue")
++data2 = {
++    ("A", "1"): np.random.rand(100),
++    ("A", "2"): np.random.rand(100),
++    ("B", "1"): np.random.rand(100),
++    ("B", "2"): np.random.rand(100),
++    "hue_col": np.random.choice(['X', 'Y'], 100),
++}
++df2 = pd.DataFrame(data2)
++try:
++    sns.pairplot(df2, hue="hue_col")
++    plt.close('all')
++    print("✓ SUCCESS: MultiIndex pairplot with hue")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++print("\nTest 3: MultiIndex with different diag_kind")
++try:
++    sns.pairplot(df1, diag_kind="kde")
++    plt.close('all')
++    print("✓ SUCCESS: MultiIndex pairplot with kde diagonal")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++print("\nTest 4: Regular DataFrame (regression test)")
++data4 = {
++    "A": np.random.rand(100),
++    "B": np.random.rand(100),
++    "C": np.random.rand(100),
++}
++df4 = pd.DataFrame(data4)
++try:
++    sns.pairplot(df4)
++    plt.close('all')
++    print("✓ SUCCESS: Regular DataFrame still works")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++print("\nTest 5: Three-level MultiIndex")
++data5 = {
++    ("A", "X", "1"): np.random.rand(50),
++    ("A", "X", "2"): np.random.rand(50),
++    ("B", "Y", "1"): np.random.rand(50),
++    ("B", "Y", "2"): np.random.rand(50),
++}
++df5 = pd.DataFrame(data5)
++try:
++    sns.pairplot(df5)
++    plt.close('all')
++    print("✓ SUCCESS: Three-level MultiIndex")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..293ec045
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,56 @@
++import numpy as np
++import pandas as pd
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++print("Edge Case Tests for MultiIndex DataFrame pairplot fix")
++
++# Test data
++data = {
++    ("A", "1"): np.random.rand(50),
++    ("A", "2"): np.random.rand(50),
++    ("B", "1"): np.random.rand(50),
++    ("B", "2"): np.random.rand(50),
++}
++df = pd.DataFrame(data)
++
++print("\nTest 1: Corner plot")
++try:
++    sns.pairplot(df, corner=True)
++    plt.close('all')
++    print("✓ SUCCESS: Corner plot with MultiIndex")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++print("\nTest 2: Different plot kinds")
++for kind in ['scatter', 'reg']:
++    try:
++        sns.pairplot(df, kind=kind)
++        plt.close('all')
++        print(f"✓ SUCCESS: {kind} plot with MultiIndex")
++    except Exception as e:
++        print(f"✗ FAILED {kind}: {e}")
++
++print("\nTest 3: Specific vars selection")
++try:
++    sns.pairplot(df, vars=[("A", "1"), ("B", "2")])
++    plt.close('all')
++    print("✓ SUCCESS: Specific vars selection with MultiIndex")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++print("\nTest 4: Mixed column types (MultiIndex + regular)")
++mixed_data = {
++    ("A", "1"): np.random.rand(50),
++    ("A", "2"): np.random.rand(50),
++    "C": np.random.rand(50),
++}
++df_mixed = pd.DataFrame(mixed_data)
++try:
++    sns.pairplot(df_mixed)
++    plt.close('all')
++    print("✓ SUCCESS: Mixed column types")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++print("\nAll edge case tests completed!")
+diff --git a/test_multiindex_fix.py b/test_multiindex_fix.py
+new file mode 100644
+index 00000000..d9f53727
+--- /dev/null
++++ b/test_multiindex_fix.py
+@@ -0,0 +1,87 @@
++"""
++Test to verify that the MultiIndex DataFrame pairplot fix works correctly.
++This test specifically addresses the issue described in the GitHub issue where
++pairplot would raise a KeyError when used with MultiIndex DataFrames.
++"""
++import numpy as np
++import pandas as pd
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++def test_multiindex_pairplot():
++    """Test that pairplot works with MultiIndex DataFrame columns."""
++    # Create MultiIndex DataFrame as described in the original issue
++    data = {
++        ("A", "1"): np.random.rand(100),
++        ("A", "2"): np.random.rand(100),
++        ("B", "1"): np.random.rand(100),
++        ("B", "2"): np.random.rand(100),
++    }
++    df = pd.DataFrame(data)
++    
++    # This should not raise a KeyError
++    try:
++        g = sns.pairplot(df)
++        plt.close('all')
++        print("✓ SUCCESS: Basic MultiIndex pairplot works")
++        return True
++    except KeyError as e:
++        print(f"✗ FAILED: KeyError still occurs: {e}")
++        return False
++    except Exception as e:
++        print(f"✗ FAILED: Unexpected error: {e}")
++        return False
++
++def test_multiindex_pairplot_with_hue():
++    """Test that pairplot works with MultiIndex DataFrame columns and hue."""
++    data = {
++        ("A", "1"): np.random.rand(100),
++        ("A", "2"): np.random.rand(100),
++        ("B", "1"): np.random.rand(100),
++        ("B", "2"): np.random.rand(100),
++        "hue_col": np.random.choice(['X', 'Y'], 100),
++    }
++    df = pd.DataFrame(data)
++    
++    try:
++        g = sns.pairplot(df, hue="hue_col")
++        plt.close('all')
++        print("✓ SUCCESS: MultiIndex pairplot with hue works")
++        return True
++    except Exception as e:
++        print(f"✗ FAILED: Error with hue: {e}")
++        return False
++
++def test_multiindex_different_diag_kinds():
++    """Test that pairplot works with different diagonal plot kinds."""
++    data = {
++        ("A", "1"): np.random.rand(50),
++        ("A", "2"): np.random.rand(50),
++        ("B", "1"): np.random.rand(50),
++        ("B", "2"): np.random.rand(50),
++    }
++    df = pd.DataFrame(data)
++    
++    success = True
++    for diag_kind in ["hist", "kde"]:
++        try:
++            g = sns.pairplot(df, diag_kind=diag_kind)
++            plt.close('all')
++            print(f"✓ SUCCESS: MultiIndex pairplot with {diag_kind} diagonal works")
++        except Exception as e:
++            print(f"✗ FAILED: Error with {diag_kind} diagonal: {e}")
++            success = False
++    
++    return success
++
++if __name__ == "__main__":
++    print("Testing MultiIndex DataFrame pairplot fix...")
++    
++    test1 = test_multiindex_pairplot()
++    test2 = test_multiindex_pairplot_with_hue()
++    test3 = test_multiindex_different_diag_kinds()
++    
++    if all([test1, test2, test3]):
++        print("\n🎉 All MultiIndex pairplot tests passed!")
++    else:
++        print("\n❌ Some tests failed!")

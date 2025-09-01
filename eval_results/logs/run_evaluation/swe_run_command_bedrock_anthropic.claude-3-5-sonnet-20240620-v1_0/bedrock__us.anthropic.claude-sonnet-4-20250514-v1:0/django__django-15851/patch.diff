@@ -1,0 +1,246 @@
+diff --git a/demonstrate_fix.py b/demonstrate_fix.py
+new file mode 100644
+index 0000000000..d01cfa2d8e
+--- /dev/null
++++ b/demonstrate_fix.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++sys.path.insert(0, '.')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++import django
++django.setup()
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++print("=== Demonstrating the PostgreSQL dbshell parameter ordering fix ===\n")
++
++# Simulate the scenario from the PR description
++settings_dict = {
++    'NAME': 'some_database',
++    'USER': 'user',
++    'HOST': 'localhost',
++    'PORT': '5432'
++}
++
++# The parameters that would be passed via: ./manage.py dbshell -- -c "select * from some_table;"
++parameters = ['-c', 'select * from some_table;']
++
++print("Before fix (incorrect):")
++print("psql -U user -h localhost -p 5432 some_database -c 'select * from some_table;'")
++print("Result: psql would ignore the -c parameter because it comes after database name\n")
++
++args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++
++print("After fix (correct):")
++print(" ".join(args))
++print("Result: psql will properly execute the -c parameter because it comes before database name\n")
++
++print("✓ The fix ensures that PostgreSQL's psql receives parameters in the correct order!")
+diff --git a/django/db/backends/postgresql/client.py b/django/db/backends/postgresql/client.py
+index 4c9bd63546..3b5ddafaca 100644
+--- a/django/db/backends/postgresql/client.py
++++ b/django/db/backends/postgresql/client.py
+@@ -32,9 +32,9 @@ class DatabaseClient(BaseDatabaseClient):
+             args += ["-h", host]
+         if port:
+             args += ["-p", str(port)]
++        args.extend(parameters)
+         if dbname:
+             args += [dbname]
+-        args.extend(parameters)
+ 
+         env = {}
+         if passwd:
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..8f3934cab6
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++
++# Add the current directory to Python path so we can import Django modules
++sys.path.insert(0, '.')
++
++# Configure minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++# Configure Django
++django.setup()
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_parameter_ordering():
++    """Test that parameters come before database name in PostgreSQL client"""
++    
++    print("Testing PostgreSQL dbshell parameter ordering fix...")
++    
++    # Test case 1: Basic parameters
++    settings_dict = {
++        'NAME': 'test_database',
++        'USER': 'test_user',
++        'HOST': 'localhost',
++        'PORT': '5432'
++    }
++    parameters = ['-c', 'SELECT 1;']
++    
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    
++    print(f"Args: {args}")
++    
++    # Verify that parameters come before database name
++    db_name = 'test_database'
++    param = '-c'
++    
++    db_index = args.index(db_name)
++    param_index = args.index(param)
++    
++    if param_index < db_index:
++        print("✓ Test 1 PASSED: Parameters come before database name")
++    else:
++        print("✗ Test 1 FAILED: Parameters come after database name")
++        return False
++    
++    # Test case 2: Multiple parameters
++    parameters = ['-c', 'SELECT 1;', '--quiet', '--no-psqlrc']
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    
++    db_index = args.index(db_name)
++    param_indices = [i for i, arg in enumerate(args) if arg in parameters]
++    
++    if all(i < db_index for i in param_indices):
++        print("✓ Test 2 PASSED: Multiple parameters come before database name")
++    else:
++        print("✗ Test 2 FAILED: Some parameters come after database name")
++        return False
++    
++    # Test case 3: No database name (should use default 'postgres')
++    settings_dict_no_db = {'USER': 'test_user'}
++    parameters = ['-c', 'SELECT 1;']
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict_no_db, parameters)
++    
++    if 'postgres' in args:
++        db_index = args.index('postgres')
++        param_index = args.index('-c')
++        if param_index < db_index:
++            print("✓ Test 3 PASSED: Parameters come before default database name")
++        else:
++            print("✗ Test 3 FAILED: Parameters come after default database name")
++            return False
++    
++    print("\n🎉 All tests passed! The fix is working correctly.")
++    return True
++
++if __name__ == '__main__':
++    success = test_parameter_ordering()
++    sys.exit(0 if success else 1)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..76ee21e0a6
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_scenario(name, settings_dict, parameters):
++    print(f"\n=== {name} ===")
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    print("Args:", args)
++    
++    # Check that parameters come before database name (if both exist)
++    if parameters and settings_dict.get('NAME'):
++        db_name = settings_dict['NAME']
++        if db_name in args:
++            db_index = args.index(db_name)
++            param_indices = [i for i, arg in enumerate(args) if arg in parameters]
++            if param_indices:
++                max_param_index = max(param_indices)
++                if max_param_index < db_index:
++                    print("✓ Parameters correctly come before database name")
++                else:
++                    print("✗ Parameters incorrectly come after database name")
++
++# Test 1: Normal case with parameters
++test_scenario("Normal case with parameters", {
++    'NAME': 'test_db',
++    'USER': 'user',
++    'HOST': 'localhost',
++    'PORT': '5432'
++}, ['-c', 'SELECT 1;'])
++
++# Test 2: No parameters
++test_scenario("No parameters", {
++    'NAME': 'test_db',
++    'USER': 'user'
++}, [])
++
++# Test 3: No database name (should use default 'postgres')
++test_scenario("No database name", {
++    'USER': 'user'
++}, ['-c', 'SELECT 1;'])
++
++# Test 4: Multiple parameters
++test_scenario("Multiple parameters", {
++    'NAME': 'test_db',
++    'USER': 'user'
++}, ['-c', 'SELECT 1;', '--quiet'])
++
++# Test 5: Service connection (no dbname)
++test_scenario("Service connection", {
++    'OPTIONS': {'service': 'myservice'}
++}, ['-c', 'SELECT 1;'])
+diff --git a/test_dbshell_issue.py b/test_dbshell_issue.py
+new file mode 100644
+index 0000000000..7e5df46952
+--- /dev/null
++++ b/test_dbshell_issue.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the PostgreSQL dbshell parameter ordering issue
++from django.db.backends.postgresql.client import DatabaseClient
++
++# Mock settings similar to what Django would use
++settings_dict = {
++    'NAME': 'test_database',
++    'USER': 'test_user',
++    'HOST': 'localhost',
++    'PORT': '5432',
++    'OPTIONS': {}
++}
++
++# Test parameters that should come before the database name
++parameters = ['-c', 'SELECT 1;']
++
++# Get the current command args
++args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++
++print("Current args order:", args)
++print("Expected: parameters should come before database name")
++print("Issue: database name 'test_database' comes before parameters '-c', 'SELECT 1;'")
+diff --git a/tests/dbshell/test_postgresql.py b/tests/dbshell/test_postgresql.py
+index 02924d0bcc..53dedaca01 100644
+--- a/tests/dbshell/test_postgresql.py
++++ b/tests/dbshell/test_postgresql.py
+@@ -154,7 +154,7 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+     def test_parameters(self):
+         self.assertEqual(
+             self.settings_to_cmd_args_env({"NAME": "dbname"}, ["--help"]),
+-            (["psql", "dbname", "--help"], None),
++            (["psql", "--help", "dbname"], None),
+         )
+ 
+     @skipUnless(connection.vendor == "postgresql", "Requires a PostgreSQL connection")

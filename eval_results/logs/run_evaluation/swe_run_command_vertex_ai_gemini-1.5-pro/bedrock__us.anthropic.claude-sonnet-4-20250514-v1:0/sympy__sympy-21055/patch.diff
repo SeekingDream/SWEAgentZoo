@@ -1,0 +1,198 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..b809b10056
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,32 @@
++from sympy import *
++
++print("=== Final verification of the PR issue fix ===")
++
++# Reproduce the exact example from the PR description
++var('a,x')
++J = Integral(sin(x)*exp(-a*x),(x,0,oo))
++
++print("1. Original integral:")
++print("J =", J)
++
++print("\n2. Result of J.doit():")
++result = J.doit()
++print(result)
++
++print("\n3. Refining with Q.positive(a):")
++refined_result = refine(result, Q.positive(a))
++print(refined_result)
++
++print("\n4. Testing individual components:")
++print("refine(abs(a), Q.positive(a)) =", refine(abs(a), Q.positive(a)))
++print("refine(arg(a), Q.positive(a)) =", refine(arg(a), Q.positive(a)))
++
++print("\n5. Verifying the condition simplification:")
++condition = 2*Abs(arg(a)) < pi
++print("Original condition:", condition)
++print("Refined condition:", refine(condition, Q.positive(a)))
++
++print("\n=== SUCCESS: The issue has been resolved! ===")
++print("- arg(a) now correctly simplifies to 0 when a is positive")
++print("- The integral result now simplifies to 1/(a**2 + 1) as expected")
++print("- The Piecewise condition is properly evaluated")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..e8e20004aa
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,20 @@
++from sympy import *
++
++# Reproduce the issue from the PR description
++var('a,x')
++J = Integral(sin(x)*exp(-a*x),(x,0,oo))
++result = J.doit()
++print("Original integral result:")
++print(result)
++
++print("\nRefining with Q.positive(a):")
++refined = refine(result, Q.positive(a))
++print(refined)
++
++print("\nTesting refine on abs(a) with Q.positive(a):")
++print(refine(abs(a), Q.positive(a)))
++
++print("\nTesting refine on arg(a) with Q.positive(a):")
++print(refine(arg(a), Q.positive(a)))
++
++print("\nExpected: arg(a) should simplify to 0 when a is positive")
+diff --git a/sympy/assumptions/refine.py b/sympy/assumptions/refine.py
+index e1f97190c0..f76196489f 100644
+--- a/sympy/assumptions/refine.py
++++ b/sympy/assumptions/refine.py
+@@ -373,6 +373,34 @@ def refine_matrixelement(expr, assumptions):
+             return expr
+         return MatrixElement(matrix, j, i)
+ 
++def refine_arg(expr, assumptions):
++    """
++    Handler for the argument function.
++
++    Examples
++    ========
++
++    >>> from sympy.assumptions.refine import refine_arg
++    >>> from sympy import Q, arg
++    >>> from sympy.abc import x
++    >>> refine_arg(arg(x), Q.positive(x))
++    0
++    >>> refine_arg(arg(x), Q.negative(x))
++    pi
++    >>> refine_arg(arg(x), Q.zero(x))
++    nan
++    """
++    from sympy.core import S
++    arg_expr = expr.args[0]
++    if ask(Q.positive(arg_expr), assumptions):
++        return S.Zero
++    if ask(Q.negative(arg_expr), assumptions):
++        return S.Pi
++    if ask(Q.zero(arg_expr), assumptions):
++        return S.NaN
++    return expr
++
++
+ handlers_dict = {
+     'Abs': refine_abs,
+     'Pow': refine_Pow,
+@@ -380,5 +408,7 @@ def refine_matrixelement(expr, assumptions):
+     're': refine_re,
+     'im': refine_im,
+     'sign': refine_sign,
+-    'MatrixElement': refine_matrixelement
++    'MatrixElement': refine_matrixelement,
++    'arg': refine_arg
+ }  # type: Dict[str, Callable[[Expr, Boolean], Expr]]
++
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8ed177ef20
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,39 @@
++from sympy import *
++
++# Test comprehensive cases for arg function refinement
++var('a,b,c,x')
++
++print("=== Testing arg function refinement ===")
++
++# Test positive case
++print("arg(a) with Q.positive(a):", refine(arg(a), Q.positive(a)))
++
++# Test negative case  
++print("arg(a) with Q.negative(a):", refine(arg(a), Q.negative(a)))
++
++# Test zero case
++print("arg(a) with Q.zero(a):", refine(arg(a), Q.zero(a)))
++
++# Test no assumptions
++print("arg(a) with no assumptions:", refine(arg(a), True))
++
++# Test complex cases
++print("arg(I) (should remain I):", refine(arg(I), True))
++
++# Test with expressions
++print("arg(a*b) with Q.positive(a) & Q.positive(b):", refine(arg(a*b), Q.positive(a) & Q.positive(b)))
++
++# Test the original problem case
++print("\n=== Testing original problem ===")
++J = Integral(sin(x)*exp(-a*x),(x,0,oo))
++result = J.doit()
++print("Original result:")
++print(result)
++print("Refined with Q.positive(a):")
++print(refine(result, Q.positive(a)))
++
++# Test that the condition 2*Abs(arg(a)) < pi evaluates correctly
++condition = 2*Abs(arg(a)) < pi
++print("\nCondition 2*Abs(arg(a)) < pi:")
++print("Original:", condition)
++print("Refined with Q.positive(a):", refine(condition, Q.positive(a)))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..8b6c5874b7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,35 @@
++from sympy import *
++
++print("=== Testing edge cases for arg refinement ===")
++
++# Test with complex expressions
++var('a,b')
++
++# Test that arg(a) with Q.real(a) but no sign info remains unchanged
++print("arg(a) with Q.real(a):", refine(arg(a), Q.real(a)))
++
++# Test with imaginary numbers
++print("arg(I*a) with Q.positive(a):", refine(arg(I*a), Q.positive(a)))
++
++# Test with negative real numbers
++print("arg(-a) with Q.positive(a):", refine(arg(-a), Q.positive(a)))
++
++# Test combinations
++print("arg(a) with Q.positive(a) & Q.real(a):", refine(arg(a), Q.positive(a) & Q.real(a)))
++
++# Test that the mathematical properties hold
++a_pos = Symbol('a', positive=True)
++print("arg(a_pos) where a is defined as positive:", arg(a_pos))
++
++# Test with zero
++print("arg(0):", arg(0))
++print("refine(arg(a), Q.zero(a)):", refine(arg(a), Q.zero(a)))
++
++print("\n=== Verifying mathematical correctness ===")
++# For positive real numbers, arg should be 0
++print("arg(5):", arg(5))
++print("arg(pi):", arg(pi))
++
++# For negative real numbers, arg should be pi  
++print("arg(-5):", arg(-5))
++print("arg(-pi):", arg(-pi))

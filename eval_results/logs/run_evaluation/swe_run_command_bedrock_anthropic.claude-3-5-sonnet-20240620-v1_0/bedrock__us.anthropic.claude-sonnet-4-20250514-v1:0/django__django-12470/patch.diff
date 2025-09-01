@@ -1,0 +1,270 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 92213a4e67..8c941f8f18 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -727,7 +727,7 @@ class SQLCompiler:
+                     results.append((item, False))
+                     continue
+                 results.extend(self.find_ordering_name(item, opts, alias,
+-                                                       order, already_seen))
++                                                       default_order, already_seen))
+             return results
+         targets, alias, _ = self.query.trim_joins(targets, joins, path)
+         return [(OrderBy(transform_function(t, alias), descending=descending), False) for t in targets]
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..0c83b376d4
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,52 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Parent(models.Model):
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++class Child(Parent):
++    class Meta:
++        app_label = '__main__'
++
++# Now test the query generation
++print("Parent._meta.ordering:")
++print(Parent._meta.ordering)
++print()
++print("Child._meta.ordering:")
++print(Child._meta.ordering)
++print()
++
++# Check the query that would be generated
++queryset = Child.objects.all()
++print("Child.objects.all().query:")
++print(queryset.query)
++print()
++
++# Let's also check the ordering on the queryset
++print("Child.objects.all().query.order_by:")
++print(queryset.query.order_by)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..070f9c5c0e
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,109 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Test case 1: Basic inheritance with -pk ordering
++class Parent1(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++class Child1(Parent1):
++    class Meta:
++        app_label = '__main__'
++
++# Test case 2: Multiple levels of inheritance
++class GrandParent(models.Model):
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++class Parent2(GrandParent):
++    class Meta:
++        app_label = '__main__'
++
++class Child2(Parent2):
++    class Meta:
++        app_label = '__main__'
++
++# Test case 3: Ordering by a regular field (descending)
++class Parent3(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["-name"]
++        app_label = '__main__'
++
++class Child3(Parent3):
++    class Meta:
++        app_label = '__main__'
++
++# Test case 4: Ordering by a regular field (ascending)
++class Parent4(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["name"]
++        app_label = '__main__'
++
++class Child4(Parent4):
++    class Meta:
++        app_label = '__main__'
++
++# Test case 5: Multiple ordering fields
++class Parent5(models.Model):
++    name = models.CharField(max_length=100)
++    created_at = models.DateTimeField(auto_now_add=True)
++    class Meta:
++        ordering = ["-created_at", "name"]
++        app_label = '__main__'
++
++class Child5(Parent5):
++    class Meta:
++        app_label = '__main__'
++
++print("=== Test Case 1: Basic -pk inheritance ===")
++print("Child1.objects.all().query:")
++print(Child1.objects.all().query)
++print()
++
++print("=== Test Case 2: Multiple inheritance levels ===")
++print("Child2.objects.all().query:")
++print(Child2.objects.all().query)
++print()
++
++print("=== Test Case 3: Regular field descending ===")
++print("Child3.objects.all().query:")
++print(Child3.objects.all().query)
++print()
++
++print("=== Test Case 4: Regular field ascending ===")
++print("Child4.objects.all().query:")
++print(Child4.objects.all().query)
++print()
++
++print("=== Test Case 5: Multiple ordering fields ===")
++print("Child5.objects.all().query:")
++print(Child5.objects.all().query)
++print()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..70162eb4c7
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,78 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Edge case 1: Child overrides parent ordering
++class ParentWithOrdering(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++class ChildWithOwnOrdering(ParentWithOrdering):
++    class Meta:
++        ordering = ["name"]  # Override parent ordering
++        app_label = '__main__'
++
++# Edge case 2: Parent has no ordering, child has ordering
++class ParentNoOrdering(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = '__main__'
++
++class ChildWithOrdering(ParentNoOrdering):
++    class Meta:
++        ordering = ["-name"]
++        app_label = '__main__'
++
++# Edge case 3: Explicit queryset ordering should override meta ordering
++class ParentExplicitTest(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        ordering = ["-pk"]
++        app_label = '__main__'
++
++class ChildExplicitTest(ParentExplicitTest):
++    class Meta:
++        app_label = '__main__'
++
++print("=== Edge Case 1: Child overrides parent ordering ===")
++print("ChildWithOwnOrdering.objects.all().query:")
++print(ChildWithOwnOrdering.objects.all().query)
++print()
++
++print("=== Edge Case 2: Parent has no ordering, child has ordering ===")
++print("ChildWithOrdering.objects.all().query:")
++print(ChildWithOrdering.objects.all().query)
++print()
++
++print("=== Edge Case 3: Explicit queryset ordering ===")
++print("ChildExplicitTest.objects.order_by('name').query:")
++print(ChildExplicitTest.objects.order_by('name').query)
++print()
++
++print("ChildExplicitTest.objects.order_by('-name').query:")
++print(ChildExplicitTest.objects.order_by('-name').query)
++print()

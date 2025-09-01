@@ -1,0 +1,64 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index 7d226955d5..2a1349eb59 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -90,7 +90,25 @@ class DeconstructableSerializer(BaseSerializer):
+ 
+     @staticmethod
+     def _serialize_path(path):
+-        module, name = path.rsplit(".", 1)
++        # Handle inner classes by finding the actual module boundary
++        parts = path.split(".")
++        
++        # Try to find the module boundary by checking if parts form a valid module
++        # We work backwards from the full path
++        for i in range(len(parts) - 1, 0, -1):
++            potential_module = ".".join(parts[:i])
++            try:
++                __import__(potential_module)
++                # Found the module boundary
++                module = potential_module
++                name = ".".join(parts[i:])
++                break
++            except ImportError:
++                continue
++        else:
++            # Fallback to original behavior if we cannot determine module boundary
++            module, name = path.rsplit(".", 1)
++        
+         if module == "django.db.models":
+             imports = {"from django.db import models"}
+             name = "models.%s" % name
+@@ -143,9 +161,9 @@ class FunctionTypeSerializer(BaseSerializer):
+         if getattr(self.value, "__self__", None) and isinstance(self.value.__self__, type):
+             klass = self.value.__self__
+             module = klass.__module__
+-            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {"import %s" % module}
++            return "%s.%s.%s" % (module, klass.__name__, getattr(self.value, "__qualname__", self.value.__name__)), {"import %s" % module}
+         # Further error checking
+-        if self.value.__name__ == '<lambda>':
++        if getattr(self.value, "__qualname__", self.value.__name__) == '<lambda>':
+             raise ValueError("Cannot serialize function: lambda")
+         if self.value.__module__ is None:
+             raise ValueError("Cannot serialize function %r: No module" % self.value)
+@@ -156,7 +174,7 @@ class FunctionTypeSerializer(BaseSerializer):
+             return '%s.%s' % (module_name, self.value.__qualname__), {'import %s' % self.value.__module__}
+ 
+         raise ValueError(
+-            'Could not find function %s in %s.\n' % (self.value.__name__, module_name)
++            'Could not find function %s in %s.\n' % (getattr(self.value, "__qualname__", self.value.__name__), module_name)
+         )
+ 
+ 
+@@ -267,9 +285,9 @@ class TypeSerializer(BaseSerializer):
+         if hasattr(self.value, "__module__"):
+             module = self.value.__module__
+             if module == builtins.__name__:
+-                return self.value.__name__, set()
++                return getattr(self.value, "__qualname__", self.value.__name__), set()
+             else:
+-                return "%s.%s" % (module, self.value.__name__), {"import %s" % module}
++                return "%s.%s" % (module, getattr(self.value, "__qualname__", self.value.__name__)), {"import %s" % module}
+ 
+ 
+ class UUIDSerializer(BaseSerializer):

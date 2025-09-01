@@ -1,0 +1,205 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 00000000..9c9011aa
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,48 @@
++import numpy as np
++import xarray as xr
++import pandas as pd
++
++print("=== Comprehensive Test ===")
++
++# Test 1: Original issue - Dataset.update with dask arrays
++print("Test 1: Dataset.update with dask arrays")
++foo = xr.DataArray(np.random.randn(3, 3), dims=("x", "y")).chunk()
++ds = xr.Dataset({"foo": foo, "bar": ("x", [1, 2, 3])})
++update_dict = {"foo": (("x", "y"), ds.foo[1:, :]), "bar": ("x", ds.bar[1:])}
++ds.update(update_dict)
++print(f"✓ ds.foo is dask array: {hasattr(ds.foo.data, 'chunks')}")
++
++# Test 2: Dataset constructor with tuple format
++print("\nTest 2: Dataset constructor with tuple format")
++import dask.array as da
++x = da.random.randint(1, 10, size=(100, 25))
++ds1 = xr.Dataset(dict(a=xr.DataArray(x, dims=('x', 'y'))))
++ds2 = xr.Dataset(dict(a=(('x', 'y'), ds1.a)))
++print(f"✓ ds2.a is dask array: {hasattr(ds2.a.data, 'chunks')}")
++
++# Test 3: Regular numpy arrays should still work
++print("\nTest 3: Regular numpy arrays")
++np_data = np.random.randn(3, 3)
++ds3 = xr.Dataset(dict(c=(('x', 'y'), np_data)))
++print(f"✓ ds3.c is numpy array: {isinstance(ds3.c.data, np.ndarray)}")
++
++# Test 4: Pandas objects should still work
++print("\nTest 4: Pandas objects")
++pd_series = pd.Series([1, 2, 3])
++ds4 = xr.Dataset(dict(d=(('x',), pd_series)))
++print(f"✓ ds4.d works: {ds4.d.values.tolist() == [1, 2, 3]}")
++
++# Test 5: Mixed update with different data types
++print("\nTest 5: Mixed update")
++ds5 = xr.Dataset({"a": (("x",), [1, 2, 3])})
++dask_arr = da.from_array(np.array([4, 5]), chunks=1)
++numpy_arr = np.array([6, 7])
++mixed_update = {
++    "b": (("y",), xr.DataArray(dask_arr, dims=["y"])),
++    "c": (("z",), numpy_arr)
++}
++ds5.update(mixed_update)
++print(f"✓ ds5.b is dask array: {hasattr(ds5.b.data, 'chunks')}")
++print(f"✓ ds5.c is numpy array: {isinstance(ds5.c.data, np.ndarray)}")
++
++print("\n✓ All tests passed!")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 00000000..a1196f36
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,22 @@
++import numpy as np
++import xarray as xr
++import dask.array as da
++from xarray.core.variable import as_compatible_data, NON_NUMPY_SUPPORTED_ARRAY_TYPES
++from xarray.core.pycompat import dask_array_type
++
++print("=== Debug Info ===")
++
++# Create a chunked dask DataArray
++foo = xr.DataArray(np.random.randn(3, 3), dims=("x", "y")).chunk()
++sliced_foo = foo[1:, :]
++
++print(f"Original foo data type: {type(foo.data)}")
++print(f"Sliced foo data type: {type(sliced_foo.data)}")
++print(f"dask_array_type: {dask_array_type}")
++print(f"NON_NUMPY_SUPPORTED_ARRAY_TYPES: {NON_NUMPY_SUPPORTED_ARRAY_TYPES}")
++print(f"Is sliced_foo.data instance of dask_array_type: {isinstance(sliced_foo.data, dask_array_type)}")
++print(f"Is sliced_foo.data instance of NON_NUMPY_SUPPORTED_ARRAY_TYPES: {isinstance(sliced_foo.data, NON_NUMPY_SUPPORTED_ARRAY_TYPES)}")
++
++# Test as_compatible_data directly
++result = as_compatible_data(sliced_foo.data)
++print(f"as_compatible_data result type: {type(result)}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..16d542c5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,36 @@
++import numpy as np
++import xarray as xr
++import dask.array as da
++
++print("=== Reproducing the issue ===")
++
++# Create a chunked dask DataArray
++foo = xr.DataArray(np.random.randn(3, 3), dims=("x", "y")).chunk()
++print(f"foo is chunked: {hasattr(foo.data, 'chunks')}")
++print(f"foo data type: {type(foo.data)}")
++
++# Create dataset
++ds = xr.Dataset({"foo": foo, "bar": ("x", [1, 2, 3])})
++print(f"ds.foo is chunked: {hasattr(ds.foo.data, 'chunks')}")
++print(f"ds.foo data type: {type(ds.foo.data)}")
++
++# Create update dict
++update_dict = {"foo": (("x", "y"), ds.foo[1:, :]), "bar": ("x", ds.bar[1:])}
++print(f"update_dict foo is chunked: {hasattr(update_dict['foo'][1].data, 'chunks')}")
++print(f"update_dict foo data type: {type(update_dict['foo'][1].data)}")
++
++# Update the dataset
++ds.update(update_dict)
++print(f"After update - ds.foo is chunked: {hasattr(ds.foo.data, 'chunks')}")
++print(f"After update - ds.foo data type: {type(ds.foo.data)}")
++
++print("\n=== Testing the second issue ===")
++
++# Test the second issue mentioned in the PR
++x = da.random.randint(1, 10, size=(100, 25))
++ds1 = xr.Dataset(dict(a=xr.DataArray(x, dims=('x', 'y'))))
++print(f"ds1.a data type: {type(ds1.a.data)}")
++
++# Recreate the dataset with the same array, but also redefine the dimensions
++ds2 = xr.Dataset(dict(a=(('x', 'y'), ds1.a)))
++print(f"ds2.a data type: {type(ds2.a.data)}")
+diff --git a/test_variable_constructor.py b/test_variable_constructor.py
+new file mode 100644
+index 00000000..61ed31fd
+--- /dev/null
++++ b/test_variable_constructor.py
+@@ -0,0 +1,20 @@
++import numpy as np
++import xarray as xr
++from xarray.core.variable import Variable
++
++# Create a chunked dask DataArray
++foo = xr.DataArray(np.random.randn(3, 3), dims=("x", "y")).chunk()
++sliced_foo = foo[1:, :]
++
++print(f"Sliced foo data type: {type(sliced_foo.data)}")
++
++# Test what happens when we pass a DataArray to Variable constructor
++try:
++    var = Variable(("x", "y"), sliced_foo)
++    print(f"Variable from DataArray in constructor: {type(var.data)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test what happens when we pass the data directly
++var2 = Variable(("x", "y"), sliced_foo.data)
++print(f"Variable from data directly: {type(var2.data)}")
+diff --git a/trace_issue.py b/trace_issue.py
+new file mode 100644
+index 00000000..d4b4f870
+--- /dev/null
++++ b/trace_issue.py
+@@ -0,0 +1,31 @@
++import numpy as np
++import xarray as xr
++import dask.array as da
++from xarray.core.variable import Variable, as_variable
++
++print("=== Tracing the issue ===")
++
++# Create a chunked dask DataArray
++foo = xr.DataArray(np.random.randn(3, 3), dims=("x", "y")).chunk()
++ds = xr.Dataset({"foo": foo, "bar": ("x", [1, 2, 3])})
++
++print(f"Original ds.foo data type: {type(ds.foo.data)}")
++
++# Create the sliced data
++sliced_foo = ds.foo[1:, :]
++print(f"Sliced foo data type: {type(sliced_foo.data)}")
++
++# Test creating a Variable directly from the sliced data
++var_from_sliced = Variable(("x", "y"), sliced_foo.data)
++print(f"Variable from sliced data type: {type(var_from_sliced.data)}")
++
++# Test creating a Variable from the tuple format (this is what update does)
++tuple_data = (("x", "y"), sliced_foo)
++print(f"Tuple data[1] type: {type(tuple_data[1].data)}")
++
++var_from_tuple = as_variable(tuple_data)
++print(f"Variable from tuple data type: {type(var_from_tuple.data)}")
++
++# Test creating Variable from DataArray directly
++var_from_dataarray = as_variable(sliced_foo)
++print(f"Variable from DataArray data type: {type(var_from_dataarray.data)}")
+diff --git a/xarray/core/variable.py b/xarray/core/variable.py
+index 64c1895d..bc98d068 100644
+--- a/xarray/core/variable.py
++++ b/xarray/core/variable.py
+@@ -218,7 +218,12 @@ def as_compatible_data(data, fastpath=False):
+         data = np.timedelta64(getattr(data, "value", data), "ns")
+ 
+     # we don't want nested self-described arrays
+-    data = getattr(data, "values", data)
++    # Check if this is a DataArray and extract its data to preserve dask arrays
++    from .dataarray import DataArray
++    if isinstance(data, DataArray):
++        data = data.data
++    else:
++        data = getattr(data, "values", data)
+ 
+     if isinstance(data, np.ma.MaskedArray):
+         mask = np.ma.getmaskarray(data)

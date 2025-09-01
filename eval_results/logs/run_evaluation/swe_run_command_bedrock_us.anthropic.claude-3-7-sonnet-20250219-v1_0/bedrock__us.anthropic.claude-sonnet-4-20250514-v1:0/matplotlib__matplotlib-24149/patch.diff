@@ -1,0 +1,145 @@
+diff --git a/lib/matplotlib/cbook/__init__.py b/lib/matplotlib/cbook/__init__.py
+index 34c6ddb861..68801c09af 100644
+--- a/lib/matplotlib/cbook/__init__.py
++++ b/lib/matplotlib/cbook/__init__.py
+@@ -1746,7 +1746,15 @@ def _safe_first_finite(obj, *, skip_nonfinite=True):
+         raise RuntimeError("matplotlib does not "
+                            "support generators as input")
+     else:
+-        return next(val for val in obj if safe_isfinite(val))
++        try:
++            return next(val for val in obj if safe_isfinite(val))
++        except StopIteration:
++            # No finite values found, return the first element if available
++            try:
++                return next(iter(obj))
++            except StopIteration:
++                # Empty input - this should be handled upstream
++                raise StopIteration("No values found in input")
+ 
+ 
+ def sanitize_sequence(data):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..8b77c6bfe0
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,26 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++print("Testing ax.bar with all-nan data...")
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([np.nan], [np.nan])
++    print("SUCCESS: ax.bar([np.nan], [np.nan]) worked")
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\nTesting edge cases...")
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([np.nan], [0])
++    print("SUCCESS: ax.bar([np.nan], [0]) worked")
++except Exception as e:
++    print(f"ERROR: ax.bar([np.nan], [0]) failed: {type(e).__name__}: {e}")
++
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([0], [np.nan])
++    print("SUCCESS: ax.bar([0], [np.nan]) worked")
++except Exception as e:
++    print(f"ERROR: ax.bar([0], [np.nan]) failed: {type(e).__name__}: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..1a6cd668b5
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,54 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++print("Testing comprehensive edge cases...")
++
++# Test 1: Original failing case
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([np.nan], [np.nan])
++    print("✓ ax.bar([np.nan], [np.nan]) works")
++except Exception as e:
++    print(f"✗ ax.bar([np.nan], [np.nan]) failed: {e}")
++
++# Test 2: Multiple NaN values
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([np.nan, np.nan], [np.nan, np.nan])
++    print("✓ ax.bar([np.nan, np.nan], [np.nan, np.nan]) works")
++except Exception as e:
++    print(f"✗ ax.bar([np.nan, np.nan], [np.nan, np.nan]) failed: {e}")
++
++# Test 3: Mixed NaN and finite values
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([np.nan, 1, 2], [1, np.nan, 3])
++    print("✓ ax.bar([np.nan, 1, 2], [1, np.nan, 3]) works")
++except Exception as e:
++    print(f"✗ ax.bar([np.nan, 1, 2], [1, np.nan, 3]) failed: {e}")
++
++# Test 4: Normal case (should still work)
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([1, 2, 3], [4, 5, 6])
++    print("✓ ax.bar([1, 2, 3], [4, 5, 6]) works")
++except Exception as e:
++    print(f"✗ ax.bar([1, 2, 3], [4, 5, 6]) failed: {e}")
++
++# Test 5: Empty arrays
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([], [])
++    print("✓ ax.bar([], []) works")
++except Exception as e:
++    print(f"✗ ax.bar([], []) failed: {e}")
++
++# Test 6: Single finite values
++try:
++    f, ax = plt.subplots()
++    result = ax.bar([1], [2])
++    print("✓ ax.bar([1], [2]) works")
++except Exception as e:
++    print(f"✗ ax.bar([1], [2]) failed: {e}")
++
++print("All tests completed!")
+diff --git a/test_seaborn_case.py b/test_seaborn_case.py
+new file mode 100644
+index 0000000000..17fb5af2f1
+--- /dev/null
++++ b/test_seaborn_case.py
+@@ -0,0 +1,26 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++print("Testing seaborn-like phantom bar case...")
++
++# This simulates what seaborn does - creates a phantom bar to trip the color cycle
++try:
++    f, ax = plt.subplots()
++    # Create phantom bar with NaN data
++    phantom_bar = ax.bar([np.nan], [np.nan])
++    print("✓ Phantom bar created successfully")
++    
++    # Remove the phantom bar (what seaborn would do)
++    phantom_bar.remove()
++    print("✓ Phantom bar removed successfully")
++    
++    # Now create real bars
++    real_bars = ax.bar([1, 2, 3], [4, 5, 6])
++    print("✓ Real bars created successfully")
++    
++    print("✓ Seaborn-like workflow completed successfully!")
++    
++except Exception as e:
++    print(f"✗ Seaborn-like workflow failed: {e}")
++    import traceback
++    traceback.print_exc()

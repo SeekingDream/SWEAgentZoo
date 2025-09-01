@@ -1,0 +1,278 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..be43eb4837
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python3
++
++# Set up minimal Django environment
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the issue
++from django.db import models
++from django.db.models import Q, Exists
++
++# Create a simple model for testing
++class Product(models.Model):
++    name = models.CharField(max_length=100)
++    price = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test various combinations
++print("=== Testing & operator ===")
++
++print("1. Exists(...) & Q()...")
++try:
++    result1 = Exists(Product.objects.all()) & Q()
++    print("SUCCESS:", result1)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n2. Q() & Exists(...)...")
++try:
++    result2 = Q() & Exists(Product.objects.all())
++    print("SUCCESS:", result2)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n3. Exists(...) & Q(name='test')...")
++try:
++    result3 = Exists(Product.objects.all()) & Q(name='test')
++    print("SUCCESS:", result3)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n4. Q(name='test') & Exists(...)...")
++try:
++    result4 = Q(name='test') & Exists(Product.objects.all())
++    print("SUCCESS:", result4)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n=== Testing | operator ===")
++
++print("5. Exists(...) | Q()...")
++try:
++    result5 = Exists(Product.objects.all()) | Q()
++    print("SUCCESS:", result5)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n6. Q() | Exists(...)...")
++try:
++    result6 = Q() | Exists(Product.objects.all())
++    print("SUCCESS:", result6)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n7. Exists(...) | Q(name='test')...")
++try:
++    result7 = Exists(Product.objects.all()) | Q(name='test')
++    print("SUCCESS:", result7)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n8. Q(name='test') | Exists(...)...")
++try:
++    result8 = Q(name='test') | Exists(Product.objects.all())
++    print("SUCCESS:", result8)
++except Exception as e:
++    print("ERROR:", e)
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index ffc3a7fda5..8b4ccceaf4 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -137,11 +137,15 @@ class Combinable:
+         return self._combine(other, self.POW, True)
+ 
+     def __rand__(self, other):
++        if getattr(self, 'conditional', False) and getattr(other, 'conditional', False):
++            return Q(other) & Q(self)
+         raise NotImplementedError(
+             "Use .bitand() and .bitor() for bitwise logical operations."
+         )
+ 
+     def __ror__(self, other):
++        if getattr(self, 'conditional', False) and getattr(other, 'conditional', False):
++            return Q(other) | Q(self)
+         raise NotImplementedError(
+             "Use .bitand() and .bitor() for bitwise logical operations."
+         )
+diff --git a/django/db/models/query_utils.py b/django/db/models/query_utils.py
+index c957ffa564..1f3f6fa5ac 100644
+--- a/django/db/models/query_utils.py
++++ b/django/db/models/query_utils.py
+@@ -41,8 +41,16 @@ class Q(tree.Node):
+ 
+     def _combine(self, other, conn):
+         if not isinstance(other, Q):
+-            raise TypeError(other)
+-
++            # Check if other is a conditional expression (like Exists)
++            if hasattr(other, 'conditional') and getattr(other, 'conditional', False):
++                # Create a new Q object and add both expressions
++                obj = type(self)()
++                obj.connector = conn
++                obj.add(self, conn)
++                obj.add(other, conn)
++                return obj
++            else:
++                raise TypeError(other)
+         # If the other Q() is empty, ignore it and just use `self`.
+         if not other:
+             _, args, kwargs = self.deconstruct()
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..61e6598bbe
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++
++# Set up minimal Django environment
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, Exists, Case, When, Value
++
++class Product(models.Model):
++    name = models.CharField(max_length=100)
++    price = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test with multiple Exists objects
++print("=== Testing multiple Exists objects ===")
++
++print("1. Exists(...) & Exists(...)...")
++try:
++    result1 = Exists(Product.objects.filter(name='A')) & Exists(Product.objects.filter(name='B'))
++    print("SUCCESS:", result1)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n2. Q() & Exists(...) & Exists(...)...")
++try:
++    result2 = Q() & Exists(Product.objects.filter(name='A')) & Exists(Product.objects.filter(name='B'))
++    print("SUCCESS:", result2)
++except Exception as e:
++    print("ERROR:", e)
++
++# Test with Case/When (which should NOT work since they don't have conditional=True)
++print("\n=== Testing non-conditional expressions ===")
++
++print("3. Q() & Case(When(...))...")
++try:
++    case_expr = Case(When(name='test', then=Value(True)), default=Value(False))
++    result3 = Q() & case_expr
++    print("SUCCESS:", result3)
++except Exception as e:
++    print("ERROR (expected):", type(e).__name__)
++
++print("\n4. Testing that regular expressions still fail...")
++try:
++    from django.db.models import F
++    result4 = Q() & F('name')
++    print("SUCCESS (unexpected):", result4)
++except Exception as e:
++    print("ERROR (expected):", type(e).__name__)
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..5b8245bbfe
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python3
++
++# Set up minimal Django environment
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the issue
++from django.db import models
++from django.db.models import Q, Exists
++
++# Create a simple model for testing
++class Product(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue
++print("Testing Exists(...) & Q()...")
++try:
++    result1 = Exists(Product.objects.all()) & Q()
++    print("SUCCESS:", result1)
++except Exception as e:
++    print("ERROR:", e)
++
++print("\nTesting Q() & Exists(...)...")
++try:
++    result2 = Q() & Exists(Product.objects.all())
++    print("SUCCESS:", result2)
++except Exception as e:
++    print("ERROR:", e)

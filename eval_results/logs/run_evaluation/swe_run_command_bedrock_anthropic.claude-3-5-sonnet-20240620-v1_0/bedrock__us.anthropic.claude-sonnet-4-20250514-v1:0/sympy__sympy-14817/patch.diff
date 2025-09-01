@@ -1,0 +1,337 @@
+diff --git a/analyze_matrixsymbol.py b/analyze_matrixsymbol.py
+new file mode 100644
+index 0000000000..837cea83cf
+--- /dev/null
++++ b/analyze_matrixsymbol.py
+@@ -0,0 +1,39 @@
++from sympy import MatrixSymbol, Mul, S
++from sympy.abc import n
++
++# Let's understand the structure of MatrixSymbol
++x = MatrixSymbol('x', n, n)
++y = MatrixSymbol('y*', n, n)
++neg_y = -y
++
++print("MatrixSymbol x:")
++print("  x =", x)
++print("  x.args =", x.args)
++print("  type(x.args[0]) =", type(x.args[0]))
++
++print("\nMatrixSymbol y*:")
++print("  y =", y)
++print("  y.args =", y.args)
++print("  type(y.args[0]) =", type(y.args[0]))
++
++print("\nNegative MatrixSymbol -y*:")
++print("  -y =", neg_y)
++print("  (-y).args =", neg_y.args)
++print("  type((-y)) =", type(neg_y))
++
++# Let's see what happens with a coefficient
++coeff_y = 2 * y
++print("\nCoefficient * MatrixSymbol:")
++print("  2*y =", coeff_y)
++print("  (2*y).args =", coeff_y.args)
++print("  type(2*y) =", type(coeff_y))
++
++neg_coeff_y = -2 * y
++print("\nNegative coefficient * MatrixSymbol:")
++print("  -2*y =", neg_coeff_y)
++print("  (-2*y).args =", neg_coeff_y.args)
++print("  type(-2*y) =", type(neg_coeff_y))
++
++if hasattr(neg_coeff_y, 'args') and len(neg_coeff_y.args) > 0:
++    print("  (-2*y).args[0] =", neg_coeff_y.args[0])
++    print("  S((-2*y).args[0]).is_negative =", S(neg_coeff_y.args[0]).is_negative)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..77776f0335
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,15 @@
++from sympy import MatrixSymbol, pprint
++from sympy.abc import n
++
++# This should cause the error
++try:
++    x = MatrixSymbol('x', n, n)
++    y = MatrixSymbol('y*', n, n)
++    expr = x + y
++    print("Expression created successfully:", expr)
++    print("Now trying to pretty print...")
++    pprint(expr)
++    print("Pretty print successful!")
++except Exception as e:
++    print("Error occurred:", type(e).__name__)
++    print("Error message:", str(e))
+diff --git a/sympy/printing/pretty/pretty.py b/sympy/printing/pretty/pretty.py
+index 0545797d5f..d74a9d23a2 100644
+--- a/sympy/printing/pretty/pretty.py
++++ b/sympy/printing/pretty/pretty.py
+@@ -825,9 +825,9 @@ def _print_MatAdd(self, expr):
+             if s is None:
+                 s = pform     # First element
+             else:
+-                if S(item.args[0]).is_negative:
+-                    s = prettyForm(*stringPict.next(s, ' '))
+-                    pform = self._print(item)
++                from sympy.matrices.expressions.matmul import MatMul
++                if isinstance(item, MatMul) and len(item.args) > 0 and hasattr(item.args[0], "is_negative") and item.args[0].is_negative:
++                    s = prettyForm(*stringPict.next(s, " "))
+                 else:
+                     s = prettyForm(*stringPict.next(s, ' + '))
+                 s = prettyForm(*stringPict.next(s, pform))
+diff --git a/test_args_order.py b/test_args_order.py
+new file mode 100644
+index 0000000000..433961ccd1
+--- /dev/null
++++ b/test_args_order.py
+@@ -0,0 +1,18 @@
++from sympy import MatrixSymbol, pprint, S
++from sympy.abc import n
++
++x = MatrixSymbol('x', n, n)
++y = MatrixSymbol('y', n, n)
++
++# Create expressions and check their args order
++expr1 = x + y
++expr2 = x + (-y)
++expr3 = x + (-2*y)
++
++print("Testing args order and formatting...")
++
++for i, expr in enumerate([expr1, expr2, expr3], 1):
++    print(f"\nExpression {i}: {expr}")
++    print(f"Args: {expr.args}")
++    print("Pretty print:")
++    pprint(expr)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..2b3b3d5c5f
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,32 @@
++from sympy import MatrixSymbol, pprint, S
++from sympy.abc import n
++
++print("Testing comprehensive MatAdd pretty printing...")
++
++# Test cases
++x = MatrixSymbol('x', n, n)
++y = MatrixSymbol('y*', n, n)  # This was the problematic case
++z = MatrixSymbol('z', n, n)
++
++test_cases = [
++    ("Simple addition with special chars", x + y),
++    ("Addition with negative", x + (-y)),
++    ("Addition with negative coefficient", x + (-2*y)),
++    ("Addition with positive coefficient", x + (3*y)),
++    ("Multiple terms", x + y + z),
++    ("Mixed coefficients", x + (-2*y) + (3*z)),
++    ("Fractional coefficient", x + (S(1)/2 * y)),
++    ("Negative fractional", x + (-S(1)/2 * y)),
++]
++
++for description, expr in test_cases:
++    print(f"\n{description}:")
++    print(f"Expression: {expr}")
++    try:
++        print("Pretty print:")
++        pprint(expr)
++        print("✓ Success")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..8ed2f46e97
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,49 @@
++from sympy import MatrixSymbol, pprint, S
++from sympy.abc import n
++
++print("Final verification test...")
++
++# Test the original issue
++x = MatrixSymbol('x', n, n)
++y_star = MatrixSymbol('y*', n, n)
++
++print("1. Original issue (should work now):")
++try:
++    expr = x + y_star
++    print(f"   {expr}")
++    pprint(expr)
++    print("   ✓ Success")
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++
++print("\n2. With negative coefficient:")
++try:
++    expr = x + (-2*y_star)
++    print(f"   {expr}")
++    pprint(expr)
++    print("   ✓ Success")
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++
++print("\n3. Multiple matrix symbols with special characters:")
++try:
++    a_star = MatrixSymbol('a*', n, n)
++    b_plus = MatrixSymbol('b+', n, n)
++    c_minus = MatrixSymbol('c-', n, n)
++    expr = a_star + b_plus + c_minus
++    print(f"   {expr}")
++    pprint(expr)
++    print("   ✓ Success")
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++
++print("\n4. Mixed with negative coefficients:")
++try:
++    expr = a_star + (-3*b_plus) + (2*c_minus)
++    print(f"   {expr}")
++    pprint(expr)
++    print("   ✓ Success")
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++
++print("\nAll verification tests completed!")
+diff --git a/test_negative_detection.py b/test_negative_detection.py
+new file mode 100644
+index 0000000000..e31ebad88a
+--- /dev/null
++++ b/test_negative_detection.py
+@@ -0,0 +1,30 @@
++from sympy import MatrixSymbol, S, Mul
++from sympy.abc import n
++
++x = MatrixSymbol('x', n, n)
++y = MatrixSymbol('y*', n, n)
++
++# Test different cases
++cases = [
++    ('plain MatrixSymbol', y),
++    ('negative MatrixSymbol', -y),
++    ('positive coefficient', 2*y),
++    ('negative coefficient', -2*y),
++    ('fractional negative', -S(1)/2 * y)
++]
++
++for name, expr in cases:
++    print(f"\n{name}: {expr}")
++    print(f"  type: {type(expr)}")
++    print(f"  args: {expr.args}")
++    
++    # Check if it's a Mul and has negative coefficient
++    if hasattr(expr, 'is_Mul') and expr.is_Mul:
++        print(f"  is_Mul: True")
++        if len(expr.args) > 0:
++            coeff = expr.args[0]
++            print(f"  first arg: {coeff}")
++            print(f"  first arg is_negative: {coeff.is_negative}")
++    else:
++        print(f"  is_Mul: False")
++        print(f"  is_negative: {getattr(expr, 'is_negative', 'N/A')}")
+diff --git a/test_negative_detection2.py b/test_negative_detection2.py
+new file mode 100644
+index 0000000000..2cea4f66a4
+--- /dev/null
++++ b/test_negative_detection2.py
+@@ -0,0 +1,36 @@
++from sympy import MatrixSymbol, S, Mul
++from sympy.matrices.expressions.matmul import MatMul
++from sympy.abc import n
++
++x = MatrixSymbol('x', n, n)
++y = MatrixSymbol('y*', n, n)
++
++# Test different cases
++cases = [
++    ('plain MatrixSymbol', y),
++    ('negative MatrixSymbol', -y),
++    ('positive coefficient', 2*y),
++    ('negative coefficient', -2*y),
++    ('fractional negative', -S(1)/2 * y)
++]
++
++def has_negative_coefficient(expr):
++    """Check if matrix expression has a negative leading coefficient"""
++    if isinstance(expr, MatMul) and len(expr.args) > 0:
++        first_arg = expr.args[0]
++        # Check if first argument is a number and is negative
++        if hasattr(first_arg, 'is_negative') and first_arg.is_negative:
++            return True
++    return False
++
++for name, expr in cases:
++    print(f"\n{name}: {expr}")
++    print(f"  type: {type(expr)}")
++    print(f"  isinstance(MatMul): {isinstance(expr, MatMul)}")
++    if isinstance(expr, MatMul):
++        print(f"  args: {expr.args}")
++        if len(expr.args) > 0:
++            first_arg = expr.args[0]
++            print(f"  first_arg: {first_arg}")
++            print(f"  first_arg.is_negative: {getattr(first_arg, 'is_negative', 'N/A')}")
++    print(f"  has_negative_coefficient: {has_negative_coefficient(expr)}")
+diff --git a/test_ordered_negative.py b/test_ordered_negative.py
+new file mode 100644
+index 0000000000..ef44aae4aa
+--- /dev/null
++++ b/test_ordered_negative.py
+@@ -0,0 +1,25 @@
++from sympy import MatrixSymbol, pprint, S, symbols
++from sympy.abc import n
++
++# Use symbols that would naturally order with negative second
++a = MatrixSymbol('a', n, n)
++z = MatrixSymbol('z', n, n)
++
++# This should put 'a' first and negative 'z' second
++expr = a + (-2*z)
++
++print("Testing with naturally ordered negative term...")
++print(f"Expression: {expr}")
++print(f"Args: {expr.args}")
++print("Pretty print:")
++pprint(expr)
++
++# Let's also test the original problematic case
++y_star = MatrixSymbol('y*', n, n)
++x = MatrixSymbol('x', n, n)
++expr2 = x + (-2*y_star)
++
++print(f"\nOriginal problematic case: {expr2}")
++print(f"Args: {expr2.args}")
++print("Pretty print:")
++pprint(expr2)
+diff --git a/test_sign_behavior.py b/test_sign_behavior.py
+new file mode 100644
+index 0000000000..40938b5674
+--- /dev/null
++++ b/test_sign_behavior.py
+@@ -0,0 +1,22 @@
++from sympy import MatrixSymbol, pprint, S
++from sympy.abc import n
++
++print("Testing sign behavior in MatAdd pretty printing...")
++
++x = MatrixSymbol('x', n, n)
++y = MatrixSymbol('y', n, n)  # Using normal name to see expected behavior
++
++# Test the sign behavior
++test_cases = [
++    ("x + y", x + y),
++    ("x + (-y)", x + (-y)),
++    ("x + (-2*y)", x + (-2*y)),
++    ("(-y) + x", (-y) + x),
++    ("(-2*y) + x", (-2*y) + x),
++]
++
++for description, expr in test_cases:
++    print(f"\n{description}:")
++    print(f"Expression: {expr}")
++    print("Pretty print:")
++    pprint(expr)

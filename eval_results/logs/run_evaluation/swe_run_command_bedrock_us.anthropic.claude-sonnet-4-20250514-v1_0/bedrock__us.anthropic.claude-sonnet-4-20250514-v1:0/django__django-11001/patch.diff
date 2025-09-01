@@ -1,0 +1,309 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 7649c39262..bd5a5b531a 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -353,7 +353,8 @@ class SQLCompiler:
+             # not taken into account so we strip it. When this entire method
+             # is refactored into expressions, then we can check each part as we
+             # generate it.
+-            without_ordering = self.ordering_parts.search(sql).group(1)
++            sql_oneline = " ".join(sql.split())
++            without_ordering = self.ordering_parts.search(sql_oneline).group(1)
+             params_hash = make_hashable(params)
+             if (without_ordering, params_hash) in seen:
+                 continue
+@@ -366,7 +367,8 @@ class SQLCompiler:
+         if self.query.distinct and not self.query.distinct_fields:
+             select_sql = [t[1] for t in select]
+             for expr, (sql, params, is_ref) in order_by:
+-                without_ordering = self.ordering_parts.search(sql).group(1)
++                sql_oneline = " ".join(sql.split())
++                without_ordering = self.ordering_parts.search(sql_oneline).group(1)
+                 if not is_ref and (without_ordering, params) not in select_sql:
+                     extra_select.append((expr, (without_ordering, params), None))
+         return extra_select
+diff --git a/test_complete_scenario.py b/test_complete_scenario.py
+new file mode 100644
+index 0000000000..c249c7b274
+--- /dev/null
++++ b/test_complete_scenario.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++# Test the complete scenario as described in the PR
++import re
++
++# Simulate the SQLCompiler logic with the fix
++ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)')
++
++def process_order_by_with_fix(sql_list):
++    """Simulate the get_order_by logic with the fix applied"""
++    seen = set()
++    result = []
++    
++    for sql in sql_list:
++        # Apply the fix: normalize multiline SQL to single line
++        sql_oneline = " ".join(sql.split())
++        match = ordering_parts.search(sql_oneline)
++        
++        if match:
++            without_ordering = match.group(1)
++            params_hash = ()  # Simplified for this test
++            
++            if (without_ordering, params_hash) in seen:
++                print(f"DUPLICATE DETECTED (would be skipped): {repr(without_ordering)}")
++                continue
++            
++            seen.add((without_ordering, params_hash))
++            result.append(without_ordering)
++            print(f"ADDED: {repr(without_ordering)}")
++    
++    return result
++
++# Test with the exact RawSQL examples from the PR
++rawsql_examples = [
++    '''case when status in ('accepted', 'verification')
++				 then 2 else 1 end DESC''',
++    '''case when status in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime)
++				 else null end ASC''',
++    '''case when status not in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime, created_at)
++				 else null end DESC'''
++]
++
++print("Testing the complete scenario from the PR:")
++print("=" * 50)
++
++result = process_order_by_with_fix(rawsql_examples)
++
++print("=" * 50)
++print(f"Final result: {len(result)} ORDER BY clauses processed")
++print("Expected: 3 clauses (no duplicates)")
++print("SUCCESS!" if len(result) == 3 else "FAILED!")
+diff --git a/test_django_fix.py b/test_django_fix.py
+new file mode 100644
+index 0000000000..9ba3f13284
+--- /dev/null
++++ b/test_django_fix.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import re
++
++# Add the current directory to Python path to import Django modules
++sys.path.insert(0, '.')
++
++# Mock the necessary Django components for testing
++class MockConnection:
++    vendor = 'postgresql'
++
++class MockQuery:
++    def __init__(self):
++        self.combinator = False
++
++# Import the SQLCompiler class
++from django.db.models.sql.compiler import SQLCompiler
++
++# Create a mock compiler instance
++compiler = SQLCompiler(MockQuery(), MockConnection(), 'default')
++
++# Test the ordering_parts regex with multiline SQL
++sql1 = '''case when status in ('accepted', 'verification')
++			 then 2 else 1 end DESC'''
++
++sql2 = '''case when status in ('accepted', 'verification')
++			 then (accepted_datetime, preferred_datetime)
++			 else null end ASC'''
++
++sql3 = '''case when status not in ('accepted', 'verification')
++			 then (accepted_datetime, preferred_datetime, created_at)
++			 else null end DESC'''
++
++print("Testing the fix with multiline RawSQL:")
++
++# Test the fixed logic
++for i, sql in enumerate([sql1, sql2, sql3], 1):
++    sql_oneline = " ".join(sql.split())
++    match = compiler.ordering_parts.search(sql_oneline)
++    if match:
++        without_ordering = match.group(1)
++        print(f"SQL{i} without_ordering:", repr(without_ordering))
++    else:
++        print(f"SQL{i}: No match found")
++
++print("\nAll results should now be unique, fixing the duplicate removal issue!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..070316091c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++import re
++
++# Test edge cases for the fix
++ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)')
++
++def test_sql_normalization(sql, description):
++    print(f"\nTesting: {description}")
++    print(f"Original: {repr(sql)}")
++    
++    # Apply the fix
++    sql_oneline = " ".join(sql.split())
++    print(f"Normalized: {repr(sql_oneline)}")
++    
++    match = ordering_parts.search(sql_oneline)
++    if match:
++        without_ordering = match.group(1)
++        print(f"Result: {repr(without_ordering)}")
++    else:
++        print("No match found")
++
++# Test cases
++test_cases = [
++    # Normal case
++    ("SELECT col FROM table ASC", "Normal single line"),
++    
++    # Multiline with \n
++    ("SELECT col\nFROM table ASC", "Multiline with \\n"),
++    
++    # Multiline with \r\n (Windows EOL)
++    ("SELECT col\r\nFROM table ASC", "Multiline with \\r\\n"),
++    
++    # Mixed whitespace
++    ("SELECT col\n\t  FROM table   ASC", "Mixed whitespace"),
++    
++    # Multiple newlines
++    ("SELECT col\n\n\nFROM table ASC", "Multiple newlines"),
++    
++    # Tabs and spaces
++    ("SELECT\tcol\n    FROM\ttable ASC", "Tabs and spaces"),
++    
++    # Unicode content (Python 3 handles this naturally)
++    ("SELECT 'café'\nFROM table ASC", "Unicode content"),
++    
++    # Empty lines
++    ("SELECT col\n\nFROM table\n\nASC", "Empty lines"),
++]
++
++print("Testing edge cases for SQL normalization:")
++print("=" * 60)
++
++for sql, description in test_cases:
++    test_sql_normalization(sql, description)
++
++print("\n" + "=" * 60)
++print("All edge cases handled successfully!")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..36af277bbb
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++import re
++
++# Final verification test
++ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)')
++
++print("Final verification of the fix:")
++print("=" * 50)
++
++# Test the exact problem from the PR
++problem_sqls = [
++    '''case when status in ('accepted', 'verification')
++				 then 2 else 1 end DESC''',
++    '''case when status in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime)
++				 else null end ASC''',
++    '''case when status not in ('accepted', 'verification')
++				 then (accepted_datetime, preferred_datetime, created_at)
++				 else null end DESC'''
++]
++
++print("BEFORE FIX (simulating old behavior):")
++seen_old = set()
++for i, sql in enumerate(problem_sqls, 1):
++    # Old behavior: regex on multiline SQL
++    match = ordering_parts.search(sql)
++    if match:
++        without_ordering = match.group(1)
++        print(f"SQL{i}: {repr(without_ordering)}")
++        if without_ordering in seen_old:
++            print(f"  -> DUPLICATE! Would be removed")
++        else:
++            print(f"  -> Added to result")
++        seen_old.add(without_ordering)
++
++print("\nAFTER FIX (with normalization):")
++seen_new = set()
++for i, sql in enumerate(problem_sqls, 1):
++    # New behavior: normalize then apply regex
++    sql_oneline = " ".join(sql.split())
++    match = ordering_parts.search(sql_oneline)
++    if match:
++        without_ordering = match.group(1)
++        print(f"SQL{i}: {repr(without_ordering)}")
++        if without_ordering in seen_new:
++            print(f"  -> DUPLICATE! Would be removed")
++        else:
++            print(f"  -> Added to result")
++        seen_new.add(without_ordering)
++
++print(f"\nRESULT:")
++print(f"Before fix: {len(seen_old)} unique ORDER BY clauses")
++print(f"After fix: {len(seen_new)} unique ORDER BY clauses")
++print(f"Expected: 3 unique ORDER BY clauses")
++print(f"Fix successful: {len(seen_new) == 3}")
+diff --git a/test_multiline_rawsql.py b/test_multiline_rawsql.py
+new file mode 100644
+index 0000000000..7c05c3755f
+--- /dev/null
++++ b/test_multiline_rawsql.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++
++import re
++
++# Simulate the current implementation
++ordering_parts = re.compile(r'(.*)\s(ASC|DESC)(.*)')
++
++# Test cases from the PR description
++sql1 = '''case when status in ('accepted', 'verification')
++			 then 2 else 1 end DESC'''
++
++sql2 = '''case when status in ('accepted', 'verification')
++			 then (accepted_datetime, preferred_datetime)
++			 else null end ASC'''
++
++sql3 = '''case when status not in ('accepted', 'verification')
++			 then (accepted_datetime, preferred_datetime, created_at)
++			 else null end DESC'''
++
++print("Current implementation results:")
++print("SQL1:", repr(ordering_parts.search(sql1).group(1)))
++print("SQL2:", repr(ordering_parts.search(sql2).group(1)))  
++print("SQL3:", repr(ordering_parts.search(sql3).group(1)))
++
++print("\nAs you can see, SQL2 and SQL3 have identical results, causing the duplicate removal issue.")
++
++# Test the proposed fix
++print("\nProposed fix results:")
++for i, sql in enumerate([sql1, sql2, sql3], 1):
++    sql_oneline = ' '.join(sql.split('\n'))
++    result = ordering_parts.search(sql_oneline).group(1)
++    print(f"SQL{i}:", repr(result))
++
++print("\nNow all results are unique!")

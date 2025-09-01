@@ -1,0 +1,133 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..2f0f934337
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,53 @@
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++def test_decorator(func):
++    @wraps(func)
++    def wrapper(*args, **kwargs):
++        print(f"Calling {func.__name__} from module {func.__module__}")
++        print(f"Function doc: {func.__doc__}")
++        return func(*args, **kwargs)
++    return wrapper
++
++def another_decorator(func):
++    @wraps(func)
++    def wrapper(*args, **kwargs):
++        print(f"Another decorator wrapping {func.__name__}")
++        result = func(*args, **kwargs)
++        print(f"Result: {result}")
++        return result
++    return wrapper
++
++class TestClass:
++    @method_decorator(test_decorator)
++    def method_with_doc(self):
++        """This method has documentation."""
++        return "documented method"
++    
++    @method_decorator([test_decorator, another_decorator])
++    def method_with_multiple_decorators(self):
++        """Method with multiple decorators."""
++        return "multiple decorators"
++    
++    @method_decorator(test_decorator)
++    def method_with_args(self, arg1, arg2="default"):
++        """Method with arguments."""
++        return f"args: {arg1}, {arg2}"
++
++# Test all scenarios
++print("=== Testing single decorator ===")
++test = TestClass()
++result1 = test.method_with_doc()
++print(f"Result: {result1}\n")
++
++print("=== Testing multiple decorators ===")
++result2 = test.method_with_multiple_decorators()
++print(f"Final result: {result2}\n")
++
++print("=== Testing method with arguments ===")
++result3 = test.method_with_args("hello", arg2="world")
++print(f"Final result: {result3}\n")
++
++print("=== Testing attribute preservation ===")
++print(f"Original method name: {TestClass.method_with_doc.__name__}")
++print(f"Original method doc: {TestClass.method_with_doc.__doc__}")
+diff --git a/django/utils/decorators.py b/django/utils/decorators.py
+index 5c9a5d01c7..e1a05d356a 100644
+--- a/django/utils/decorators.py
++++ b/django/utils/decorators.py
+@@ -37,7 +37,11 @@ def _multi_decorate(decorators, method):
+         # 'self' argument, but it's a closure over self so it can call
+         # 'func'. Also, wrap method.__get__() in a function because new
+         # attributes can't be set on bound method objects, only on functions.
+-        bound_method = partial(method.__get__(self, type(self)))
++        # Create a proper function wrapper instead of using partial
++        def bound_method(*method_args, **method_kwargs):
++            return method.__get__(self, type(self))(*method_args, **method_kwargs)
++        # Copy attributes from the original method to bound_method
++        update_wrapper(bound_method, method)
+         for dec in decorators:
+             bound_method = dec(bound_method)
+         return bound_method(*args, **kwargs)
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..fac7557652
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,18 @@
++from django.utils.decorators import method_decorator
++
++def simple_decorator_without_wraps(func):
++    def wrapper(*args, **kwargs):
++        print(f"Simple decorator accessing: {func.__name__}")
++        return func(*args, **kwargs)
++    return wrapper
++
++class EdgeCaseTest:
++    @method_decorator(simple_decorator_without_wraps)
++    def test_method(self):
++        return "success"
++
++# Test edge case
++print("=== Testing decorator without @wraps ===")
++test = EdgeCaseTest()
++result = test.test_method()
++print(f"Result: {result}")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..6ea5dd41d5
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,27 @@
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++class Test:
++    @method_decorator(logger)
++    def hello_world(self):
++        return "hello"
++
++# Test the issue
++try:
++    test = Test()
++    result = test.hello_world()
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")

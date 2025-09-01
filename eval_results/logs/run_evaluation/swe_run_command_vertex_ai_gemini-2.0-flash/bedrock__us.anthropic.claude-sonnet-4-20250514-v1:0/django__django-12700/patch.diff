@@ -1,0 +1,461 @@
+diff --git a/debug_numeric_keys.py b/debug_numeric_keys.py
+new file mode 100644
+index 0000000000..57630dca11
+--- /dev/null
++++ b/debug_numeric_keys.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        NUMERIC_KEYS_TEST={1: 'value', 'secret': 'should_be_cleansed', 'normal': 'normal_value'},
++        NORMAL_DICT={'secret': 'should_be_cleansed', 'normal': 'normal_value'}
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import re
++
++# Check what the regex matches
++filter_instance = SafeExceptionReporterFilter()
++hidden_pattern = filter_instance.hidden_settings
++
++print("Testing what keys match the hidden pattern:")
++test_keys = ['NUMERIC_KEYS_TEST', 'NORMAL_DICT', 'secret', 'token', 'api', 'key', 'pass']
++for key in test_keys:
++    matches = bool(hidden_pattern.search(key))
++    print(f"'{key}' matches: {matches}")
++
++print("\nTesting the cleanse_setting method directly:")
++test_dict = {1: 'value', 'secret': 'should_be_cleansed', 'normal': 'normal_value'}
++result = filter_instance.cleanse_setting('NUMERIC_KEYS_TEST', test_dict)
++print(f"Result: {result}")
++
++result2 = filter_instance.cleanse_setting('NORMAL_DICT', test_dict)
++print(f"Result2: {result2}")
+diff --git a/django/views/debug.py b/django/views/debug.py
+index e6b7d4d821..689de1283c 100644
+--- a/django/views/debug.py
++++ b/django/views/debug.py
+@@ -84,19 +84,23 @@ class SafeExceptionReporterFilter:
+         """
+         Cleanse an individual setting key/value of sensitive content. If the
+         value is a dictionary, recursively cleanse the keys in that dictionary.
++        If the value is a list, tuple, or other iterable, recursively cleanse
++        the items in that iterable.
+         """
+         try:
+-            if self.hidden_settings.search(key):
++            if key and self.hidden_settings.search(key):
+                 cleansed = self.cleansed_substitute
+             elif isinstance(value, dict):
+                 cleansed = {k: self.cleanse_setting(k, v) for k, v in value.items()}
++            elif isinstance(value, (list, tuple)):
++                cleansed = type(value)(self.cleanse_setting(None, item) for item in value)
+             else:
+                 cleansed = value
+         except TypeError:
+             # If the key isn't regex-able, just return as-is.
+             cleansed = value
+-
+-        if callable(cleansed):
++            # If the key isn't regex-able, just return as-is.
++            cleansed = value
+             cleansed = CallableSettingWrapper(cleansed)
+ 
+         return cleansed
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..c0cb99c32c
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Test the exact example from the PR description
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        MY_SETTING={
++            "foo": "value",
++            "secret": "value", 
++            "token": "value",
++            "something": [
++                {"foo": "value"},
++                {"secret": "value"},
++                {"token": "value"},
++            ],
++            "else": [
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++            ]
++        }
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++print("=== FINAL TEST: Reproducing the exact PR example ===")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nResult:")
++pprint.pprint(safe_settings["MY_SETTING"])
++
++print("\n=== Verification ===")
++my_setting = safe_settings["MY_SETTING"]
++
++# All these should be cleansed (show *********************)
++checks = [
++    ("Direct secret", my_setting['secret']),
++    ("Direct token", my_setting['token']),
++    ("List item 1 secret", my_setting['something'][1]['secret']),
++    ("List item 2 token", my_setting['something'][2]['token']),
++    ("Nested list [0][1] secret", my_setting['else'][0][1]['secret']),
++    ("Nested list [0][2] token", my_setting['else'][0][2]['token']),
++    ("Nested list [1][1] secret", my_setting['else'][1][1]['secret']),
++    ("Nested list [1][2] token", my_setting['else'][1][2]['token']),
++]
++
++all_cleansed = True
++for desc, value in checks:
++    is_cleansed = value == "********************"
++    print(f"{desc}: {'✓ CLEANSED' if is_cleansed else '✗ NOT CLEANSED'} ({value})")
++    if not is_cleansed:
++        all_cleansed = False
++
++# These should NOT be cleansed
++non_sensitive_checks = [
++    ("Direct foo", my_setting['foo']),
++    ("List item 0 foo", my_setting['something'][0]['foo']),
++    ("Nested list [0][0] foo", my_setting['else'][0][0]['foo']),
++]
++
++for desc, value in non_sensitive_checks:
++    is_not_cleansed = value == "value"
++    print(f"{desc}: {'✓ NOT CLEANSED' if is_not_cleansed else '✗ INCORRECTLY CLEANSED'} ({value})")
++    if not is_not_cleansed:
++        all_cleansed = False
++
++print(f"\n=== RESULT: {'✓ ALL TESTS PASSED' if all_cleansed else '✗ SOME TESTS FAILED'} ===")
+diff --git a/final_test_simple.py b/final_test_simple.py
+new file mode 100644
+index 0000000000..aa599c7420
+--- /dev/null
++++ b/final_test_simple.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Test the exact example from the PR description
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        MY_SETTING={
++            "foo": "value",
++            "secret": "value", 
++            "token": "value",
++            "something": [
++                {"foo": "value"},
++                {"secret": "value"},
++                {"token": "value"},
++            ],
++            "else": [
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++            ]
++        }
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++print("=== FINAL TEST: Reproducing the exact PR example ===")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nResult:")
++pprint.pprint(safe_settings["MY_SETTING"])
++
++print("\n=== Verification ===")
++my_setting = safe_settings["MY_SETTING"]
++
++# All these should be cleansed (show *********************)
++checks = [
++    ("Direct secret", my_setting['secret']),
++    ("Direct token", my_setting['token']),
++    ("List item 1 secret", my_setting['something'][1]['secret']),
++    ("List item 2 token", my_setting['something'][2]['token']),
++    ("Nested list [0][1] secret", my_setting['else'][0][1]['secret']),
++    ("Nested list [0][2] token", my_setting['else'][0][2]['token']),
++    ("Nested list [1][1] secret", my_setting['else'][1][1]['secret']),
++    ("Nested list [1][2] token", my_setting['else'][1][2]['token']),
++]
++
++all_cleansed = True
++for desc, value in checks:
++    is_cleansed = value == "********************"
++    status = "CLEANSED" if is_cleansed else "NOT CLEANSED"
++    print(f"{desc}: {status} ({value})")
++    if not is_cleansed:
++        all_cleansed = False
++
++# These should NOT be cleansed
++non_sensitive_checks = [
++    ("Direct foo", my_setting['foo']),
++    ("List item 0 foo", my_setting['something'][0]['foo']),
++    ("Nested list [0][0] foo", my_setting['else'][0][0]['foo']),
++]
++
++for desc, value in non_sensitive_checks:
++    is_not_cleansed = value == "value"
++    status = "NOT CLEANSED" if is_not_cleansed else "INCORRECTLY CLEANSED"
++    print(f"{desc}: {status} ({value})")
++    if not is_not_cleansed:
++        all_cleansed = False
++
++print(f"\n=== RESULT: {'ALL TESTS PASSED' if all_cleansed else 'SOME TESTS FAILED'} ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..471afdc3eb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with various edge cases
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        # Test various data structures
++        DICT_SETTING={'secret': 'should_be_cleansed'},
++        LIST_SETTING=[{'secret': 'should_be_cleansed'}, 'normal_value'],
++        TUPLE_SETTING=({'secret': 'should_be_cleansed'}, 'normal_value'),
++        NESTED_MIXED=[
++            {'secret': 'cleanse_me'},
++            ['nested_list', {'token': 'cleanse_me_too'}],
++            ('tuple_item', {'api_key': 'cleanse_me_three'})
++        ],
++        STRING_SETTING='normal_string',
++        INT_SETTING=42,
++        NONE_SETTING=None,
++        EMPTY_LIST=[],
++        EMPTY_DICT={},
++        # Test with callable
++        CALLABLE_SETTING=lambda x: x,
++        # Test with non-string keys (should not crash)
++        NUMERIC_KEYS={1: 'value', 'secret': 'should_be_cleansed'},
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++print("Testing edge cases...")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++test_cases = [
++    'DICT_SETTING',
++    'LIST_SETTING', 
++    'TUPLE_SETTING',
++    'NESTED_MIXED',
++    'STRING_SETTING',
++    'INT_SETTING',
++    'NONE_SETTING',
++    'EMPTY_LIST',
++    'EMPTY_DICT',
++    'CALLABLE_SETTING',
++    'NUMERIC_KEYS'
++]
++
++for case in test_cases:
++    print(f"\n{case}:")
++    pprint.pprint(safe_settings[case])
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..0eddace71e
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++
++def test_existing_functionality():
++    """Test that existing functionality still works after our changes"""
++    reporter_filter = SafeExceptionReporterFilter()
++    
++    print("=== Testing Existing Functionality ===")
++    
++    # Test 1: Basic functionality
++    result1 = reporter_filter.cleanse_setting('TEST', 'TEST')
++    print(f"Basic test: {'PASS' if result1 == 'TEST' else 'FAIL'} - {result1}")
++    
++    # Test 2: Password cleansing
++    result2 = reporter_filter.cleanse_setting('PASSWORD', 'super_secret')
++    expected = reporter_filter.cleansed_substitute
++    print(f"Password test: {'PASS' if result2 == expected else 'FAIL'} - {result2}")
++    
++    # Test 3: Case insensitive
++    result3 = reporter_filter.cleanse_setting('password', 'super_secret')
++    print(f"Case insensitive test: {'PASS' if result3 == expected else 'FAIL'} - {result3}")
++    
++    # Test 4: Dictionary recursion (existing functionality)
++    initial = {'login': 'cooper', 'password': 'secret'}
++    result4 = reporter_filter.cleanse_setting('SETTING_NAME', initial)
++    expected4 = {'login': 'cooper', 'password': expected}
++    print(f"Dict recursion test: {'PASS' if result4 == expected4 else 'FAIL'} - {result4}")
++    
++    print("\n=== Testing New Functionality ===")
++    
++    # Test 5: List handling (new functionality)
++    initial5 = [{'login': 'cooper', 'password': 'secret'}, 'normal_value']
++    result5 = reporter_filter.cleanse_setting('SETTING_NAME', initial5)
++    expected5 = [{'login': 'cooper', 'password': expected}, 'normal_value']
++    print(f"List handling test: {'PASS' if result5 == expected5 else 'FAIL'} - {result5}")
++    
++    # Test 6: Tuple handling (new functionality)
++    initial6 = ({'login': 'cooper', 'password': 'secret'}, 'normal_value')
++    result6 = reporter_filter.cleanse_setting('SETTING_NAME', initial6)
++    expected6 = ({'login': 'cooper', 'password': expected}, 'normal_value')
++    print(f"Tuple handling test: {'PASS' if result6 == expected6 else 'FAIL'} - {result6}")
++    
++    # Test 7: Nested structures (new functionality)
++    initial7 = [{'data': [{'password': 'secret'}]}]
++    result7 = reporter_filter.cleanse_setting('SETTING_NAME', initial7)
++    expected7 = [{'data': [{'password': expected}]}]
++    print(f"Nested structures test: {'PASS' if result7 == expected7 else 'FAIL'} - {result7}")
++    
++    print("\n=== All Tests Complete ===")
++
++if __name__ == '__main__':
++    test_existing_functionality()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..cba0121ce2
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the issue described in the PR
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        MY_SETTING={
++            "foo": "value",
++            "secret": "value",
++            "token": "value",
++            "something": [
++                {"foo": "value"},
++                {"secret": "value"},
++                {"token": "value"},
++            ],
++            "else": [
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++            ]
++        }
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++print("Testing SafeExceptionReporterFilter.get_safe_settings()...")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nMY_SETTING after cleansing:")
++pprint.pprint(safe_settings["MY_SETTING"])
++
++print("\nChecking if secrets are properly cleansed:")
++my_setting = safe_settings["MY_SETTING"]
++
++# Check direct dict keys
++print(f"Direct secret: {my_setting['secret']}")
++print(f"Direct token: {my_setting['token']}")
++
++# Check nested list items
++print(f"Nested list secret: {my_setting['something'][1]['secret']}")
++print(f"Nested list token: {my_setting['something'][2]['token']}")
++
++# Check deeply nested items
++print(f"Deeply nested secret: {my_setting['else'][0][1]['secret']}")
++print(f"Deeply nested token: {my_setting['else'][1][2]['token']}")

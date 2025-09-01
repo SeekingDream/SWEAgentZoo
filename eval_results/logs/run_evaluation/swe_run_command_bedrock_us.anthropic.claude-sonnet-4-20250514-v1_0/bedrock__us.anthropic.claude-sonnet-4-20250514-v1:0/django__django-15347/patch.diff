@@ -1,0 +1,307 @@
+diff --git a/django/contrib/messages/storage/cookie.py b/django/contrib/messages/storage/cookie.py
+index 1d390c71dd..e48d4edb08 100644
+--- a/django/contrib/messages/storage/cookie.py
++++ b/django/contrib/messages/storage/cookie.py
+@@ -19,7 +19,7 @@ class MessageEncoder(json.JSONEncoder):
+             # Using 0/1 here instead of False/True to produce more compact json
+             is_safedata = 1 if isinstance(obj.message, SafeData) else 0
+             message = [self.message_key, is_safedata, obj.level, obj.message]
+-            if obj.extra_tags:
++            if obj.extra_tags is not None:
+                 message.append(obj.extra_tags)
+             return message
+         return super().default(obj)
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..7787830714
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++
++# Reproduce the bug described in the PR
++import sys
++import os
++
++# Add the current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-key-for-reproduction',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the bug
++from django.contrib.messages.storage.base import Message
++from django.contrib.messages.storage.cookie import MessageEncoder, MessageDecoder
++
++print("=== Reproducing the bug ===")
++
++# Create a message with empty string extra_tags
++original_message = Message(10, "Here is a message", extra_tags="")
++print(f"Original message extra_tags: {repr(original_message.extra_tags)}")
++print(f"Original message extra_tags == '': {original_message.extra_tags == ''}")
++
++# Encode and decode the message
++encoded_message = MessageEncoder().encode(original_message)
++print(f"Encoded message: {encoded_message}")
++
++decoded_message = MessageDecoder().decode(encoded_message)
++print(f"Decoded message extra_tags: {repr(decoded_message.extra_tags)}")
++print(f"Decoded message extra_tags is None: {decoded_message.extra_tags is None}")
++
++# Show the problem
++print(f"\nBUG: Original extra_tags == '' but decoded extra_tags is None")
++print(f"Original: {repr(original_message.extra_tags)}")
++print(f"Decoded:  {repr(decoded_message.extra_tags)}")
++print(f"Are they equal? {original_message.extra_tags == decoded_message.extra_tags}")
+diff --git a/test_backward_compatibility.py b/test_backward_compatibility.py
+new file mode 100644
+index 0000000000..4943846e8e
+--- /dev/null
++++ b/test_backward_compatibility.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-key-for-reproduction',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.messages.storage.base import Message
++from django.contrib.messages.storage.cookie import MessageEncoder, MessageDecoder
++import json
++
++def test_backward_compatibility():
++    print("=== Testing Backward Compatibility ===")
++    
++    # Test 1: Simulate old serialized data (without extra_tags)
++    # This is what would have been serialized before the fix when extra_tags was ""
++    old_serialized_data = ["__json_message", 0, 10, "Old message"]
++    
++    decoder = MessageDecoder()
++    decoded_old = decoder.process_messages(old_serialized_data)
++    
++    print(f"Old serialized data: {old_serialized_data}")
++    print(f"Decoded old message extra_tags: {repr(decoded_old.extra_tags)}")
++    print(f"Decoded old message extra_tags is None: {decoded_old.extra_tags is None}")
++    
++    # Test 2: New serialized data (with empty string extra_tags)
++    new_serialized_data = ["__json_message", 0, 10, "New message", ""]
++    decoded_new = decoder.process_messages(new_serialized_data)
++    
++    print(f"\nNew serialized data: {new_serialized_data}")
++    print(f"Decoded new message extra_tags: {repr(decoded_new.extra_tags)}")
++    print(f"Decoded new message extra_tags == '': {decoded_new.extra_tags == ''}")
++    
++    # Test 3: Serialized data with actual tags
++    tagged_serialized_data = ["__json_message", 0, 10, "Tagged message", "error important"]
++    decoded_tagged = decoder.process_messages(tagged_serialized_data)
++    
++    print(f"\nTagged serialized data: {tagged_serialized_data}")
++    print(f"Decoded tagged message extra_tags: {repr(decoded_tagged.extra_tags)}")
++    
++    return True
++
++def test_encoder_behavior():
++    print("\n=== Testing Encoder Behavior ===")
++    
++    encoder = MessageEncoder()
++    
++    # Test encoding messages with different extra_tags values
++    test_cases = [
++        (None, "None extra_tags"),
++        ("", "Empty string extra_tags"),
++        ("tag1", "Single tag"),
++        ("tag1 tag2", "Multiple tags"),
++    ]
++    
++    for extra_tags, description in test_cases:
++        msg = Message(10, f"Message with {description.lower()}", extra_tags=extra_tags)
++        encoded = encoder.encode(msg)
++        print(f"{description}: {encoded}")
++    
++    return True
++
++# Run tests
++test_backward_compatibility()
++test_encoder_behavior()
++
++print("\n=== All compatibility tests completed ===")
+diff --git a/test_django_api_integration.py b/test_django_api_integration.py
+new file mode 100644
+index 0000000000..7a6f180f06
+--- /dev/null
++++ b/test_django_api_integration.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-key-for-reproduction',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.messages',
++            'django.contrib.sessions',
++        ],
++        MIDDLEWARE=[
++            'django.contrib.sessions.middleware.SessionMiddleware',
++            'django.contrib.messages.middleware.MessageMiddleware',
++        ],
++        MESSAGE_STORAGE='django.contrib.messages.storage.cookie.CookieStorage',
++    )
++
++django.setup()
++
++from django.contrib.messages.storage.cookie import CookieStorage
++from django.http import HttpRequest, HttpResponse
++from django.contrib import messages
++
++def test_api_integration():
++    print("=== Testing Django Messages API Integration ===")
++    
++    # Create a mock request
++    request = HttpRequest()
++    request.COOKIES = {}
++    
++    # Create storage
++    storage = CookieStorage(request)
++    
++    # Add a message with empty extra_tags (this is the default behavior)
++    storage.add(messages.INFO, "Test message", extra_tags="")
++    
++    # Simulate storing to response
++    response = HttpResponse()
++    storage.update(response)
++    
++    # Get the cookie data
++    cookie_data = None
++    for morsel in response.cookies.values():
++        if morsel.key == 'messages':
++            cookie_data = morsel.value
++            break
++    
++    print(f"Cookie data exists: {cookie_data is not None}")
++    
++    # Create a new request with the cookie
++    new_request = HttpRequest()
++    if cookie_data:
++        new_request.COOKIES['messages'] = cookie_data
++    
++    # Create new storage and retrieve messages
++    new_storage = CookieStorage(new_request)
++    retrieved_messages = list(new_storage)
++    
++    print(f"Number of retrieved messages: {len(retrieved_messages)}")
++    if retrieved_messages:
++        msg = retrieved_messages[0]
++        print(f"Retrieved message: {msg.message}")
++        print(f"Retrieved extra_tags: {repr(msg.extra_tags)}")
++        print(f"extra_tags is empty string: {msg.extra_tags == ''}")
++        print(f"extra_tags is None: {msg.extra_tags is None}")
++        
++        # This should work now (was the original bug scenario)
++        try:
++            result = "test" not in msg.extra_tags
++            print(f"Template check 'test not in message.extra_tags': {result}")
++            print("SUCCESS: No TypeError when checking membership in extra_tags")
++        except TypeError as e:
++            print(f"ERROR: {e}")
++            return False
++    
++    return True
++
++success = test_api_integration()
++print(f"\nAPI Integration test passed: {success}")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..87dbeafbce
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-key-for-reproduction',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.messages.storage.base import Message
++from django.contrib.messages.storage.cookie import MessageEncoder, MessageDecoder
++
++def test_message_serialization(extra_tags, description):
++    print(f"\n=== Testing {description} ===")
++    
++    # Create message
++    original_message = Message(10, "Test message", extra_tags=extra_tags)
++    print(f"Original extra_tags: {repr(original_message.extra_tags)}")
++    
++    # Encode and decode
++    encoded = MessageEncoder().encode(original_message)
++    decoded = MessageDecoder().decode(encoded)
++    
++    print(f"Encoded: {encoded}")
++    print(f"Decoded extra_tags: {repr(decoded.extra_tags)}")
++    print(f"Are equal? {original_message.extra_tags == decoded.extra_tags}")
++    print(f"Same type? {type(original_message.extra_tags) == type(decoded.extra_tags)}")
++    
++    return original_message.extra_tags == decoded.extra_tags
++
++# Test various cases
++test_cases = [
++    ("", "empty string"),
++    ("some-tag", "non-empty string"),
++    (None, "None value"),
++    ("tag1 tag2", "multiple tags"),
++]
++
++all_passed = True
++for extra_tags, description in test_cases:
++    passed = test_message_serialization(extra_tags, description)
++    all_passed = all_passed and passed
++
++print(f"\n=== SUMMARY ===")
++print(f"All tests passed: {all_passed}")

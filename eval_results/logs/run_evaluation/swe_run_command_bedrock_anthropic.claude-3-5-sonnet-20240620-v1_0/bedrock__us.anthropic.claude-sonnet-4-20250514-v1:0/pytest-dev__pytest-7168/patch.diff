@@ -1,0 +1,188 @@
+diff --git a/src/_pytest/_io/saferepr.py b/src/_pytest/_io/saferepr.py
+index 23af4d0bb..c42b0aef5 100644
+--- a/src/_pytest/_io/saferepr.py
++++ b/src/_pytest/_io/saferepr.py
+@@ -11,7 +11,6 @@ def _try_repr_or_str(obj):
+     except BaseException:
+         return '{}("{}")'.format(type(obj).__name__, obj)
+ 
+-
+ def _format_repr_exception(exc: BaseException, obj: Any) -> str:
+     try:
+         exc_info = _try_repr_or_str(exc)
+@@ -19,8 +18,17 @@ def _format_repr_exception(exc: BaseException, obj: Any) -> str:
+         raise
+     except BaseException as exc:
+         exc_info = "unpresentable exception ({})".format(_try_repr_or_str(exc))
++    
++    try:
++        obj_class_name = obj.__class__.__name__
++        obj_id = id(obj)
++    except (KeyboardInterrupt, SystemExit):
++        raise
++    except BaseException:
++        obj_class_name = "unpresentable"
++        obj_id = 0
+     return "<[{} raised in repr()] {} object at 0x{:x}>".format(
+-        exc_info, obj.__class__.__name__, id(obj)
++        exc_info, obj_class_name, obj_id
+     )
+ 
+ 
+diff --git a/test_comprehensive_saferepr.py b/test_comprehensive_saferepr.py
+new file mode 100644
+index 000000000..b8729e1db
+--- /dev/null
++++ b/test_comprehensive_saferepr.py
+@@ -0,0 +1,51 @@
++import sys
++sys.path.insert(0, 'src')
++
++from _pytest._io.saferepr import saferepr, _format_repr_exception
++
++class TestReprException:
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++class TestGetAttributeException:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++
++class TestBothExceptions:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++class TestNormalClass:
++    def __repr__(self):
++        return "NormalClass()"
++
++def test_saferepr_functionality():
++    # Test normal case
++    normal = TestNormalClass()
++    result = saferepr(normal)
++    print(f"Normal class: {result}")
++    
++    # Test repr exception only
++    repr_exc = TestReprException()
++    result = saferepr(repr_exc)
++    print(f"Repr exception: {result}")
++    
++    # Test getattribute exception only
++    getattr_exc = TestGetAttributeException()
++    result = saferepr(getattr_exc)
++    print(f"Getattribute exception: {result}")
++    
++    # Test both exceptions (the problematic case)
++    both_exc = TestBothExceptions()
++    result = saferepr(both_exc)
++    print(f"Both exceptions: {result}")
++    
++    # Test _format_repr_exception directly
++    exc = RuntimeError("Test exception")
++    result = _format_repr_exception(exc, both_exc)
++    print(f"Direct format_repr_exception: {result}")
++
++if __name__ == "__main__":
++    test_saferepr_functionality()
+diff --git a/test_exact_pr_scenario.py b/test_exact_pr_scenario.py
+new file mode 100644
+index 000000000..12fc0a533
+--- /dev/null
++++ b/test_exact_pr_scenario.py
+@@ -0,0 +1,8 @@
++class SomeClass:
++    def __getattribute__(self, attr):
++        raise
++    def __repr__(self):
++        raise
++
++def test():
++    SomeClass().attr
+diff --git a/test_regression_repr_getattribute.py b/test_regression_repr_getattribute.py
+new file mode 100644
+index 000000000..943dd4324
+--- /dev/null
++++ b/test_regression_repr_getattribute.py
+@@ -0,0 +1,63 @@
++"""
++Test case for the fix of INTERNALERROR when exception in __repr__ and __getattribute__.
++This test ensures that pytest can handle objects that raise exceptions in both
++__repr__ and __getattribute__ methods without causing an INTERNALERROR.
++"""
++import pytest
++from _pytest._io.saferepr import saferepr, _format_repr_exception
++
++
++class BrokenReprAndGetattribute:
++    """Class that raises exceptions in both __repr__ and __getattribute__."""
++    
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++    
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++
++def test_saferepr_handles_broken_repr_and_getattribute():
++    """Test that saferepr can handle objects with broken __repr__ and __getattribute__."""
++    obj = BrokenReprAndGetattribute()
++    
++    # This should not raise an exception
++    result = saferepr(obj)
++    
++    # The result should contain information about the repr exception
++    assert "raised in repr()" in result
++    assert "unpresentable object" in result
++
++
++def test_format_repr_exception_handles_broken_getattribute():
++    """Test that _format_repr_exception can handle objects with broken __getattribute__."""
++    obj = BrokenReprAndGetattribute()
++    exc = RuntimeError("Test exception")
++    
++    # This should not raise an exception
++    result = _format_repr_exception(exc, obj)
++    
++    # The result should contain fallback values
++    assert "raised in repr()" in result
++    assert "unpresentable object" in result
++    assert "0x0" in result
++
++
++def test_pytest_can_handle_broken_repr_and_getattribute():
++    """Test that pytest itself can handle test failures with broken objects."""
++    def failing_test():
++        obj = BrokenReprAndGetattribute()
++        # This will cause a test failure, but should not cause INTERNALERROR
++        obj.some_attribute
++    
++    # Run the test and capture the result
++    # This should not raise an INTERNALERROR
++    with pytest.raises(RuntimeError, match="Error in __getattribute__"):
++        failing_test()
++
++
++if __name__ == "__main__":
++    test_saferepr_handles_broken_repr_and_getattribute()
++    test_format_repr_exception_handles_broken_getattribute()
++    test_pytest_can_handle_broken_repr_and_getattribute()
++    print("All tests passed!")
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 000000000..1f48208ef
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,11 @@
++class SomeClass:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++def test():
++    SomeClass().attr
++
++if __name__ == "__main__":
++    test()

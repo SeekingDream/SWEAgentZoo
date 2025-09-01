@@ -1,0 +1,614 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..8f9f78cbcb
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,102 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define the models as described in the PR
++class Main(models.Model):
++    main_field_1 = models.CharField(blank=True, max_length=45)
++    main_field_2 = models.CharField(blank=True, max_length=45)
++    main_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Secondary(models.Model):
++    main = models.OneToOneField(Main, primary_key=True, related_name='secondary', on_delete=models.CASCADE)
++    secondary_field_1 = models.CharField(blank=True, max_length=45)
++    secondary_field_2 = models.CharField(blank=True, max_length=45)
++    secondary_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Third(models.Model):
++    secondary = models.OneToOneField(Secondary, related_name='third', on_delete=models.CASCADE)
++    third_field_1 = models.CharField(blank=True, max_length=45)
++    third_field_2 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Main)
++    schema_editor.create_model(Secondary)
++    schema_editor.create_model(Third)
++
++def test_query(description, queryset):
++    print(f"\n{description}:")
++    compiler = queryset.query.get_compiler('default')
++    sql, params = compiler.as_sql()
++    print(f"SQL: {sql}")
++    
++    # Count fields in SELECT clause
++    select_part = sql.split(' FROM ')[0]
++    field_count = len([f for f in select_part.split(', ') if f.strip()])
++    print(f"Field count: {field_count}")
++
++# Test 1: Original issue - reverse OneToOneField with only()
++test_query(
++    "Test 1: Reverse OneToOneField with only()",
++    Main.objects.select_related('secondary').only('main_field_1', 'secondary__secondary_field_1')
++)
++
++# Test 2: Multiple fields from reverse relation
++test_query(
++    "Test 2: Multiple fields from reverse relation",
++    Main.objects.select_related('secondary').only('main_field_1', 'secondary__secondary_field_1', 'secondary__secondary_field_2')
++)
++
++# Test 3: Forward relation (should still work)
++test_query(
++    "Test 3: Forward relation",
++    Secondary.objects.select_related('main').only('secondary_field_1', 'main__main_field_1')
++)
++
++# Test 4: Nested relations
++test_query(
++    "Test 4: Nested relations",
++    Main.objects.select_related('secondary__third').only('main_field_1', 'secondary__third__third_field_1')
++)
++
++# Test 5: No only() - should include all fields
++test_query(
++    "Test 5: No only() - should include all fields",
++    Main.objects.select_related('secondary')
++)
++
++print("\nAll tests completed!")
+diff --git a/debug_edge_case.py b/debug_edge_case.py
+new file mode 100644
+index 0000000000..85e72b5806
+--- /dev/null
++++ b/debug_edge_case.py
+@@ -0,0 +1,54 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define the models
++class Main(models.Model):
++    main_field_1 = models.CharField(blank=True, max_length=45)
++    main_field_2 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Secondary(models.Model):
++    main = models.OneToOneField(Main, primary_key=True, related_name='secondary', on_delete=models.CASCADE)
++    secondary_field_1 = models.CharField(blank=True, max_length=45)
++    secondary_field_2 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Main)
++    schema_editor.create_model(Secondary)
++
++# Test edge case 1
++queryset = Main.objects.select_related('secondary').only('main_field_1')
++print("Edge case 1 - only main fields:")
++print("Deferred loading:", queryset.query.deferred_loading)
++print("Select mask:", queryset.query.get_select_mask())
+diff --git a/debug_mask.py b/debug_mask.py
+new file mode 100644
+index 0000000000..02dccf1e79
+--- /dev/null
++++ b/debug_mask.py
+@@ -0,0 +1,58 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define the models as described in the PR
++class Main(models.Model):
++    main_field_1 = models.CharField(blank=True, max_length=45)
++    main_field_2 = models.CharField(blank=True, max_length=45)
++    main_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Secondary(models.Model):
++    main = models.OneToOneField(Main, primary_key=True, related_name='secondary', on_delete=models.CASCADE)
++    secondary_field_1 = models.CharField(blank=True, max_length=45)
++    secondary_field_2 = models.CharField(blank=True, max_length=45)
++    secondary_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Main)
++    schema_editor.create_model(Secondary)
++
++# Test the issue
++print("Testing QuerySet.only() with select_related() on reverse OneToOneField:")
++queryset = Main.objects.select_related('secondary').only('main_field_1', 'secondary__secondary_field_1')
++
++print("Deferred loading:", queryset.query.deferred_loading)
++print("Select mask:", queryset.query.get_select_mask())
++print("Select related:", queryset.query.select_related)
+diff --git a/debug_mask2.py b/debug_mask2.py
+new file mode 100644
+index 0000000000..4259bc7b1f
+--- /dev/null
++++ b/debug_mask2.py
+@@ -0,0 +1,68 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define the models as described in the PR
++class Main(models.Model):
++    main_field_1 = models.CharField(blank=True, max_length=45)
++    main_field_2 = models.CharField(blank=True, max_length=45)
++    main_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Secondary(models.Model):
++    main = models.OneToOneField(Main, primary_key=True, related_name='secondary', on_delete=models.CASCADE)
++    secondary_field_1 = models.CharField(blank=True, max_length=45)
++    secondary_field_2 = models.CharField(blank=True, max_length=45)
++    secondary_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Main)
++    schema_editor.create_model(Secondary)
++
++# Test the issue
++queryset = Main.objects.select_related('secondary').only('main_field_1', 'secondary__secondary_field_1')
++select_mask = queryset.query.get_select_mask()
++
++print("Select mask keys:")
++for key in select_mask.keys():
++    print(f"  {type(key).__name__}: {key}")
++    print(f"    Value: {select_mask[key]}")
++
++# Check what related_objects looks like
++main_opts = Main._meta
++print("\nMain model related_objects:")
++for rel_obj in main_opts.related_objects:
++    print(f"  {type(rel_obj).__name__}: {rel_obj}")
++    print(f"    field: {rel_obj.field}")
++    print(f"    field type: {type(rel_obj.field).__name__}")
++    print(f"    related_query_name: {rel_obj.field.related_query_name()}")
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index b28dc925ba..095a9e2504 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -1245,12 +1245,12 @@ class SQLCompiler:
+ 
+         if restricted:
+             related_fields = [
+-                (o.field, o.related_model)
++                (o, o.field, o.related_model)
+                 for o in opts.related_objects
+                 if o.field.unique and not o.many_to_many
+             ]
+-            for related_field, model in related_fields:
+-                related_select_mask = select_mask.get(related_field) or {}
++            for reverse_rel, related_field, model in related_fields:
++                related_select_mask = select_mask.get(reverse_rel) or {}
+                 if not select_related_descend(
+                     related_field,
+                     restricted,
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..d7f1275384
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,81 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define the models
++class Main(models.Model):
++    main_field_1 = models.CharField(blank=True, max_length=45)
++    main_field_2 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Secondary(models.Model):
++    main = models.OneToOneField(Main, primary_key=True, related_name='secondary', on_delete=models.CASCADE)
++    secondary_field_1 = models.CharField(blank=True, max_length=45)
++    secondary_field_2 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Main)
++    schema_editor.create_model(Secondary)
++
++def test_query(description, queryset):
++    print(f"\n{description}:")
++    try:
++        compiler = queryset.query.get_compiler('default')
++        sql, params = compiler.as_sql()
++        print(f"SQL: {sql}")
++        print("SUCCESS")
++    except Exception as e:
++        print(f"ERROR: {e}")
++
++# Edge case tests
++test_query(
++    "Edge case 1: Only main fields, no related fields",
++    Main.objects.select_related('secondary').only('main_field_1')
++)
++
++test_query(
++    "Edge case 2: Only related fields, no main fields",
++    Main.objects.select_related('secondary').only('secondary__secondary_field_1')
++)
++
++test_query(
++    "Edge case 3: Empty only() - should raise error",
++    Main.objects.select_related('secondary').only()
++)
++
++test_query(
++    "Edge case 4: Non-existent field - should raise error",
++    Main.objects.select_related('secondary').only('nonexistent_field')
++)
++
++print("\nEdge case tests completed!")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..b52ab2a6f1
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,124 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define the models as described in the PR
++class Main(models.Model):
++    main_field_1 = models.CharField(blank=True, max_length=45)
++    main_field_2 = models.CharField(blank=True, max_length=45)
++    main_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Secondary(models.Model):
++    main = models.OneToOneField(Main, primary_key=True, related_name='secondary', on_delete=models.CASCADE)
++    secondary_field_1 = models.CharField(blank=True, max_length=45)
++    secondary_field_2 = models.CharField(blank=True, max_length=45)
++    secondary_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Main)
++    schema_editor.create_model(Secondary)
++
++# Create some test data
++main_obj = Main.objects.create(main_field_1='main1', main_field_2='main2', main_field_3='main3')
++secondary_obj = Secondary.objects.create(main=main_obj, secondary_field_1='sec1', secondary_field_2='sec2', secondary_field_3='sec3')
++
++print("=== FINAL VERIFICATION TEST ===")
++
++# Test the original issue from the PR
++print("\n1. Testing the original PR issue:")
++queryset = Main.objects.select_related('secondary').only('main_field_1', 'secondary__secondary_field_1')
++compiler = queryset.query.get_compiler('default')
++sql, params = compiler.as_sql()
++print(f"SQL: {sql}")
++
++# Verify the fix by checking field count
++expected_fields = ['id', 'main_field_1', 'main_id', 'secondary_field_1']  # Should only have these 4 fields
++actual_field_count = len([f for f in sql.split(' FROM ')[0].split(', ') if f.strip()])
++print(f"Field count: {actual_field_count} (expected: 4)")
++
++# Test that we can actually execute the query and get data
++print("\n2. Testing query execution:")
++try:
++    result = list(queryset)
++    print(f"Query executed successfully, got {len(result)} objects")
++    if result:
++        obj = result[0]
++        print(f"main_field_1: {obj.main_field_1}")
++        print(f"secondary.secondary_field_1: {obj.secondary.secondary_field_1}")
++        # These should not be loaded due to only()
++        try:
++            print(f"main_field_2 (should be deferred): {obj.main_field_2}")
++        except:
++            print("main_field_2 is properly deferred")
++except Exception as e:
++    print(f"ERROR executing query: {e}")
++
++# Test forward relation still works
++print("\n3. Testing forward relation (should still work):")
++forward_queryset = Secondary.objects.select_related('main').only('secondary_field_1', 'main__main_field_1')
++forward_sql, _ = forward_queryset.query.get_compiler('default').as_sql()
++print(f"Forward SQL: {forward_sql}")
++
++try:
++    forward_result = list(forward_queryset)
++    print(f"Forward query executed successfully, got {len(forward_result)} objects")
++except Exception as e:
++    print(f"ERROR executing forward query: {e}")
++
++print("\n=== TEST COMPLETED ===")
++
++# Final verification - compare with expected behavior from PR description
++expected_django_41_sql = 'SELECT "bugtest_main"."id", "bugtest_main"."main_field_1", "bugtest_secondary"."main_id", "bugtest_secondary"."secondary_field_1" FROM "bugtest_main" LEFT OUTER JOIN "bugtest_secondary" ON ("bugtest_main"."id" = "bugtest_secondary"."main_id")'
++
++print(f"\nExpected (Django 4.1.9 behavior): {expected_django_41_sql}")
++print(f"Actual (our fix): {sql}")
++
++# Check if our SQL matches the expected pattern (ignoring table name differences)
++import re
++def normalize_sql(sql):
++    # Replace table names with generic names and normalize whitespace
++    sql = re.sub(r'"[^"]*_main"', '"main"', sql)
++    sql = re.sub(r'"[^"]*_secondary"', '"secondary"', sql)
++    return ' '.join(sql.split())
++
++expected_normalized = normalize_sql(expected_django_41_sql)
++actual_normalized = normalize_sql(sql)
++
++print(f"\nNormalized expected: {expected_normalized}")
++print(f"Normalized actual: {actual_normalized}")
++
++if expected_normalized == actual_normalized:
++    print("\n✅ SUCCESS: Our fix produces the same SQL as Django 4.1.9!")
++else:
++    print("\n❌ DIFFERENCE: Our SQL doesn't match Django 4.1.9 exactly")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..2c8c7d1c9a
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,65 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define the models as described in the PR
++class Main(models.Model):
++    main_field_1 = models.CharField(blank=True, max_length=45)
++    main_field_2 = models.CharField(blank=True, max_length=45)
++    main_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Secondary(models.Model):
++    main = models.OneToOneField(Main, primary_key=True, related_name='secondary', on_delete=models.CASCADE)
++    secondary_field_1 = models.CharField(blank=True, max_length=45)
++    secondary_field_2 = models.CharField(blank=True, max_length=45)
++    secondary_field_3 = models.CharField(blank=True, max_length=45)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Main)
++    schema_editor.create_model(Secondary)
++
++# Test the issue
++print("Testing QuerySet.only() with select_related() on reverse OneToOneField:")
++queryset = Main.objects.select_related('secondary').only('main_field_1', 'secondary__secondary_field_1')
++
++# Print the generated SQL
++print("Generated SQL:")
++print(queryset.query)
++print()
++
++# Check what fields are actually selected
++compiler = queryset.query.get_compiler('default')
++sql, params = compiler.as_sql()
++print("Compiled SQL:")
++print(sql)

@@ -1,0 +1,714 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 5ac2407ea3..388e3b9e94 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -1837,13 +1837,16 @@ class QuerySet(AltersData):
+         inserted_rows = []
+         bulk_return = connection.features.can_return_rows_from_bulk_insert
+         for item in [objs[i : i + batch_size] for i in range(0, len(objs), batch_size)]:
+-            if bulk_return and on_conflict is None:
++            if bulk_return and (on_conflict is None or on_conflict == OnConflict.UPDATE):
+                 inserted_rows.extend(
+                     self._insert(
+                         item,
+                         fields=fields,
+                         using=self.db,
+                         returning_fields=self.model._meta.db_returning_fields,
++                        on_conflict=on_conflict,
++                        update_fields=update_fields,
++                        unique_fields=unique_fields,
+                     )
+                 )
+             else:
+diff --git a/test_batching.py b/test_batching.py
+new file mode 100644
+index 0000000000..b98a614c5f
+--- /dev/null
++++ b/test_batching.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++"""
++Test that the fix works correctly with batching in bulk_create.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++class BatchTestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BatchTestModel)
++
++def test_batching():
++    print("=== Testing bulk_create with batching ===\n")
++    
++    if not connection.features.supports_update_conflicts:
++        print("update_conflicts not supported by this database")
++        return
++    
++    # Create initial data
++    initial_objs = [BatchTestModel(name=f"item{i}", value=i) for i in range(5)]
++    BatchTestModel.objects.bulk_create(initial_objs)
++    print(f"Created {BatchTestModel.objects.count()} initial objects")
++    
++    # Test with small batch size to force batching
++    print("\n1. Testing update_conflicts with small batch_size...")
++    
++    # Mix of updates and new records
++    mixed_objs = [
++        BatchTestModel(name="item1", value=100),  # Update
++        BatchTestModel(name="item3", value=300),  # Update  
++        BatchTestModel(name="new1", value=1000),  # New
++        BatchTestModel(name="new2", value=2000),  # New
++        BatchTestModel(name="item0", value=0),    # Update
++        BatchTestModel(name="new3", value=3000),  # New
++    ]
++    
++    unique_fields = []
++    if connection.features.supports_update_conflicts_with_target:
++        unique_fields = ["name"]
++    
++    # Use batch_size=2 to force multiple batches
++    result = BatchTestModel.objects.bulk_create(
++        mixed_objs,
++        batch_size=2,
++        update_conflicts=True,
++        update_fields=["value"],
++        unique_fields=unique_fields,
++    )
++    
++    pks_set = [obj.pk for obj in result if obj.pk is not None]
++    print(f"   Batched update_conflicts: {len(pks_set)}/{len(result)} objects have PKs")
++    print(f"   PKs: {pks_set}")
++    
++    # Verify final state
++    print("\n   Final database state:")
++    for obj in BatchTestModel.objects.all().order_by('name'):
++        print(f"   - name='{obj.name}', value={obj.value}, pk={obj.pk}")
++
++if __name__ == "__main__":
++    test_batching()
+diff --git a/test_bulk_create_issue.py b/test_bulk_create_issue.py
+new file mode 100644
+index 0000000000..46af1a88da
+--- /dev/null
++++ b/test_bulk_create_issue.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the bulk_create issue with update_conflicts.
++This script demonstrates that IDs are not returned when using update_conflicts=True.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_bulk_create_with_update_conflicts():
++    print("Testing bulk_create with update_conflicts...")
++    
++    # First, create some initial data
++    initial_objs = [
++        TestModel(name="test1", value=1),
++        TestModel(name="test2", value=2),
++    ]
++    
++    # Regular bulk_create should return IDs
++    created_objs = TestModel.objects.bulk_create(initial_objs)
++    print(f"Regular bulk_create returned {len([obj for obj in created_objs if obj.pk is not None])} objects with IDs")
++    
++    # Now try bulk_create with update_conflicts
++    update_objs = [
++        TestModel(name="test1", value=10),  # This should update existing
++        TestModel(name="test3", value=3),   # This should create new
++    ]
++    
++    try:
++        updated_objs = TestModel.objects.bulk_create(
++            update_objs,
++            update_conflicts=True,
++            update_fields=['value'],
++            unique_fields=['name']
++        )
++        print(f"bulk_create with update_conflicts returned {len([obj for obj in updated_objs if obj.pk is not None])} objects with IDs")
++        
++        # Check if IDs are set
++        for i, obj in enumerate(updated_objs):
++            print(f"Object {i}: name={obj.name}, value={obj.value}, pk={obj.pk}")
++            
++    except Exception as e:
++        print(f"Error with update_conflicts: {e}")
++
++if __name__ == "__main__":
++    test_bulk_create_with_update_conflicts()
+diff --git a/test_comprehensive_bulk_create.py b/test_comprehensive_bulk_create.py
+new file mode 100644
+index 0000000000..df0dfd08ed
+--- /dev/null
++++ b/test_comprehensive_bulk_create.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test script for bulk_create with different conflict handling options.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField(default=0)
++    description = models.CharField(max_length=200, default="")
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_all_bulk_create_scenarios():
++    print("=== Testing all bulk_create scenarios ===\n")
++    
++    # Clear any existing data
++    TestModel.objects.all().delete()
++    
++    # Test 1: Regular bulk_create (should return IDs)
++    print("1. Testing regular bulk_create...")
++    objs1 = [
++        TestModel(name="regular1", value=1),
++        TestModel(name="regular2", value=2),
++    ]
++    created_objs = TestModel.objects.bulk_create(objs1)
++    ids_returned = len([obj for obj in created_objs if obj.pk is not None])
++    print(f"   Regular bulk_create: {ids_returned}/{len(created_objs)} objects have IDs")
++    for obj in created_objs:
++        print(f"   - {obj.name}: pk={obj.pk}, value={obj.value}")
++    
++    # Test 2: bulk_create with ignore_conflicts (should NOT return IDs)
++    print("\n2. Testing bulk_create with ignore_conflicts...")
++    objs2 = [
++        TestModel(name="regular1", value=10),  # Conflict - should be ignored
++        TestModel(name="ignore1", value=3),    # New - should be created
++    ]
++    try:
++        ignored_objs = TestModel.objects.bulk_create(objs2, ignore_conflicts=True)
++        ids_returned = len([obj for obj in ignored_objs if obj.pk is not None])
++        print(f"   ignore_conflicts: {ids_returned}/{len(ignored_objs)} objects have IDs")
++        for obj in ignored_objs:
++            print(f"   - {obj.name}: pk={obj.pk}, value={obj.value}")
++    except Exception as e:
++        print(f"   Error: {e}")
++    
++    # Test 3: bulk_create with update_conflicts (should return IDs after fix)
++    print("\n3. Testing bulk_create with update_conflicts...")
++    objs3 = [
++        TestModel(name="regular1", value=100),  # Conflict - should update
++        TestModel(name="update1", value=4),     # New - should be created
++    ]
++    try:
++        updated_objs = TestModel.objects.bulk_create(
++            objs3,
++            update_conflicts=True,
++            update_fields=['value'],
++            unique_fields=['name']
++        )
++        ids_returned = len([obj for obj in updated_objs if obj.pk is not None])
++        print(f"   update_conflicts: {ids_returned}/{len(updated_objs)} objects have IDs")
++        for obj in updated_objs:
++            print(f"   - {obj.name}: pk={obj.pk}, value={obj.value}")
++    except Exception as e:
++        print(f"   Error: {e}")
++    
++    # Test 4: Verify the database state
++    print("\n4. Final database state:")
++    all_objects = TestModel.objects.all().order_by('name')
++    for obj in all_objects:
++        print(f"   - {obj.name}: pk={obj.pk}, value={obj.value}")
++
++if __name__ == "__main__":
++    test_all_bulk_create_scenarios()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..c3d4ad459b
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the bulk_create fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_edge_cases():
++    print("=== Testing edge cases ===\n")
++    
++    # Edge case 1: update_conflicts=True with no actual conflicts (all new records)
++    print("1. Testing update_conflicts with no conflicts (all new records)...")
++    if connection.features.supports_update_conflicts:
++        new_objs = [
++            TestModel(name="new1", value=1),
++            TestModel(name="new2", value=2),
++        ]
++        
++        unique_fields = []
++        if connection.features.supports_update_conflicts_with_target:
++            unique_fields = ["name"]
++            
++        created = TestModel.objects.bulk_create(
++            new_objs,
++            update_conflicts=True,
++            update_fields=["value"],
++            unique_fields=unique_fields,
++        )
++        pks_set = [obj.pk for obj in created if obj.pk is not None]
++        print(f"   No conflicts: {len(pks_set)}/{len(created)} objects have PKs")
++        print(f"   PKs: {pks_set}")
++    
++    # Edge case 2: update_conflicts=True with all conflicts (all updates)
++    print("\n2. Testing update_conflicts with all conflicts (all updates)...")
++    if connection.features.supports_update_conflicts:
++        update_objs = [
++            TestModel(name="new1", value=10),  # Update existing
++            TestModel(name="new2", value=20),  # Update existing
++        ]
++        
++        updated = TestModel.objects.bulk_create(
++            update_objs,
++            update_conflicts=True,
++            update_fields=["value"],
++            unique_fields=unique_fields,
++        )
++        pks_set = [obj.pk for obj in updated if obj.pk is not None]
++        print(f"   All conflicts: {len(pks_set)}/{len(updated)} objects have PKs")
++        print(f"   PKs: {pks_set}")
++        
++        # Verify updates worked
++        print("   Database state:")
++        for obj in TestModel.objects.all().order_by('name'):
++            print(f"   - name='{obj.name}', value={obj.value}, pk={obj.pk}")
++    
++    # Edge case 3: Empty list
++    print("\n3. Testing update_conflicts with empty list...")
++    if connection.features.supports_update_conflicts:
++        empty_result = TestModel.objects.bulk_create(
++            [],
++            update_conflicts=True,
++            update_fields=["value"],
++            unique_fields=unique_fields,
++        )
++        print(f"   Empty list: {len(empty_result)} objects returned")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_final_comprehensive.py b/test_final_comprehensive.py
+new file mode 100644
+index 0000000000..3f678907e8
+--- /dev/null
++++ b/test_final_comprehensive.py
+@@ -0,0 +1,148 @@
++#!/usr/bin/env python3
++"""
++Final comprehensive test of the bulk_create fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++class FinalTestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField()
++    description = models.CharField(max_length=200, default="")
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(FinalTestModel)
++
++def test_comprehensive():
++    print("=== FINAL COMPREHENSIVE TEST ===")
++    print("Testing the fix for: Allow returning IDs in QuerySet.bulk_create() when updating conflicts\n")
++    
++    # Summary of what we're testing:
++    print("ISSUE: bulk_create() with update_conflicts=True was not returning primary keys")
++    print("FIX: Modified _batched_insert() to allow returning_fields when on_conflict == OnConflict.UPDATE")
++    print("EXPECTED: Objects returned from bulk_create() should have their PKs set when using update_conflicts=True\n")
++    
++    success_count = 0
++    total_tests = 0
++    
++    def assert_test(condition, test_name):
++        nonlocal success_count, total_tests
++        total_tests += 1
++        if condition:
++            print(f"✓ {test_name}")
++            success_count += 1
++        else:
++            print(f"✗ {test_name}")
++    
++    # Test 1: Regular bulk_create should still work
++    regular_objs = [FinalTestModel(name="regular1", value=1)]
++    regular_result = FinalTestModel.objects.bulk_create(regular_objs)
++    assert_test(
++        all(obj.pk is not None for obj in regular_result),
++        "Regular bulk_create returns PKs"
++    )
++    
++    # Test 2: ignore_conflicts should NOT return PKs (existing behavior)
++    if connection.features.supports_ignore_conflicts:
++        ignore_objs = [FinalTestModel(name="regular1", value=10)]  # Conflict
++        ignore_result = FinalTestModel.objects.bulk_create(ignore_objs, ignore_conflicts=True)
++        assert_test(
++            all(obj.pk is None for obj in ignore_result),
++            "ignore_conflicts does NOT return PKs (existing behavior preserved)"
++        )
++    
++    # Test 3: update_conflicts should return PKs (the fix)
++    if connection.features.supports_update_conflicts:
++        unique_fields = []
++        if connection.features.supports_update_conflicts_with_target:
++            unique_fields = ["name"]
++        
++        update_objs = [
++            FinalTestModel(name="regular1", value=100, description="updated"),  # Update
++            FinalTestModel(name="new1", value=2, description="new"),            # New
++        ]
++        update_result = FinalTestModel.objects.bulk_create(
++            update_objs,
++            update_conflicts=True,
++            update_fields=["value", "description"],
++            unique_fields=unique_fields,
++        )
++        assert_test(
++            all(obj.pk is not None for obj in update_result),
++            "update_conflicts returns PKs (THE FIX)"
++        )
++        
++        # Verify the actual updates worked
++        updated_obj = FinalTestModel.objects.get(name="regular1")
++        assert_test(
++            updated_obj.value == 100 and updated_obj.description == "updated",
++            "update_conflicts actually updates the records"
++        )
++        
++        new_obj = FinalTestModel.objects.get(name="new1")
++        assert_test(
++            new_obj.value == 2 and new_obj.description == "new",
++            "update_conflicts creates new records"
++        )
++    
++    # Test 4: Batching still works
++    if connection.features.supports_update_conflicts:
++        batch_objs = [FinalTestModel(name=f"batch{i}", value=i) for i in range(4)]
++        batch_result = FinalTestModel.objects.bulk_create(
++            batch_objs,
++            batch_size=2,
++            update_conflicts=True,
++            update_fields=["value"],
++            unique_fields=unique_fields,
++        )
++        assert_test(
++            all(obj.pk is not None for obj in batch_result),
++            "update_conflicts with batching returns PKs"
++        )
++    
++    print(f"\n=== RESULTS ===")
++    print(f"Tests passed: {success_count}/{total_tests}")
++    
++    if success_count == total_tests:
++        print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++        print("\nSUMMARY:")
++        print("- Regular bulk_create still works ✓")
++        print("- ignore_conflicts behavior unchanged ✓") 
++        print("- update_conflicts now returns PKs ✓")
++        print("- Batching works correctly ✓")
++        print("- Database operations work correctly ✓")
++    else:
++        print("❌ Some tests failed. The fix needs more work.")
++
++if __name__ == "__main__":
++    test_comprehensive()
+diff --git a/test_fix_validation.py b/test_fix_validation.py
+new file mode 100644
+index 0000000000..ce332459dd
+--- /dev/null
++++ b/test_fix_validation.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python3
++"""
++Test to validate that the fix for bulk_create with update_conflicts works correctly
++and doesn't break existing functionality.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++
++# Define test models similar to the ones in the actual tests
++class UpsertConflict(models.Model):
++    number = models.IntegerField(unique=True)
++    rank = models.IntegerField()
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class TwoFields(models.Model):
++    f1 = models.IntegerField(unique=True)
++    f2 = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UpsertConflict)
++    schema_editor.create_model(TwoFields)
++
++def test_bulk_create_returning_behavior():
++    print("=== Testing bulk_create returning behavior ===\n")
++    
++    # Test 1: Regular bulk_create should return objects with PKs
++    print("1. Testing regular bulk_create...")
++    regular_objs = [
++        UpsertConflict(number=1, rank=1, name="John"),
++        UpsertConflict(number=2, rank=2, name="Mary"),
++    ]
++    created = UpsertConflict.objects.bulk_create(regular_objs)
++    pks_set = [obj.pk for obj in created if obj.pk is not None]
++    print(f"   Regular bulk_create: {len(pks_set)}/{len(created)} objects have PKs")
++    print(f"   PKs: {pks_set}")
++    
++    # Test 2: bulk_create with ignore_conflicts should NOT return PKs (existing behavior)
++    print("\n2. Testing bulk_create with ignore_conflicts...")
++    if connection.features.supports_ignore_conflicts:
++        ignore_objs = [
++            TwoFields(f1=1, f2=1),
++            TwoFields(f1=2, f2=2),
++        ]
++        TwoFields.objects.bulk_create(ignore_objs)  # Create initial data
++        
++        conflict_objs = [
++            TwoFields(f1=1, f2=10),  # Conflict
++            TwoFields(f1=3, f2=3),   # New
++        ]
++        ignored = TwoFields.objects.bulk_create(conflict_objs, ignore_conflicts=True)
++        pks_set = [obj.pk for obj in ignored if obj.pk is not None]
++        print(f"   ignore_conflicts: {len(pks_set)}/{len(ignored)} objects have PKs")
++        print(f"   PKs: {pks_set}")
++    else:
++        print("   ignore_conflicts not supported by this database")
++    
++    # Test 3: bulk_create with update_conflicts should return PKs (the fix)
++    print("\n3. Testing bulk_create with update_conflicts...")
++    if connection.features.supports_update_conflicts:
++        update_objs = [
++            UpsertConflict(number=1, rank=10, name="John Updated"),  # Update existing
++            UpsertConflict(number=3, rank=3, name="Alice"),          # Create new
++        ]
++        
++        unique_fields = []
++        if connection.features.supports_update_conflicts_with_target:
++            unique_fields = ["number"]
++            
++        updated = UpsertConflict.objects.bulk_create(
++            update_objs,
++            update_conflicts=True,
++            update_fields=["rank", "name"],
++            unique_fields=unique_fields,
++        )
++        pks_set = [obj.pk for obj in updated if obj.pk is not None]
++        print(f"   update_conflicts: {len(pks_set)}/{len(updated)} objects have PKs")
++        print(f"   PKs: {pks_set}")
++        
++        # Verify the database state
++        print("\n   Database state after update_conflicts:")
++        for obj in UpsertConflict.objects.all().order_by('number'):
++            print(f"   - number={obj.number}, rank={obj.rank}, name='{obj.name}', pk={obj.pk}")
++    else:
++        print("   update_conflicts not supported by this database")
++
++if __name__ == "__main__":
++    test_bulk_create_returning_behavior()

@@ -1,0 +1,277 @@
+diff --git a/astropy/wcs/wcs.py b/astropy/wcs/wcs.py
+index d3a06f2b31..cb7a8bca17 100644
+--- a/astropy/wcs/wcs.py
++++ b/astropy/wcs/wcs.py
+@@ -1218,6 +1218,19 @@ reduce these to 2 dimensions using the naxis kwarg.
+                 raise ValueError(
+                     "Coordinate arrays are not broadcastable to each other")
+ 
++
++            # Handle empty arrays - return empty arrays without calling transformation
++            if axes[0].size == 0:
++                if ra_dec_order and sky == 'output':
++                    return (np.array([]).reshape(axes[0].shape),
++                            np.array([]).reshape(axes[0].shape))
++                # For non-ra_dec_order case, we need to determine output dimensions
++                # This is typically self.naxis for world coordinates
++                if sky == 'output':
++                    nout = self.naxis
++                else:
++                    nout = len(axes)
++                return [np.array([]).reshape(axes[0].shape) for _ in range(nout)]
+             xy = np.hstack([x.reshape((x.size, 1)) for x in axes])
+ 
+             if ra_dec_order and sky == 'input':
+@@ -1235,6 +1248,16 @@ reduce these to 2 dimensions using the naxis kwarg.
+                 raise ValueError(
+                     "When providing two arguments, the array must be "
+                     "of shape (N, {0})".format(self.naxis))
++            # Handle empty arrays - return empty array without calling transformation
++            if xy.shape[0] == 0:
++                if ra_dec_order and sky == 'output':
++                    return np.empty((0, 2))
++                # For non-ra_dec_order case, determine output dimensions
++                if sky == 'output':
++                    nout = self.naxis
++                else:
++                    nout = xy.shape[-1]
++                return np.empty((0, nout))
+             if ra_dec_order and sky == 'input':
+                 xy = self._denormalize_sky(xy)
+             result = func(xy, origin)
+diff --git a/test_1d_empty_arrays.py b/test_1d_empty_arrays.py
+new file mode 100644
+index 0000000000..4f1e4a3b78
+--- /dev/null
++++ b/test_1d_empty_arrays.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a 1D WCS object for testing
++wcs = WCS(naxis=1)
++wcs.wcs.crpix = [1]
++wcs.wcs.cdelt = [1]
++wcs.wcs.crval = [0]
++wcs.wcs.ctype = ["WAVE"]
++
++print("Testing 1D WCS with empty arrays...")
++
++# Test 1: Basic empty list for 1D
++try:
++    result = wcs.wcs_pix2world([], 0)
++    print("PASS: 1D empty list:", len(result), "arrays, each with shape", result[0].shape)
++except Exception as e:
++    print("FAIL: 1D empty list failed:", type(e).__name__, "-", str(e))
++
++# Test 2: Test with non-empty arrays to make sure 1D still works
++try:
++    result = wcs.wcs_pix2world([1, 2, 3], 0)
++    print("PASS: 1D non-empty arrays still work:", len(result), "arrays, each with shape", result[0].shape)
++    print("  Values:", result[0])
++except Exception as e:
++    print("FAIL: 1D non-empty arrays broken:", type(e).__name__, "-", str(e))
++
++print("1D testing complete!")
+diff --git a/test_3d_empty_arrays.py b/test_3d_empty_arrays.py
+new file mode 100644
+index 0000000000..b9a4ee5d10
+--- /dev/null
++++ b/test_3d_empty_arrays.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a 3D WCS object for testing
++wcs = WCS(naxis=3)
++wcs.wcs.crpix = [1, 1, 1]
++wcs.wcs.cdelt = [1, 1, 1]
++wcs.wcs.crval = [0, 0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN", "FREQ"]
++
++print("Testing 3D WCS with empty arrays...")
++
++# Test 1: Basic empty lists for 3D
++try:
++    result = wcs.wcs_pix2world([], [], [], 0)
++    print("PASS: 3D empty lists:", len(result), "arrays, each with shape", result[0].shape)
++except Exception as e:
++    print("FAIL: 3D empty lists failed:", type(e).__name__, "-", str(e))
++
++# Test 2: Test with non-empty arrays to make sure 3D still works
++try:
++    result = wcs.wcs_pix2world([1, 2], [3, 4], [5, 6], 0)
++    print("PASS: 3D non-empty arrays still work:", len(result), "arrays, each with shape", result[0].shape)
++    print("  Values:", result[0], result[1], result[2])
++except Exception as e:
++    print("FAIL: 3D non-empty arrays broken:", type(e).__name__, "-", str(e))
++
++print("3D testing complete!")
+diff --git a/test_comprehensive_empty_arrays.py b/test_comprehensive_empty_arrays.py
+new file mode 100644
+index 0000000000..c02aef5b4c
+--- /dev/null
++++ b/test_comprehensive_empty_arrays.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a simple WCS object for testing
++wcs = WCS(naxis=2)
++wcs.wcs.crpix = [1, 1]
++wcs.wcs.cdelt = [1, 1]
++wcs.wcs.crval = [0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++print("Testing comprehensive empty array scenarios...")
++
++# Test 1: Basic empty lists
++try:
++    result = wcs.wcs_pix2world([], [], 0)
++    print("PASS: Empty lists:", len(result), "arrays, each with shape", result[0].shape)
++except Exception as e:
++    print("FAIL: Empty lists failed:", type(e).__name__, "-", str(e))
++
++# Test 2: Empty numpy arrays
++try:
++    result = wcs.wcs_pix2world(np.array([]), np.array([]), 0)
++    print("PASS: Empty numpy arrays:", len(result), "arrays, each with shape", result[0].shape)
++except Exception as e:
++    print("FAIL: Empty numpy arrays failed:", type(e).__name__, "-", str(e))
++
++# Test 3: Test reverse transformation (world2pix)
++try:
++    result = wcs.wcs_world2pix([], [], 0)
++    print("PASS: Empty world2pix:", len(result), "arrays, each with shape", result[0].shape)
++except Exception as e:
++    print("FAIL: Empty world2pix failed:", type(e).__name__, "-", str(e))
++
++# Test 4: Test with different shapes of empty arrays
++try:
++    result = wcs.wcs_pix2world(np.array([]).reshape(0, 1), np.array([]).reshape(0, 1), 0)
++    print("PASS: Reshaped empty arrays:", len(result), "arrays, each with shape", result[0].shape)
++except Exception as e:
++    print("FAIL: Reshaped empty arrays failed:", type(e).__name__, "-", str(e))
++
++# Test 5: Test all_pix2world (which also uses _array_converter)
++try:
++    result = wcs.all_pix2world([], [], 0)
++    print("PASS: Empty all_pix2world:", len(result), "arrays, each with shape", result[0].shape)
++except Exception as e:
++    print("FAIL: Empty all_pix2world failed:", type(e).__name__, "-", str(e))
++
++# Test 6: Test with non-empty arrays to make sure we didn't break normal functionality
++try:
++    result = wcs.wcs_pix2world([1, 2], [3, 4], 0)
++    print("PASS: Non-empty arrays still work:", len(result), "arrays, each with shape", result[0].shape)
++    print("  Values:", result[0], result[1])
++except Exception as e:
++    print("FAIL: Non-empty arrays broken:", type(e).__name__, "-", str(e))
++
++print("Testing complete!")
+diff --git a/test_empty_arrays.py b/test_empty_arrays.py
+new file mode 100644
+index 0000000000..8a5275d72c
+--- /dev/null
++++ b/test_empty_arrays.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a simple WCS object for testing
++wcs = WCS(naxis=2)
++wcs.wcs.crpix = [1, 1]
++wcs.wcs.cdelt = [1, 1]
++wcs.wcs.crval = [0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++print("Testing empty arrays with WCS transformations...")
++
++try:
++    # This should work but currently fails
++    result = wcs.wcs_pix2world([], [], 0)
++    print("SUCCESS: Empty arrays returned:", result)
++except Exception as e:
++    print("ERROR:", type(e).__name__, "-", str(e))
++
++try:
++    # Test with numpy empty arrays too
++    result = wcs.wcs_pix2world(np.array([]), np.array([]), 0)
++    print("SUCCESS: Empty numpy arrays returned:", result)
++except Exception as e:
++    print("ERROR:", type(e).__name__, "-", str(e))
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..9c61fa1325
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a simple WCS object (since we don't have the 2MASS_h.fits file)
++wcs = WCS(naxis=2)
++wcs.wcs.crpix = [1, 1]
++wcs.wcs.cdelt = [1, 1]
++wcs.wcs.crval = [0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++print("Testing the exact scenario from the PR description...")
++
++try:
++    # This is the exact call from the PR that was failing
++    result = wcs.wcs_pix2world([], [], 0)
++    print("SUCCESS: wcs.wcs_pix2world([], [], 0) now works!")
++    print("Result:", result)
++    print("Result types:", [type(r) for r in result])
++    print("Result shapes:", [r.shape for r in result])
++except Exception as e:
++    print("FAILED: Still getting error:", type(e).__name__, "-", str(e))
+diff --git a/test_single_array_format.py b/test_single_array_format.py
+new file mode 100644
+index 0000000000..728a8bd8d2
+--- /dev/null
++++ b/test_single_array_format.py
+@@ -0,0 +1,32 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a simple WCS object for testing
++wcs = WCS(naxis=2)
++wcs.wcs.crpix = [1, 1]
++wcs.wcs.cdelt = [1, 1]
++wcs.wcs.crval = [0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++print("Testing single array format...")
++
++# Test 1: Empty single array format
++try:
++    empty_coords = np.empty((0, 2))  # 0 rows, 2 columns
++    result = wcs.wcs_pix2world(empty_coords, 0)
++    print("PASS: Empty single array format:", result.shape)
++except Exception as e:
++    print("FAIL: Empty single array format failed:", type(e).__name__, "-", str(e))
++
++# Test 2: Non-empty single array format to make sure it still works
++try:
++    coords = np.array([[1, 2], [3, 4]])  # 2 points
++    result = wcs.wcs_pix2world(coords, 0)
++    print("PASS: Non-empty single array format still works:", result.shape)
++    print("  Values:", result)
++except Exception as e:
++    print("FAIL: Non-empty single array format broken:", type(e).__name__, "-", str(e))
++
++print("Single array format testing complete!")

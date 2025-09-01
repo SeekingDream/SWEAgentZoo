@@ -1,0 +1,247 @@
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index 8ea6c05ef9..e8e5c37456 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -944,8 +944,10 @@ class Model(metaclass=ModelBase):
+     delete.alters_data = True
+ 
+     def _get_FIELD_display(self, field):
+-        value = getattr(self, field.attname)
+-        choices_dict = dict(make_hashable(field.flatchoices))
++        # Get the field from the current model to handle inheritance correctly
++        actual_field = self._meta.get_field(field.name)
++        value = getattr(self, actual_field.attname)
++        choices_dict = dict(make_hashable(actual_field.flatchoices))
+         # force_str() to coerce lazy strings.
+         return force_str(choices_dict.get(make_hashable(value), value), strings_only=True)
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..21c75f0ecc
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,105 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Test case 1: Basic inheritance with extended choices
++class A(models.Model):
++    foo_choice = [("A", "output1"), ("B", "output2")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class B(A):
++    foo_choice = [("A", "output1"), ("B", "output2"), ("C", "output3")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 2: Multiple levels of inheritance with abstract classes
++class BaseModel(models.Model):
++    status_choices = [("ACTIVE", "Active"), ("INACTIVE", "Inactive")]
++    status = models.CharField(max_length=20, choices=status_choices)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class ExtendedModel(BaseModel):
++    status_choices = [("ACTIVE", "Active"), ("INACTIVE", "Inactive"), ("PENDING", "Pending")]
++    status = models.CharField(max_length=20, choices=status_choices)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class FinalModel(ExtendedModel):
++    status_choices = [("ACTIVE", "Active"), ("INACTIVE", "Inactive"), ("PENDING", "Pending"), ("ARCHIVED", "Archived")]
++    status = models.CharField(max_length=20, choices=status_choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 3: Different field name
++class D(models.Model):
++    bar_choice = [("X", "outputX"), ("Y", "outputY")]
++    field_bar = models.CharField(max_length=254, choices=bar_choice)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class E(D):
++    bar_choice = [("X", "outputX"), ("Y", "outputY"), ("Z", "outputZ")]
++    field_bar = models.CharField(max_length=254, choices=bar_choice)
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Test Case 1: Basic inheritance ===")
++b_instance = B(field_foo="C")
++print(f"B with C: {b_instance.get_field_foo_display()} (expected: output3)")
++
++b_instance_a = B(field_foo="A")
++print(f"B with A: {b_instance_a.get_field_foo_display()} (expected: output1)")
++
++print("\n=== Test Case 2: Multiple inheritance levels ===")
++final_instance = FinalModel(status="ARCHIVED")
++print(f"FinalModel with ARCHIVED: {final_instance.get_status_display()} (expected: Archived)")
++
++final_instance_pending = FinalModel(status="PENDING")
++print(f"FinalModel with PENDING: {final_instance_pending.get_status_display()} (expected: Pending)")
++
++print("\n=== Test Case 3: Different field name ===")
++e_instance = E(field_bar="Z")
++print(f"E with Z: {e_instance.get_field_bar_display()} (expected: outputZ)")
++
++e_instance_x = E(field_bar="X")
++print(f"E with X: {e_instance_x.get_field_bar_display()} (expected: outputX)")
++
++print("\n=== Test Case 4: Invalid choice (should return the value itself) ===")
++b_invalid = B(field_foo="INVALID")
++print(f"B with INVALID: {b_invalid.get_field_foo_display()} (expected: INVALID)")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..a898ec0240
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,53 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Test case 1: Simple model without inheritance
++class SimpleModel(models.Model):
++    status_choices = [("ACTIVE", "Active"), ("INACTIVE", "Inactive")]
++    status = models.CharField(max_length=20, choices=status_choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 2: Model with field but no choices (should not have get_display method)
++class NoChoicesModel(models.Model):
++    name = models.CharField(max_length=100)  # No choices
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Test Case 1: Simple model without inheritance ===")
++simple = SimpleModel(status="ACTIVE")
++print(f"Simple with ACTIVE: {simple.get_status_display()} (expected: Active)")
++
++simple_inactive = SimpleModel(status="INACTIVE")
++print(f"Simple with INACTIVE: {simple_inactive.get_status_display()} (expected: Inactive)")
++
++print("\n=== Test Case 2: Model with no choices ===")
++no_choices = NoChoicesModel(name="test")
++has_display_method = hasattr(no_choices, 'get_name_display')
++print(f"Has get_name_display method: {has_display_method} (expected: False)")
++
++print("\n=== All edge case tests completed successfully! ===")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..054e722263
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,54 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class A(models.Model):
++    foo_choice = [("A", "output1"), ("B", "output2")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class B(A):
++    foo_choice = [("A", "output1"), ("B", "output2"), ("C", "output3")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue
++b_instance = B(field_foo="C")
++print(f"Value: {b_instance.field_foo}")
++print(f"Display: {b_instance.get_field_foo_display()}")
++print(f"Expected: output3")
++
++# Test existing values
++b_instance_a = B(field_foo="A")
++print(f"Value A: {b_instance_a.field_foo}")
++print(f"Display A: {b_instance_a.get_field_foo_display()}")
++
++b_instance_b = B(field_foo="B")
++print(f"Value B: {b_instance_b.field_foo}")
++print(f"Display B: {b_instance_b.get_field_foo_display()}")

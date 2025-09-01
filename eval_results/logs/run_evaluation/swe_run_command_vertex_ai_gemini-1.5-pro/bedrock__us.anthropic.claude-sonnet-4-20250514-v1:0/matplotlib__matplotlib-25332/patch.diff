@@ -1,0 +1,245 @@
+diff --git a/lib/matplotlib/figure.py b/lib/matplotlib/figure.py
+index b4c38368bf..2c2463291b 100644
+--- a/lib/matplotlib/figure.py
++++ b/lib/matplotlib/figure.py
+@@ -3174,6 +3174,10 @@ None}, default: None
+         from matplotlib import _pylab_helpers
+         if self.canvas.manager in _pylab_helpers.Gcf.figs.values():
+             state['_restore_to_pylab'] = True
++
++        # The _align_label_groups contains Grouper objects with weak references
++        # that cannot be pickled, so we exclude it from the state
++        state.pop("_align_label_groups", None)
+         return state
+ 
+     def __setstate__(self, state):
+@@ -3187,6 +3191,12 @@ None}, default: None
+ 
+         self.__dict__ = state
+ 
++        # Reinitialize _align_label_groups since it was excluded from pickling
++        # due to containing weak references
++        if not hasattr(self, "_align_label_groups"):
++            from . import cbook
++            self._align_label_groups = {"x": cbook.Grouper(), "y": cbook.Grouper()}
++
+         # re-initialise some of the unstored state information
+         FigureCanvasBase(self)  # Set self.canvas.
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4dbd6b4775
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,21 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++fig.align_labels() ##pickling works after removing this line 
++
++try:
++    pickle.dumps(fig)
++    print("Pickling successful!")
++except Exception as e:
++    print(f"Pickling failed: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..b08203dfd6
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,62 @@
++import matplotlib.pyplot as plt
++import pickle
++
++# Test 1: Basic pickling after align_labels()
++print("Test 1: Basic pickling after align_labels()")
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++fig.align_labels()
++
++try:
++    pickled_data = pickle.dumps(fig)
++    print("✓ Pickling successful!")
++except Exception as e:
++    print(f"✗ Pickling failed: {e}")
++    exit(1)
++
++# Test 2: Unpickling and functionality
++print("\nTest 2: Unpickling and functionality")
++try:
++    unpickled_fig = pickle.loads(pickled_data)
++    print("✓ Unpickling successful!")
++    
++    # Test that _align_label_groups is properly initialized
++    if hasattr(unpickled_fig, '_align_label_groups'):
++        print("✓ _align_label_groups attribute exists")
++        if 'x' in unpickled_fig._align_label_groups and 'y' in unpickled_fig._align_label_groups:
++            print("✓ _align_label_groups has correct structure")
++        else:
++            print("✗ _align_label_groups missing x or y keys")
++    else:
++        print("✗ _align_label_groups attribute missing")
++    
++    # Test that align_labels() still works after unpickling
++    unpickled_fig.align_labels()
++    print("✓ align_labels() works after unpickling")
++    
++except Exception as e:
++    print(f"✗ Unpickling or functionality test failed: {e}")
++    exit(1)
++
++# Test 3: Multiple pickle/unpickle cycles
++print("\nTest 3: Multiple pickle/unpickle cycles")
++try:
++    for i in range(3):
++        pickled_data = pickle.dumps(unpickled_fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        unpickled_fig.align_labels()
++    print("✓ Multiple pickle/unpickle cycles successful!")
++except Exception as e:
++    print(f"✗ Multiple cycles failed: {e}")
++    exit(1)
++
++print("\nAll tests passed! 🎉")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..04e803b0a4
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,43 @@
++import matplotlib.pyplot as plt
++import pickle
++
++# Test edge case: pickle without align_labels(), then unpickle and use align_labels()
++print("Edge case test: pickle without align_labels(), then unpickle and use align_labels()")
++
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++# Pickle WITHOUT calling align_labels()
++try:
++    pickled_data = pickle.dumps(fig)
++    print("✓ Pickling without align_labels() successful!")
++except Exception as e:
++    print(f"✗ Pickling without align_labels() failed: {e}")
++    exit(1)
++
++# Unpickle and then call align_labels()
++try:
++    unpickled_fig = pickle.loads(pickled_data)
++    print("✓ Unpickling successful!")
++    
++    # Now call align_labels() on the unpickled figure
++    unpickled_fig.align_labels()
++    print("✓ align_labels() works on unpickled figure that never had it called before")
++    
++    # Try to pickle again after calling align_labels()
++    pickled_data2 = pickle.dumps(unpickled_fig)
++    print("✓ Pickling after align_labels() on unpickled figure successful!")
++    
++except Exception as e:
++    print(f"✗ Edge case test failed: {e}")
++    exit(1)
++
++print("\nEdge case test passed! 🎉")
+diff --git a/test_original_functionality.py b/test_original_functionality.py
+new file mode 100644
+index 0000000000..9861f4afc6
+--- /dev/null
++++ b/test_original_functionality.py
+@@ -0,0 +1,42 @@
++import matplotlib.pyplot as plt
++
++# Test that original align_labels functionality still works
++print("Testing original align_labels functionality...")
++
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++try:
++    fig.align_labels()
++    print("✓ align_labels() works correctly")
++    
++    # Check that _align_label_groups is properly initialized
++    if hasattr(fig, '_align_label_groups'):
++        print("✓ _align_label_groups exists")
++        if 'x' in fig._align_label_groups and 'y' in fig._align_label_groups:
++            print("✓ _align_label_groups has correct structure")
++        else:
++            print("✗ _align_label_groups missing x or y keys")
++    else:
++        print("✗ _align_label_groups missing")
++        
++    # Test individual methods
++    fig.align_xlabels()
++    print("✓ align_xlabels() works correctly")
++    
++    fig.align_ylabels()
++    print("✓ align_ylabels() works correctly")
++    
++except Exception as e:
++    print(f"✗ Original functionality test failed: {e}")
++    exit(1)
++
++print("\nOriginal functionality test passed! 🎉")
+diff --git a/test_original_pr.py b/test_original_pr.py
+new file mode 100644
+index 0000000000..ab7b562227
+--- /dev/null
++++ b/test_original_pr.py
+@@ -0,0 +1,19 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++fig.align_labels() ##pickling works after removing this line 
++
++pickle.dumps(fig)
++plt.show()
++print("SUCCESS: Original PR code now works!")

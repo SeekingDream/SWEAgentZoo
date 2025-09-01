@@ -1,0 +1,266 @@
+diff --git a/django/utils/autoreload.py b/django/utils/autoreload.py
+index 25c3b44250..6c1c7480d2 100644
+--- a/django/utils/autoreload.py
++++ b/django/utils/autoreload.py
+@@ -139,9 +139,10 @@ def iter_modules_and_files(modules, extra_files):
+         path = Path(filename)
+         try:
+             resolved_path = path.resolve(strict=True).absolute()
+-        except FileNotFoundError:
+-            # The module could have been removed, don't fail loudly if this
+-            # is the case.
++        except (FileNotFoundError, ValueError):
++            # The module could have been removed, or the path contains
++            # invalid characters (like embedded null bytes). Don't fail
++            # loudly if this is the case.
+             continue
+         results.add(resolved_path)
+     return frozenset(results)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..759eb161ce
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the autoreload fix
++"""
++import sys
++import os
++import tempfile
++from pathlib import Path
++
++# Add the current directory to Python path
++sys.path.insert(0, '.')
++
++def test_comprehensive_scenarios():
++    """Test various scenarios to ensure the fix is robust"""
++    from django.utils.autoreload import iter_modules_and_files
++    from types import ModuleType
++    
++    # Create some real temporary files for testing
++    with tempfile.NamedTemporaryFile(suffix='.py', delete=False) as f1:
++        real_file1 = f1.name
++    with tempfile.NamedTemporaryFile(suffix='.py', delete=False) as f2:
++        real_file2 = f2.name
++    
++    try:
++        class MockModule(ModuleType):
++            def __init__(self, name, filename):
++                super().__init__(name)
++                self.__file__ = filename
++        
++        # Test various scenarios
++        test_cases = [
++            # Normal case with real files
++            {
++                'modules': [MockModule('real1', real_file1), MockModule('real2', real_file2)],
++                'extra_files': [],
++                'description': 'Real files'
++            },
++            # Case with null bytes (should be handled gracefully)
++            {
++                'modules': [MockModule('null1', '/tmp/file\x00null.py')],
++                'extra_files': ['/tmp/extra\x00null.py'],
++                'description': 'Files with null bytes'
++            },
++            # Case with non-existent files (should be handled gracefully)
++            {
++                'modules': [MockModule('missing1', '/nonexistent/path.py')],
++                'extra_files': ['/another/nonexistent/file.py'],
++                'description': 'Non-existent files'
++            },
++            # Mixed case
++            {
++                'modules': [
++                    MockModule('real', real_file1),
++                    MockModule('null', '/tmp/null\x00byte.py'),
++                    MockModule('missing', '/missing/file.py')
++                ],
++                'extra_files': [real_file2, '/extra\x00null.py', '/missing/extra.py'],
++                'description': 'Mixed scenarios'
++            }
++        ]
++        
++        all_passed = True
++        for i, case in enumerate(test_cases):
++            print(f"Test {i+1}: {case['description']}")
++            try:
++                result = iter_modules_and_files(tuple(case['modules']), frozenset(case['extra_files']))
++                print(f"  SUCCESS: Found {len(result)} valid files")
++                # For real files, we should get some results
++                if case['description'] == 'Real files' and len(result) == 0:
++                    print(f"  WARNING: Expected to find real files but got 0")
++            except Exception as e:
++                print(f"  FAILED: {type(e).__name__}: {e}")
++                all_passed = False
++        
++        return all_passed
++        
++    finally:
++        # Clean up temporary files
++        try:
++            os.unlink(real_file1)
++            os.unlink(real_file2)
++        except:
++            pass
++
++if __name__ == "__main__":
++    success = test_comprehensive_scenarios()
++    print(f"\nOverall result: {'PASSED' if success else 'FAILED'}")
++    sys.exit(0 if success else 1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..f11ad0f37f
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix for the null byte issue
++"""
++import sys
++import os
++from pathlib import Path
++
++# Add the current directory to Python path so we can import django modules
++sys.path.insert(0, '.')
++
++def test_iter_modules_and_files_with_null_bytes():
++    """Test that iter_modules_and_files handles null bytes gracefully"""
++    from django.utils.autoreload import iter_modules_and_files
++    from types import ModuleType
++    
++    # Create a mock module with a problematic filename
++    class MockModule(ModuleType):
++        def __init__(self, name, filename):
++            super().__init__(name)
++            self.__file__ = filename
++    
++    # Test with normal modules and problematic filenames
++    modules = [
++        MockModule('test1', '/tmp/normal_file.py'),
++        MockModule('test2', '/tmp/file_with\x00null_byte.py'),  # This should be handled gracefully
++        MockModule('test3', '/nonexistent/file.py'),  # This should also be handled gracefully
++    ]
++    
++    extra_files = [
++        '/tmp/another_normal_file.py',
++        '/tmp/another\x00null_byte_file.py',  # This should be handled gracefully
++    ]
++    
++    try:
++        result = iter_modules_and_files(tuple(modules), frozenset(extra_files))
++        print("SUCCESS: iter_modules_and_files completed without errors")
++        print(f"Result type: {type(result)}")
++        print(f"Number of files found: {len(result)}")
++        return True
++    except ValueError as e:
++        if "embedded null byte" in str(e):
++            print(f"FAILED: Still getting null byte error: {e}")
++            return False
++        else:
++            print(f"FAILED: Unexpected ValueError: {e}")
++            return False
++    except Exception as e:
++        print(f"FAILED: Unexpected error: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_iter_modules_and_files_with_null_bytes()
++    sys.exit(0 if success else 1)
+diff --git a/test_null_byte_issue.py b/test_null_byte_issue.py
+new file mode 100644
+index 0000000000..35e9a239a3
+--- /dev/null
++++ b/test_null_byte_issue.py
+@@ -0,0 +1,32 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the null byte issue in pathlib.resolve()
++"""
++import os
++from pathlib import Path
++
++def test_pathlib_resolve_with_null_byte():
++    """Test what happens when pathlib encounters a null byte"""
++    # Create a test path that might cause issues
++    test_paths = [
++        "/tmp/test_path",
++        "/tmp/test\x00path",  # Path with embedded null byte
++        "/nonexistent/path",
++    ]
++    
++    for test_path in test_paths:
++        try:
++            print(f"Testing path: {repr(test_path)}")
++            path = Path(test_path)
++            resolved = path.resolve(strict=True).absolute()
++            print(f"  Success: {resolved}")
++        except FileNotFoundError as e:
++            print(f"  FileNotFoundError: {e}")
++        except ValueError as e:
++            print(f"  ValueError: {e}")
++        except Exception as e:
++            print(f"  Other error: {type(e).__name__}: {e}")
++        print()
++
++if __name__ == "__main__":
++    test_pathlib_resolve_with_null_byte()
+diff --git a/test_null_byte_specific.py b/test_null_byte_specific.py
+new file mode 100644
+index 0000000000..5d093234fc
+--- /dev/null
++++ b/test_null_byte_specific.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python3
++"""
++Specific test to verify the null byte ValueError is caught and handled
++"""
++import sys
++sys.path.insert(0, '.')
++
++def test_null_byte_handling():
++    """Test that the specific null byte ValueError is handled"""
++    from django.utils.autoreload import iter_modules_and_files
++    from types import ModuleType
++    
++    class MockModule(ModuleType):
++        def __init__(self, name, filename):
++            super().__init__(name)
++            self.__file__ = filename
++    
++    # Create modules with filenames that would cause "embedded null byte" error
++    problematic_modules = [
++        MockModule('null1', '/path/with\x00null/file.py'),
++        MockModule('null2', '/another\x00null\x00path/file.py'),
++        MockModule('null3', 'simple\x00null.py'),
++    ]
++    
++    problematic_extra_files = [
++        '/extra/file\x00with/null.py',
++        '/another\x00extra.py',
++    ]
++    
++    print("Testing with filenames containing null bytes...")
++    
++    try:
++        result = iter_modules_and_files(tuple(problematic_modules), frozenset(problematic_extra_files))
++        print("SUCCESS: No ValueError with 'embedded null byte' was thrown")
++        print(f"Function returned: {type(result)} with {len(result)} items")
++        return True
++    except ValueError as e:
++        if "embedded null byte" in str(e):
++            print(f"FAILED: The null byte ValueError was not caught: {e}")
++            return False
++        else:
++            print(f"FAILED: Different ValueError occurred: {e}")
++            return False
++    except Exception as e:
++        print(f"FAILED: Unexpected exception: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_null_byte_handling()
++    sys.exit(0 if success else 1)

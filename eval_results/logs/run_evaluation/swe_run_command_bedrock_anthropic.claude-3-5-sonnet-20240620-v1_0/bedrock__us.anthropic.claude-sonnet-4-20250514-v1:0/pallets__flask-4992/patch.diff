@@ -1,0 +1,360 @@
+diff --git a/src/flask/config.py b/src/flask/config.py
+index d4fc310f..81aab1ec 100644
+--- a/src/flask/config.py
++++ b/src/flask/config.py
+@@ -234,6 +234,7 @@ class Config(dict):
+         filename: str,
+         load: t.Callable[[t.IO[t.Any]], t.Mapping],
+         silent: bool = False,
++        mode: str = "r",
+     ) -> bool:
+         """Update the values in the config from a file that is loaded
+         using the ``load`` parameter. The loaded data is passed to the
+@@ -244,8 +245,8 @@ class Config(dict):
+             import json
+             app.config.from_file("config.json", load=json.load)
+ 
+-            import toml
+-            app.config.from_file("config.toml", load=toml.load)
++            import tomllib
++            app.config.from_file("config.toml", load=tomllib.load, mode="rb")
+ 
+         :param filename: The path to the data file. This can be an
+             absolute path or relative to the config root path.
+@@ -254,6 +255,8 @@ class Config(dict):
+         :type load: ``Callable[[Reader], Mapping]`` where ``Reader``
+             implements a ``read`` method.
+         :param silent: Ignore the file if it doesn't exist.
++        :param mode: The mode to open the file in. Defaults to "r" for text mode.
++            Use "rb" for binary mode when working with libraries like tomllib.
+         :return: ``True`` if the file was loaded successfully.
+ 
+         .. versionadded:: 2.0
+@@ -261,7 +264,7 @@ class Config(dict):
+         filename = os.path.join(self.root_path, filename)
+ 
+         try:
+-            with open(filename) as f:
++            with open(filename, mode) as f:
+                 obj = load(f)
+         except OSError as e:
+             if silent and e.errno in (errno.ENOENT, errno.EISDIR):
+@@ -270,6 +273,7 @@ class Config(dict):
+             e.strerror = f"Unable to load configuration file ({e.strerror})"
+             raise
+ 
++
+         return self.from_mapping(obj)
+ 
+     def from_mapping(
+diff --git a/test_config_fix.py b/test_config_fix.py
+new file mode 100644
+index 00000000..fe3984c8
+--- /dev/null
++++ b/test_config_fix.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python3
++"""Test script to verify the fix for TOML config issue"""
++
++import os
++import sys
++import tempfile
++import json
++import tomllib
++from pathlib import Path
++
++# Add src to path to import flask
++sys.path.insert(0, 'src')
++
++from flask.config import Config
++
++def test_json_config():
++    """Test that JSON config still works (text mode)"""
++    json_content = {
++        "DEBUG": True,
++        "SECRET_KEY": "json-test-key",
++        "DATABASE_URL": "sqlite:///test.db"
++    }
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
++        json.dump(json_content, f)
++        json_file = f.name
++    
++    try:
++        config = Config(root_path=os.path.dirname(json_file))
++        filename = os.path.basename(json_file)
++        
++        # Test default mode (should work for JSON)
++        result = config.from_file(filename, json.load)
++        print(f"JSON config loaded successfully: {result}")
++        print(f"Config values: DEBUG={config.get('DEBUG')}, SECRET_KEY={config.get('SECRET_KEY')}")
++        return result and config.get('DEBUG') == True
++        
++    finally:
++        os.unlink(json_file)
++
++def test_toml_config():
++    """Test that TOML config works with binary mode"""
++    toml_content = """
++DEBUG = true
++SECRET_KEY = "toml-test-key"
++
++[database]
++host = "localhost"
++port = 5432
++"""
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.toml', delete=False) as f:
++        f.write(toml_content)
++        toml_file = f.name
++    
++    try:
++        config = Config(root_path=os.path.dirname(toml_file))
++        filename = os.path.basename(toml_file)
++        
++        # Test binary mode for TOML
++        result = config.from_file(filename, tomllib.load, mode="rb")
++        print(f"TOML config loaded successfully: {result}")
++        print(f"Config values: DEBUG={config.get('DEBUG')}, SECRET_KEY={config.get('SECRET_KEY')}")
++        return result and config.get('DEBUG') == True
++        
++    finally:
++        os.unlink(toml_file)
++
++def test_toml_config_old_way():
++    """Test that TOML config fails without binary mode (to confirm the original issue)"""
++    toml_content = """
++DEBUG = true
++SECRET_KEY = "toml-test-key"
++"""
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.toml', delete=False) as f:
++        f.write(toml_content)
++        toml_file = f.name
++    
++    try:
++        config = Config(root_path=os.path.dirname(toml_file))
++        filename = os.path.basename(toml_file)
++        
++        # Test without binary mode (should still fail)
++        try:
++            config.from_file(filename, tomllib.load)  # No mode specified, defaults to "r"
++            print("ERROR: TOML config should have failed without binary mode!")
++            return False
++        except TypeError as e:
++            print(f"Expected error without binary mode: {e}")
++            return True
++        
++    finally:
++        os.unlink(toml_file)
++
++if __name__ == "__main__":
++    print("Testing JSON config (text mode)...")
++    json_success = test_json_config()
++    print()
++    
++    print("Testing TOML config (binary mode)...")
++    toml_success = test_toml_config()
++    print()
++    
++    print("Testing TOML config without binary mode (should fail)...")
++    toml_fail_success = test_toml_config_old_way()
++    print()
++    
++    if json_success and toml_success and toml_fail_success:
++        print("✅ All tests passed! The fix works correctly.")
++    else:
++        print("❌ Some tests failed.")
++        print(f"JSON: {json_success}, TOML: {toml_success}, TOML fail test: {toml_fail_success}")
+diff --git a/test_config_issue.py b/test_config_issue.py
+new file mode 100644
+index 00000000..4c1466bf
+--- /dev/null
++++ b/test_config_issue.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++"""Test script to reproduce the TOML config issue"""
++
++import os
++import sys
++import tempfile
++import tomllib
++from pathlib import Path
++
++# Add src to path to import flask
++sys.path.insert(0, 'src')
++
++from flask.config import Config
++
++def test_current_issue():
++    """Test that demonstrates the current issue with tomllib"""
++    # Create a temporary TOML file
++    toml_content = """
++[database]
++host = "localhost"
++port = 5432
++DEBUG = true
++SECRET_KEY = "test-key"
++"""
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.toml', delete=False) as f:
++        f.write(toml_content)
++        toml_file = f.name
++    
++    try:
++        # Create a config instance
++        config = Config(root_path=os.path.dirname(toml_file))
++        filename = os.path.basename(toml_file)
++        
++        # This should fail with the current implementation
++        print("Testing current from_file() with tomllib.load...")
++        try:
++            config.from_file(filename, tomllib.load)
++            print("SUCCESS: No error occurred")
++        except TypeError as e:
++            print(f"EXPECTED ERROR: {e}")
++            return True
++        
++    finally:
++        os.unlink(toml_file)
++    
++    return False
++
++if __name__ == "__main__":
++    print("Testing the current issue...")
++    test_current_issue()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..adf05229
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++"""Test edge cases for the mode parameter"""
++
++import os
++import sys
++import tempfile
++import json
++
++# Add src to path to import flask
++sys.path.insert(0, 'src')
++
++from flask.config import Config
++
++def test_backward_compatibility():
++    """Test that existing code without mode parameter still works"""
++    json_content = {"DEBUG": True, "TEST": "backward_compat"}
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
++        json.dump(json_content, f)
++        json_file = f.name
++    
++    try:
++        config = Config(root_path=os.path.dirname(json_file))
++        filename = os.path.basename(json_file)
++        
++        # Test without mode parameter (should default to "r")
++        result = config.from_file(filename, json.load)
++        print(f"Backward compatibility test: {result}")
++        print(f"Config: {config.get('TEST')}")
++        return result and config.get('TEST') == "backward_compat"
++        
++    finally:
++        os.unlink(json_file)
++
++def test_explicit_text_mode():
++    """Test explicitly passing text mode"""
++    json_content = {"DEBUG": False, "TEST": "explicit_text"}
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
++        json.dump(json_content, f)
++        json_file = f.name
++    
++    try:
++        config = Config(root_path=os.path.dirname(json_file))
++        filename = os.path.basename(json_file)
++        
++        # Test with explicit text mode
++        result = config.from_file(filename, json.load, mode="r")
++        print(f"Explicit text mode test: {result}")
++        print(f"Config: {config.get('TEST')}")
++        return result and config.get('TEST') == "explicit_text"
++        
++    finally:
++        os.unlink(json_file)
++
++if __name__ == "__main__":
++    print("Testing backward compatibility...")
++    compat_success = test_backward_compatibility()
++    print()
++    
++    print("Testing explicit text mode...")
++    text_success = test_explicit_text_mode()
++    print()
++    
++    if compat_success and text_success:
++        print("✅ All edge case tests passed!")
++    else:
++        print("❌ Some edge case tests failed.")
++        print(f"Backward compatibility: {compat_success}, Explicit text mode: {text_success}")
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 00000000..6dbabd2d
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++"""Test the exact example from the PR description"""
++
++import os
++import sys
++import tempfile
++import tomllib
++
++# Add src to path to import flask
++sys.path.insert(0, 'src')
++
++from flask.config import Config
++
++def test_pr_example():
++    """Test the exact usage pattern from the PR description"""
++    toml_content = """
++DEBUG = true
++SECRET_KEY = "pr-example-key"
++DATABASE_URL = "postgresql://localhost/myapp"
++"""
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.toml', delete=False) as f:
++        f.write(toml_content)
++        toml_file = f.name
++    
++    try:
++        # Create config with the directory containing the file
++        config = Config(root_path=os.path.dirname(toml_file))
++        filename = os.path.basename(toml_file)
++        
++        # Test the exact pattern from PR description: mode="b" should work
++        print("Testing: app.config.from_file('config.toml', tomllib.load, mode='rb')")
++        result = config.from_file(filename, tomllib.load, mode="rb")
++        
++        print(f"Success: {result}")
++        print(f"Loaded config: {dict(config)}")
++        
++        # Verify the values were loaded correctly
++        assert config.get('DEBUG') == True
++        assert config.get('SECRET_KEY') == "pr-example-key"
++        assert config.get('DATABASE_URL') == "postgresql://localhost/myapp"
++        
++        return True
++        
++    finally:
++        os.unlink(toml_file)
++
++if __name__ == "__main__":
++    print("Testing the exact PR example...")
++    success = test_pr_example()
++    if success:
++        print("✅ PR example works perfectly!")
++    else:
++        print("❌ PR example failed!")

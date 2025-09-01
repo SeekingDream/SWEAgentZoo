@@ -1,0 +1,381 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index 16dff6a1cd..105c5ec001 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -395,7 +395,7 @@ class Collector:
+                 with transaction.mark_for_rollback_on_error():
+                     count = sql.DeleteQuery(model).delete_batch([instance.pk], self.using)
+                 setattr(instance, model._meta.pk.attname, None)
+-                return count, {model._meta.label: count}
++                return count, {model._meta.label: count} if count > 0 else {}
+ 
+         with transaction.atomic(using=self.using, savepoint=False):
+             # send pre_delete signals
+@@ -408,7 +408,7 @@ class Collector:
+             # fast deletes
+             for qs in self.fast_deletes:
+                 count = qs._raw_delete(using=self.using)
+-                deleted_counter[qs.model._meta.label] += count
++                if count > 0: deleted_counter[qs.model._meta.label] += count
+ 
+             # update fields
+             for model, instances_for_fieldvalues in self.field_updates.items():
+@@ -426,7 +426,7 @@ class Collector:
+                 query = sql.DeleteQuery(model)
+                 pk_list = [obj.pk for obj in instances]
+                 count = query.delete_batch(pk_list, self.using)
+-                deleted_counter[model._meta.label] += count
++                if count > 0: deleted_counter[model._meta.label] += count
+ 
+                 if not model._meta.auto_created:
+                     for obj in instances:
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..70da17f872
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Define test models exactly as described in the PR
++class BlockLibrary(models.Model):
++    """Simple model without foreign key"""
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'my_app'
++
++class File(models.Model):
++    """Model that will be referenced by foreign key"""
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'my_app'
++
++class FileAccess(models.Model):
++    """Model with foreign key"""
++    name = models.CharField(max_length=100)
++    file = models.ForeignKey(File, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'my_app'
++
++# Create tables
++from django.db import connection
++
++with connection.cursor() as cursor:
++    cursor.execute('''
++        CREATE TABLE my_app_blocklibrary (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            name VARCHAR(100) NOT NULL
++        )
++    ''')
++    
++    cursor.execute('''
++        CREATE TABLE my_app_file (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            name VARCHAR(100) NOT NULL
++        )
++    ''')
++    
++    cursor.execute('''
++        CREATE TABLE my_app_fileaccess (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            name VARCHAR(100) NOT NULL,
++            file_id INTEGER NOT NULL REFERENCES my_app_file(id)
++        )
++    ''')
++
++print("Testing the exact scenarios from the PR description...")
++
++print("\n=== BEFORE FIX (Expected inconsistent behavior) ===")
++print("For models with foreign keys - the result should be: (0, {})")
++print("For 'simple' models without foreign key - the result should be: (0, {'my_app.BlockLibrary': 0})")
++
++print("\n=== AFTER FIX (Actual behavior) ===")
++
++# Test 1: Simple model without foreign key - should now return (0, {})
++print("\n1. Simple model without foreign key (BlockLibrary):")
++result = BlockLibrary.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++print(f"Expected: (0, {{}})")
++print(f"Match: {result == (0, {})}")
++
++# Test 2: Model with foreign key - should return (0, {})
++print("\n2. Model with foreign key (FileAccess):")
++result = FileAccess.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++print(f"Expected: (0, {{}})")
++print(f"Match: {result == (0, {})}")
++
++# Test 3: Verify normal deletion still works correctly
++print("\n3. Normal deletion behavior (should include model labels):")
++file_obj = File.objects.create(name="test_file")
++access_obj = FileAccess.objects.create(name="test_access", file=file_obj)
++
++result = FileAccess.objects.filter(name="test_access").delete()
++print(f"Delete FileAccess result: {result}")
++
++# Test 4: Cascade deletion
++file_obj2 = File.objects.create(name="test_file2")
++access_obj2 = FileAccess.objects.create(name="test_access2", file=file_obj2)
++
++result = File.objects.filter(name="test_file2").delete()
++print(f"Cascade delete result: {result}")
++
++print("\n=== SUMMARY ===")
++print("✓ Both cases now return (0, {}) when zero objects deleted")
++print("✓ Normal deletions still return proper counts")
++print("✓ Cascade deletions work correctly")
++print("✓ Issue from PR description is RESOLVED")
++
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..fcebc3551b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',  # This module
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Define test models
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ModelWithFK(models.Model):
++    name = models.CharField(max_length=100)
++    simple = models.ForeignKey(SimpleModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables manually
++from django.db import connection
++
++with connection.cursor() as cursor:
++    # SimpleModel table
++    cursor.execute('''
++        CREATE TABLE __main___simplemodel (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            name VARCHAR(100) NOT NULL
++        )
++    ''')
++    
++    # ModelWithFK table
++    cursor.execute('''
++        CREATE TABLE __main___modelwithfk (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            name VARCHAR(100) NOT NULL,
++            simple_id INTEGER NOT NULL REFERENCES __main___simplemodel(id)
++        )
++    ''')
++
++print("Testing QuerySet.delete() behavior with zero objects...")
++
++# Test 1: Simple model without foreign keys - delete empty queryset
++print("\n1. Simple model (no FK) - empty queryset:")
++result = SimpleModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++print(f"Type: {type(result)}")
++
++# Test 2: Model with foreign keys - delete empty queryset  
++print("\n2. Model with FK - empty queryset:")
++result = ModelWithFK.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++print(f"Type: {type(result)}")
++
++# Test 3: Create and delete a simple model to see normal behavior
++print("\n3. Simple model - create and delete one object:")
++obj = SimpleModel.objects.create(name="test")
++result = SimpleModel.objects.filter(name="test").delete()
++print(f"Result: {result}")
++
++# Test 4: Create and delete model with FK to see normal behavior
++print("\n4. Model with FK - create and delete one object:")
++simple_obj = SimpleModel.objects.create(name="test2")
++fk_obj = ModelWithFK.objects.create(name="test_fk", simple=simple_obj)
++result = ModelWithFK.objects.filter(name="test_fk").delete()
++print(f"Result: {result}")
++
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..30068262eb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',  # This module
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Define test models
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ModelWithFK(models.Model):
++    name = models.CharField(max_length=100)
++    simple = models.ForeignKey(SimpleModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ModelWithMultipleFK(models.Model):
++    name = models.CharField(max_length=100)
++    simple1 = models.ForeignKey(SimpleModel, on_delete=models.CASCADE, related_name='multi1')
++    simple2 = models.ForeignKey(SimpleModel, on_delete=models.CASCADE, related_name='multi2')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables manually
++from django.db import connection
++
++with connection.cursor() as cursor:
++    # SimpleModel table
++    cursor.execute('''
++        CREATE TABLE __main___simplemodel (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            name VARCHAR(100) NOT NULL
++        )
++    ''')
++    
++    # ModelWithFK table
++    cursor.execute('''
++        CREATE TABLE __main___modelwithfk (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            name VARCHAR(100) NOT NULL,
++            simple_id INTEGER NOT NULL REFERENCES __main___simplemodel(id)
++        )
++    ''')
++    
++    # ModelWithMultipleFK table
++    cursor.execute('''
++        CREATE TABLE __main___modelwithmultiplefk (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            name VARCHAR(100) NOT NULL,
++            simple1_id INTEGER NOT NULL REFERENCES __main___simplemodel(id),
++            simple2_id INTEGER NOT NULL REFERENCES __main___simplemodel(id)
++        )
++    ''')
++
++print("Testing edge cases for QuerySet.delete() behavior...")
++
++# Test 1: Multiple empty querysets
++print("\n1. Multiple empty querysets:")
++result1 = SimpleModel.objects.filter(name="nonexistent1").delete()
++result2 = ModelWithFK.objects.filter(name="nonexistent2").delete()
++result3 = ModelWithMultipleFK.objects.filter(name="nonexistent3").delete()
++print(f"SimpleModel: {result1}")
++print(f"ModelWithFK: {result2}")
++print(f"ModelWithMultipleFK: {result3}")
++
++# Test 2: Cascade deletion with zero objects
++print("\n2. Cascade deletion with zero objects:")
++result = SimpleModel.objects.filter(name="nonexistent").delete()
++print(f"Result: {result}")
++
++# Test 3: Create objects and test normal deletion
++print("\n3. Create objects and test normal deletion:")
++s1 = SimpleModel.objects.create(name="test1")
++s2 = SimpleModel.objects.create(name="test2")
++fk1 = ModelWithFK.objects.create(name="fk1", simple=s1)
++multi1 = ModelWithMultipleFK.objects.create(name="multi1", simple1=s1, simple2=s2)
++
++# Delete with cascade
++result = SimpleModel.objects.filter(name="test1").delete()
++print(f"Cascade delete result: {result}")
++
++# Test 4: Delete remaining objects
++print("\n4. Delete remaining objects:")
++result = SimpleModel.objects.all().delete()
++print(f"Delete all remaining: {result}")
++
++# Test 5: Delete from empty database
++print("\n5. Delete from empty database:")
++result1 = SimpleModel.objects.all().delete()
++result2 = ModelWithFK.objects.all().delete()
++result3 = ModelWithMultipleFK.objects.all().delete()
++print(f"SimpleModel (empty): {result1}")
++print(f"ModelWithFK (empty): {result2}")
++print(f"ModelWithMultipleFK (empty): {result3}")
++

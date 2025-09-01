@@ -1,0 +1,296 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 2a98396cad..7588be8d66 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1014,7 +1014,6 @@ class Field(RegisterLookupMixin):
+         if self.has_default():
+             if callable(self.default):
+                 defaults["initial"] = self.default
+-                defaults["show_hidden_initial"] = True
+             else:
+                 defaults["initial"] = self.get_default()
+         if self.choices is not None:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..2a5ec362b0
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.admin',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.core.exceptions import ValidationError
++
++# Test models - simulate the issue with a regular field that has callable default
++class Thing(models.Model):
++    class Meta:
++        app_label = 'test'
++
++class RelatedModel(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE)
++    # Simulate the issue with a field that has callable default
++    plop = models.CharField(max_length=42, default=str)  # callable default
++    
++    class Meta:
++        app_label = 'test'
++
++# Test form
++class RelatedModelForm(forms.ModelForm):
++    def clean(self):
++        raise ValidationError("whatever")
++    
++    class Meta:
++        model = RelatedModel
++        fields = ['plop']
++
++def test_issue():
++    print("Testing ModelForm with field having callable default...")
++    
++    # Create a form instance (simulating what happens in admin)
++    form = RelatedModelForm()
++    
++    print(f"Form fields: {list(form.fields.keys())}")
++    print(f"plop field type: {type(form.fields['plop'])}")
++    print(f"plop field show_hidden_initial: {form.fields['plop'].show_hidden_initial}")
++    
++    # Test with some data
++    form_with_data = RelatedModelForm(data={'plop': 'test'})
++    print(f"Form is bound: {form_with_data.is_bound}")
++    print(f"Form is valid: {form_with_data.is_valid()}")
++    print(f"Form errors: {form_with_data.errors}")
++    
++    # Check initial values
++    print(f"Form initial: {form.initial}")
++    print(f"plop field initial: {form.fields['plop'].initial}")
++    
++    # Test the issue: create instance with callable default
++    instance = RelatedModel()
++    print(f"Instance plop value: {instance.plop}")
++    
++    # Create form with instance
++    form_with_instance = RelatedModelForm(instance=instance)
++    print(f"Form with instance initial: {form_with_instance.initial}")
++    print(f"Form with instance show_hidden_initial: {form_with_instance.fields['plop'].show_hidden_initial}")
++
++if __name__ == '__main__':
++    test_issue()
+diff --git a/test_admin_inline_fix.py b/test_admin_inline_fix.py
+new file mode 100644
+index 0000000000..7d5807d416
+--- /dev/null
++++ b/test_admin_inline_fix.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.admin',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.core.exceptions import ValidationError
++
++# Test models - simulate the ArrayField issue
++class Thing(models.Model):
++    class Meta:
++        app_label = 'test'
++
++class RelatedModel(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE)
++    # Simulate ArrayField with callable default
++    plop = models.CharField(max_length=42, default=list)  # callable default
++    
++    class Meta:
++        app_label = 'test'
++
++# Test form that raises validation error (like in the PR)
++class RelatedModelForm(forms.ModelForm):
++    def clean(self):
++        raise ValidationError("whatever")
++    
++    class Meta:
++        model = RelatedModel
++        fields = ['plop']
++
++def test_hidden_initial_behavior():
++    print("Testing hidden initial behavior with callable defaults...")
++    
++    # Create form instance
++    form = RelatedModelForm()
++    
++    print(f"Field show_hidden_initial: {form.fields['plop'].show_hidden_initial}")
++    
++    # Test form rendering to see if hidden initial field is included
++    form_html = str(form)
++    has_hidden_initial = 'name="initial-' in form_html
++    print(f"Form contains hidden initial field: {has_hidden_initial}")
++    
++    # Test with data (simulating admin inline submission)
++    form_with_data = RelatedModelForm(data={'plop': 'test'})
++    print(f"Form with data is valid: {form_with_data.is_valid()}")
++    
++    # Test the specific scenario from the PR description
++    # First submission with error
++    print("\n--- Simulating first form submission (with error) ---")
++    form1 = RelatedModelForm(data={'plop': 'test'})
++    is_valid1 = form1.is_valid()
++    print(f"First submission valid: {is_valid1}")
++    print(f"First submission errors: {form1.errors}")
++    
++    # Second submission (should still show error, not bypass validation)
++    print("\n--- Simulating second form submission (should still have error) ---")
++    form2 = RelatedModelForm(data={'plop': 'test'})
++    is_valid2 = form2.is_valid()
++    print(f"Second submission valid: {is_valid2}")
++    print(f"Second submission errors: {form2.errors}")
++    
++    # The fix should ensure that validation is not bypassed
++    if is_valid1 == is_valid2:
++        print("✓ PASS: Validation behavior is consistent between submissions")
++    else:
++        print("✗ FAIL: Validation behavior differs between submissions")
++
++if __name__ == '__main__':
++    test_hidden_initial_behavior()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..663a086070
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.admin',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.core.exceptions import ValidationError
++
++# Test different types of callable defaults
++class TestModel(models.Model):
++    # Different callable defaults
++    field_with_list_default = models.CharField(max_length=42, default=list)
++    field_with_dict_default = models.CharField(max_length=42, default=dict)
++    field_with_str_default = models.CharField(max_length=42, default=str)
++    field_with_lambda_default = models.CharField(max_length=42, default=lambda: "test")
++    
++    # Non-callable default for comparison
++    field_with_static_default = models.CharField(max_length=42, default="static")
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModelForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = '__all__'
++
++def test_different_callable_defaults():
++    print("Testing different types of callable defaults...")
++    
++    form = TestModelForm()
++    
++    for field_name, field in form.fields.items():
++        print(f"{field_name}: show_hidden_initial = {field.show_hidden_initial}")
++        
++    # Verify that only non-callable defaults don't have show_hidden_initial issues
++    expected_results = {
++        'field_with_list_default': False,  # Should be False after our fix
++        'field_with_dict_default': False,  # Should be False after our fix
++        'field_with_str_default': False,   # Should be False after our fix
++        'field_with_lambda_default': False, # Should be False after our fix
++        'field_with_static_default': False, # Should be False (no callable)
++    }
++    
++    all_correct = True
++    for field_name, expected in expected_results.items():
++        actual = form.fields[field_name].show_hidden_initial
++        if actual != expected:
++            print(f"✗ FAIL: {field_name} expected {expected}, got {actual}")
++            all_correct = False
++        else:
++            print(f"✓ PASS: {field_name} correctly has show_hidden_initial = {actual}")
++    
++    if all_correct:
++        print("\n✓ ALL TESTS PASSED: All callable defaults correctly have show_hidden_initial = False")
++    else:
++        print("\n✗ SOME TESTS FAILED")
++
++if __name__ == '__main__':
++    test_different_callable_defaults()

@@ -1,0 +1,255 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..87816c0888
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,71 @@
++"""
++Final comprehensive test for the constrained_layout=False fix.
++
++This test verifies that the bug described in the GitHub issue is fixed:
++- When constrained_layout=False is explicitly set, subplots_adjust should not produce a warning
++- When constrained_layout=True, subplots_adjust should still produce a warning (correct behavior)
++"""
++
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++def test_constrained_layout_false_no_warning():
++    """Test that constrained_layout=False does not produce warning with subplots_adjust"""
++    a = np.linspace(0, 2*np.pi, 100)
++    b = np.sin(a)
++    c = np.cos(a)
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout=False)
++        ax[0].plot(a, b)
++        ax[1].plot(a, c)
++        plt.subplots_adjust(wspace=0)
++        plt.close(fig)
++        
++        # Should have no warnings
++        layout_warnings = [warning for warning in w if "layout engine" in str(warning.message)]
++        assert len(layout_warnings) == 0, f"Unexpected warning: {layout_warnings}"
++        print("✓ constrained_layout=False produces no warning")
++
++def test_constrained_layout_true_produces_warning():
++    """Test that constrained_layout=True still produces warning with subplots_adjust"""
++    a = np.linspace(0, 2*np.pi, 100)
++    b = np.sin(a)
++    c = np.cos(a)
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout=True)
++        ax[0].plot(a, b)
++        ax[1].plot(a, c)
++        plt.subplots_adjust(wspace=0)
++        plt.close(fig)
++        
++        # Should have warning
++        layout_warnings = [warning for warning in w if "layout engine" in str(warning.message)]
++        assert len(layout_warnings) == 1, f"Expected 1 warning, got {len(layout_warnings)}"
++        print("✓ constrained_layout=True produces expected warning")
++
++def test_layout_engine_states():
++    """Test that layout engines are set correctly"""
++    # constrained_layout=False should have no layout engine
++    fig = plt.figure(constrained_layout=False)
++    assert fig.get_layout_engine() is None, "Expected no layout engine for constrained_layout=False"
++    plt.close(fig)
++    print("✓ constrained_layout=False sets no layout engine")
++    
++    # constrained_layout=True should have ConstrainedLayoutEngine
++    fig = plt.figure(constrained_layout=True)
++    from matplotlib.layout_engine import ConstrainedLayoutEngine
++    assert isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine), "Expected ConstrainedLayoutEngine"
++    plt.close(fig)
++    print("✓ constrained_layout=True sets ConstrainedLayoutEngine")
++
++if __name__ == "__main__":
++    print("Running comprehensive tests for constrained_layout=False fix...")
++    test_constrained_layout_false_no_warning()
++    test_constrained_layout_true_produces_warning()
++    test_layout_engine_states()
++    print("\n🎉 All tests passed! The fix is working correctly.")
+diff --git a/lib/matplotlib/figure.py b/lib/matplotlib/figure.py
+index 5bbb786984..6422ceccf3 100644
+--- a/lib/matplotlib/figure.py
++++ b/lib/matplotlib/figure.py
+@@ -2425,7 +2425,7 @@ class Figure(FigureBase):
+             self.set_layout_engine(layout='tight')
+             if isinstance(tight_layout, dict):
+                 self.get_layout_engine().set(**tight_layout)
+-        elif constrained_layout is not None:
++        elif constrained_layout:
+             self.set_layout_engine(layout='constrained')
+             if isinstance(constrained_layout, dict):
+                 self.get_layout_engine().set(**constrained_layout)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c116f3e44c
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("Testing the constrained layout warning issue...")
++
++a = np.linspace(0, 2*np.pi, 100)
++b = np.sin(a)
++c = np.cos(a)
++
++# This should NOT produce a warning since constrained_layout=False
++fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout=False)
++ax[0].plot(a, b)
++ax[1].plot(a, c)
++plt.subplots_adjust(wspace=0)
++
++print("Script completed.")
+diff --git a/test_dict_param.py b/test_dict_param.py
+new file mode 100644
+index 0000000000..af60df5ae2
+--- /dev/null
++++ b/test_dict_param.py
+@@ -0,0 +1,25 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++print("Testing constrained layout with dict parameter...")
++
++a = np.linspace(0, 2*np.pi, 100)
++b = np.sin(a)
++c = np.cos(a)
++
++# Test with dict parameter (should produce warning)
++print("\nTest: constrained_layout={'w_pad': 0.1}")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout={'w_pad': 0.1})
++    ax[0].plot(a, b)
++    ax[1].plot(a, c)
++    plt.subplots_adjust(wspace=0)
++    plt.close(fig)
++    if w:
++        print(f"  WARNING: {w[0].message}")
++    else:
++        print("  No warning - UNEXPECTED!")
++
++print("Dict parameter test completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..3121ba5a51
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,67 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++print("Testing constrained layout fix...")
++
++a = np.linspace(0, 2*np.pi, 100)
++b = np.sin(a)
++c = np.cos(a)
++
++# Test 1: constrained_layout=False should NOT produce warning
++print("\nTest 1: constrained_layout=False")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout=False)
++    ax[0].plot(a, b)
++    ax[1].plot(a, c)
++    plt.subplots_adjust(wspace=0)
++    plt.close(fig)
++    if w:
++        print(f"  WARNING: {w[0].message}")
++    else:
++        print("  No warning - GOOD!")
++
++# Test 2: constrained_layout=True should produce warning
++print("\nTest 2: constrained_layout=True")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout=True)
++    ax[0].plot(a, b)
++    ax[1].plot(a, c)
++    plt.subplots_adjust(wspace=0)
++    plt.close(fig)
++    if w:
++        print(f"  WARNING: {w[0].message}")
++    else:
++        print("  No warning - UNEXPECTED!")
++
++# Test 3: No constrained_layout parameter (default behavior)
++print("\nTest 3: Default behavior (no constrained_layout parameter)")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    fig, ax = plt.subplots(1, 2, figsize=(8, 2))
++    ax[0].plot(a, b)
++    ax[1].plot(a, c)
++    plt.subplots_adjust(wspace=0)
++    plt.close(fig)
++    if w:
++        print(f"  WARNING: {w[0].message}")
++    else:
++        print("  No warning - GOOD!")
++
++# Test 4: constrained_layout=None should use default
++print("\nTest 4: constrained_layout=None")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout=None)
++    ax[0].plot(a, b)
++    ax[1].plot(a, c)
++    plt.subplots_adjust(wspace=0)
++    plt.close(fig)
++    if w:
++        print(f"  WARNING: {w[0].message}")
++    else:
++        print("  No warning - GOOD!")
++
++print("\nAll tests completed!")
+diff --git a/test_layout_engine.py b/test_layout_engine.py
+new file mode 100644
+index 0000000000..d122ae584e
+--- /dev/null
++++ b/test_layout_engine.py
+@@ -0,0 +1,33 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("Testing layout engine states...")
++
++# Test 1: constrained_layout=False should have no layout engine or a compatible one
++fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout=False)
++engine = fig.get_layout_engine()
++print(f"constrained_layout=False: layout_engine = {engine}")
++if engine is None:
++    print("  Layout engine is None - GOOD!")
++elif hasattr(engine, 'adjust_compatible') and engine.adjust_compatible:
++    print("  Layout engine is compatible with subplots_adjust - GOOD!")
++else:
++    print("  Layout engine is incompatible - BAD!")
++plt.close(fig)
++
++# Test 2: constrained_layout=True should have ConstrainedLayoutEngine
++fig, ax = plt.subplots(1, 2, figsize=(8, 2), constrained_layout=True)
++engine = fig.get_layout_engine()
++print(f"\nconstrained_layout=True: layout_engine = {engine}")
++print(f"  Type: {type(engine)}")
++if hasattr(engine, 'adjust_compatible'):
++    print(f"  adjust_compatible: {engine.adjust_compatible}")
++plt.close(fig)
++
++# Test 3: Default behavior
++fig, ax = plt.subplots(1, 2, figsize=(8, 2))
++engine = fig.get_layout_engine()
++print(f"\nDefault: layout_engine = {engine}")
++plt.close(fig)
++
++print("\nLayout engine tests completed!")

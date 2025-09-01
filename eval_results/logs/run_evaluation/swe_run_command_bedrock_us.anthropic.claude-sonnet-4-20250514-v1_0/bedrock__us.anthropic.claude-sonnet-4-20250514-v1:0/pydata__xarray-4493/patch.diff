@@ -1,0 +1,281 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 00000000..f319951e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,53 @@
++import numpy as np
++import xarray as xr
++import dask.array as da
++
++print("=== Comprehensive test of the fix ===")
++
++# Test 1: Original issue - Dataset.update with chunked DataArray
++print("\n1. Testing Dataset.update with chunked DataArray:")
++foo = xr.DataArray(np.random.randn(3, 3), dims=("x", "y")).chunk()
++ds = xr.Dataset({"foo": foo, "bar": ("x", [1, 2, 3])})
++update_dict = {"foo": (("x", "y"), ds.foo[1:, :]), "bar": ("x", ds.bar[1:])}
++ds.update(update_dict)
++print(f"ds.foo is chunked: {hasattr(ds.foo.data, 'chunks')}")
++print(f"ds.foo data type: {type(ds.foo.data)}")
++
++# Test 2: Dataset constructor issue
++print("\n2. Testing Dataset constructor with dimension redefinition:")
++x = da.random.randint(1, 10, size=(100, 25))
++ds1 = xr.Dataset(dict(a=xr.DataArray(x, dims=('x', 'y'))))
++ds2 = xr.Dataset(dict(a=(('x', 'y'), ds1.a)))
++print(f"ds2.a data type: {type(ds2.a.data)}")
++
++# Test 3: Regular numpy arrays should still work
++print("\n3. Testing with regular numpy arrays:")
++arr = np.random.randn(5, 5)
++da_np = xr.DataArray(arr, dims=("x", "y"))
++ds_np = xr.Dataset({"data": (("x", "y"), da_np)})
++print(f"ds_np.data data type: {type(ds_np.data.data)}")
++
++# Test 4: Mixed case - some dask, some numpy
++print("\n4. Testing mixed dask and numpy:")
++dask_arr = xr.DataArray(da.random.random((3, 3)), dims=("x", "y"))
++numpy_arr = xr.DataArray(np.random.randn(3, 3), dims=("x", "y"))
++ds_mixed = xr.Dataset({
++    "dask_data": (("x", "y"), dask_arr),
++    "numpy_data": (("x", "y"), numpy_arr)
++})
++print(f"ds_mixed.dask_data is chunked: {hasattr(ds_mixed.dask_data.data, 'chunks')}")
++print(f"ds_mixed.numpy_data data type: {type(ds_mixed.numpy_data.data)}")
++
++# Test 5: Update with mixed types
++print("\n5. Testing update with mixed types:")
++ds_base = xr.Dataset({"a": (("x",), [1, 2, 3])})
++dask_update = xr.DataArray(da.random.random(3), dims=("x",))
++numpy_update = xr.DataArray(np.random.randn(3), dims=("x",))
++ds_base.update({
++    "dask_var": (("x",), dask_update),
++    "numpy_var": (("x",), numpy_update)
++})
++print(f"ds_base.dask_var is chunked: {hasattr(ds_base.dask_var.data, 'chunks')}")
++print(f"ds_base.numpy_var data type: {type(ds_base.numpy_var.data)}")
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 00000000..7b8cb2a2
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,52 @@
++import numpy as np
++import xarray as xr
++import dask.array as da
++
++print("=== Testing edge cases ===")
++
++# Test 1: Empty DataArray
++print("\n1. Testing empty DataArray:")
++try:
++    empty_da = xr.DataArray([])
++    ds_empty = xr.Dataset({"empty": (("x",), empty_da)})
++    print(f"Empty DataArray works: {type(ds_empty.empty.data)}")
++except Exception as e:
++    print(f"Error with empty DataArray: {e}")
++
++# Test 2: Scalar DataArray
++print("\n2. Testing scalar DataArray:")
++try:
++    scalar_da = xr.DataArray(5.0)
++    ds_scalar = xr.Dataset({"scalar": scalar_da})
++    print(f"Scalar DataArray works: {type(ds_scalar.scalar.data)}")
++except Exception as e:
++    print(f"Error with scalar DataArray: {e}")
++
++# Test 3: DataArray with attributes
++print("\n3. Testing DataArray with attributes:")
++try:
++    attr_da = xr.DataArray(da.random.random(5), dims=("x",), attrs={"units": "m"})
++    ds_attr = xr.Dataset({"with_attrs": (("x",), attr_da)})
++    print(f"DataArray with attrs works: {hasattr(ds_attr.with_attrs.data, 'chunks')}")
++    print(f"Attributes preserved: {ds_attr.with_attrs.attrs}")
++except Exception as e:
++    print(f"Error with DataArray attributes: {e}")
++
++# Test 4: Non-DataArray objects (should use original behavior)
++print("\n4. Testing non-DataArray objects:")
++try:
++    # Test with a regular list
++    ds_list = xr.Dataset({"from_list": (("x",), [1, 2, 3, 4, 5])})
++    print(f"List works: {type(ds_list.from_list.data)}")
++    
++    # Test with numpy array directly
++    ds_np_direct = xr.Dataset({"from_np": (("x",), np.array([1, 2, 3, 4, 5]))})
++    print(f"Numpy array works: {type(ds_np_direct.from_np.data)}")
++    
++    # Test with dask array directly
++    ds_dask_direct = xr.Dataset({"from_dask": (("x",), da.from_array([1, 2, 3, 4, 5]))})
++    print(f"Dask array direct works: {hasattr(ds_dask_direct.from_dask.data, 'chunks')}")
++except Exception as e:
++    print(f"Error with non-DataArray objects: {e}")
++
++print("\n=== Edge case tests completed ===")
+diff --git a/final_pr_test.py b/final_pr_test.py
+new file mode 100644
+index 00000000..0883cb25
+--- /dev/null
++++ b/final_pr_test.py
+@@ -0,0 +1,56 @@
++"""
++Final test to verify that the exact issues mentioned in the PR are fixed.
++"""
++import numpy as np
++import xarray as xr
++import dask.array as da
++
++def test_pr_issue_1():
++    """Test the first issue: DataSet.update causes chunked dask DataArray to evaluate eagerly"""
++    print("=== Testing PR Issue 1: Dataset.update with chunked dask DataArray ===")
++    
++    # Exact code from the PR
++    foo = xr.DataArray(np.random.randn(3, 3), dims=("x", "y")).chunk()  # foo is chunked
++    ds = xr.Dataset({"foo": foo, "bar": ("x", [1, 2, 3])})  # foo is still chunked here
++    
++    # Verify foo is chunked before update
++    assert hasattr(ds.foo.data, 'chunks'), "ds.foo should be chunked before update"
++    print(f"✓ ds.foo is chunked before update: {type(ds.foo.data)}")
++    
++    update_dict = {"foo": (("x", "y"), ds.foo[1:, :]), "bar": ("x", ds.bar[1:])}
++    
++    # Verify the DataArray in update_dict is still chunked
++    assert hasattr(update_dict["foo"][1].data, 'chunks'), "update_dict DataArray should be chunked"
++    print(f"✓ update_dict['foo'][1] is chunked: {type(update_dict['foo'][1].data)}")
++    
++    ds.update(update_dict)
++    
++    # This should now pass with our fix
++    assert hasattr(ds.foo.data, 'chunks'), "ds.foo should still be chunked after update"
++    print(f"✓ ds.foo is still chunked after update: {type(ds.foo.data)}")
++    print("Issue 1 FIXED! ✓")
++
++def test_pr_issue_2():
++    """Test the second issue: Dataset constructor with DataArray triggers computation"""
++    print("\n=== Testing PR Issue 2: Dataset constructor with DataArray ===")
++    
++    # Exact code from the PR
++    x = da.random.randint(1, 10, size=(100, 25))
++    ds = xr.Dataset(dict(a=xr.DataArray(x, dims=('x', 'y'))))
++    
++    # Verify first dataset preserves dask
++    assert hasattr(ds.a.data, 'chunks'), "ds.a should be chunked"
++    print(f"✓ ds.a is chunked: {type(ds.a.data)}")
++    
++    # Recreate the dataset with the same array, but also redefine the dimensions
++    ds2 = xr.Dataset(dict(a=(('x', 'y'), ds.a)))
++    
++    # This should now pass with our fix
++    assert hasattr(ds2.a.data, 'chunks'), "ds2.a should still be chunked"
++    print(f"✓ ds2.a is still chunked: {type(ds2.a.data)}")
++    print("Issue 2 FIXED! ✓")
++
++if __name__ == "__main__":
++    test_pr_issue_1()
++    test_pr_issue_2()
++    print("\n🎉 Both PR issues have been successfully fixed! 🎉")
+diff --git a/fix_variable.py b/fix_variable.py
+new file mode 100644
+index 00000000..066500b7
+--- /dev/null
++++ b/fix_variable.py
+@@ -0,0 +1,36 @@
++# This script will modify the as_compatible_data function to preserve dask arrays
++import re
++
++# Read the current variable.py file
++with open('xarray/core/variable.py', 'r') as f:
++    content = f.read()
++
++# Find the as_compatible_data function and modify it
++# We need to add a check for DataArray with dask data before line 221
++
++# First, let's find the exact location of the problematic line
++lines = content.split('\n')
++for i, line in enumerate(lines):
++    if 'data = getattr(data, "values", data)' in line:
++        print(f"Found problematic line at {i+1}: {line}")
++        break
++
++# Now let's create the modified function
++old_pattern = r'(    # we don\'t want nested self-described arrays\n    data = getattr\(data, "values", data\))'
++
++new_code = '''    # we don't want nested self-described arrays
++    # Special handling for DataArray to preserve dask arrays
++    if hasattr(data, '_variable') and hasattr(data._variable, 'data'):
++        # This is a DataArray, extract the underlying data directly
++        data = data._variable.data
++    else:
++        data = getattr(data, "values", data)'''
++
++# Replace the problematic section
++modified_content = re.sub(old_pattern, new_code, content, flags=re.MULTILINE)
++
++# Write the modified content back
++with open('xarray/core/variable.py', 'w') as f:
++    f.write(modified_content)
++
++print("Modified as_compatible_data function to preserve dask arrays in DataArrays")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..3afb6162
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,36 @@
++import numpy as np
++import xarray as xr
++import dask.array as da
++
++print("=== Reproducing the issue ===")
++
++# Create a chunked dask DataArray
++foo = xr.DataArray(np.random.randn(3, 3), dims=("x", "y")).chunk()
++print(f"foo is chunked: {hasattr(foo.data, 'chunks')}")
++print(f"foo data type: {type(foo.data)}")
++
++# Create a Dataset
++ds = xr.Dataset({"foo": foo, "bar": ("x", [1, 2, 3])})
++print(f"ds.foo is chunked: {hasattr(ds.foo.data, 'chunks')}")
++print(f"ds.foo data type: {type(ds.foo.data)}")
++
++# Create update dict
++update_dict = {"foo": (("x", "y"), ds.foo[1:, :]), "bar": ("x", ds.bar[1:])}
++print(f"update_dict['foo'][1] is chunked: {hasattr(update_dict['foo'][1].data, 'chunks')}")
++print(f"update_dict['foo'][1] data type: {type(update_dict['foo'][1].data)}")
++
++# Update the dataset
++ds.update(update_dict)
++print(f"After update - ds.foo is chunked: {hasattr(ds.foo.data, 'chunks')}")
++print(f"After update - ds.foo data type: {type(ds.foo.data)}")
++
++print("\n=== Testing Dataset constructor issue ===")
++
++# Test the Dataset constructor issue mentioned in the PR
++x = da.random.randint(1, 10, size=(100, 25))
++ds1 = xr.Dataset(dict(a=xr.DataArray(x, dims=('x', 'y'))))
++print(f"ds1.a data type: {type(ds1.a.data)}")
++
++# Recreate with dimension redefinition
++ds2 = xr.Dataset(dict(a=(('x', 'y'), ds1.a)))
++print(f"ds2.a data type: {type(ds2.a.data)}")
+diff --git a/xarray/core/variable.py b/xarray/core/variable.py
+index 64c1895d..8255dd79 100644
+--- a/xarray/core/variable.py
++++ b/xarray/core/variable.py
+@@ -218,7 +218,12 @@ def as_compatible_data(data, fastpath=False):
+         data = np.timedelta64(getattr(data, "value", data), "ns")
+ 
+     # we don't want nested self-described arrays
+-    data = getattr(data, "values", data)
++    # Special handling for DataArray to preserve dask arrays
++    if hasattr(data, '_variable') and hasattr(data._variable, 'data'):
++        # This is a DataArray, extract the underlying data directly
++        data = data._variable.data
++    else:
++        data = getattr(data, "values", data)
+ 
+     if isinstance(data, np.ma.MaskedArray):
+         mask = np.ma.getmaskarray(data)

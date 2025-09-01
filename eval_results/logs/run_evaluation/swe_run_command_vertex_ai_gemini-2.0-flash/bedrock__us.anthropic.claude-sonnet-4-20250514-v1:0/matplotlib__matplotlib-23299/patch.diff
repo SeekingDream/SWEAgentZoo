@@ -1,0 +1,157 @@
+diff --git a/lib/matplotlib/__init__.py b/lib/matplotlib/__init__.py
+index c268a56724..d9fdd7a17b 100644
+--- a/lib/matplotlib/__init__.py
++++ b/lib/matplotlib/__init__.py
+@@ -1175,6 +1175,30 @@ def get_backend():
+     --------
+     matplotlib.use
+     """
++    # Use dict.__getitem__ to avoid triggering auto-resolution which would
++    # close all figures. If backend is still the auto sentinel, we need to
++    # resolve it without side effects.
++    backend = dict.__getitem__(rcParams, "backend")
++    if backend is rcsetup._auto_backend_sentinel:
++        # Import here to avoid circular imports
++        from matplotlib import pyplot as plt
++        # Get the backend that would be selected without actually switching
++        current_framework = cbook._get_running_interactive_framework()
++        mapping = {"qt": "qtagg",
++                   "gtk3": "gtk3agg",
++                   "gtk4": "gtk4agg", 
++                   "wx": "wxagg",
++                   "tk": "tkagg",
++                   "macosx": "macosx",
++                   "headless": "agg"}
++        best_guess = mapping.get(current_framework, None)
++        if best_guess is not None:
++            return best_guess
++        else:
++            # Return the first fallback candidate
++            candidates = ["macosx", "qtagg", "gtk4agg", "gtk3agg", "tkagg", "wxagg"]
++            return candidates[0]
++    return backend
+     return rcParams['backend']
+ 
+ 
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..9845a3d07f
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,14 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++# fig1 = plt.figure()  # <- UNCOMMENT THIS LINE AND IT WILL WORK
++# plt.ion()            # <- ALTERNATIVELY, UNCOMMENT THIS LINE AND IT WILL ALSO WORK
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++
++print("Before:", before)
++print("After:", after)
++print("Are they equal?", before == after)
+diff --git a/test_backend_switching.py b/test_backend_switching.py
+new file mode 100644
+index 0000000000..90e28e5dd6
+--- /dev/null
++++ b/test_backend_switching.py
+@@ -0,0 +1,15 @@
++import matplotlib
++import matplotlib.pyplot as plt
++
++print("Initial backend:", matplotlib.get_backend())
++
++# Test that explicit backend switching still works
++matplotlib.use('Agg')
++print("After matplotlib.use('Agg'):", matplotlib.get_backend())
++
++# Test that figures are preserved when just querying backend
++fig = plt.figure()
++print("Created figure, Gcf.figs:", len(plt._pylab_helpers.Gcf.figs))
++backend = matplotlib.get_backend()
++print("After get_backend(), Gcf.figs:", len(plt._pylab_helpers.Gcf.figs))
++print("Backend:", backend)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..b2672dadb2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,50 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++print("Test 1: Original failing case")
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++backend = get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print("Before:", before)
++print("After:", after)
++print("Backend:", backend)
++print("Are they equal?", before == after)
++plt.close('all')
++
++print("\nTest 2: With figure created before rc_context")
++fig1 = plt.figure()
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++backend = get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print("Before:", before)
++print("After:", after)
++print("Backend:", backend)
++print("Are they equal?", before == after)
++plt.close('all')
++
++print("\nTest 3: With plt.ion() called")
++plt.ion()
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++backend = get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print("Before:", before)
++print("After:", after)
++print("Backend:", backend)
++print("Are they equal?", before == after)
++plt.close('all')
++plt.ioff()
++
++print("\nTest 4: Test that plt.close(fig) still works")
++with rc_context():
++    fig = plt.figure()
++print("Figure created, Gcf.figs:", plt._pylab_helpers.Gcf.figs)
++backend = get_backend()
++print("After get_backend(), Gcf.figs:", plt._pylab_helpers.Gcf.figs)
++plt.close(fig)
++print("After plt.close(fig), Gcf.figs:", plt._pylab_helpers.Gcf.figs)
+diff --git a/test_explicit_backend.py b/test_explicit_backend.py
+new file mode 100644
+index 0000000000..e8ee98fc15
+--- /dev/null
++++ b/test_explicit_backend.py
+@@ -0,0 +1,19 @@
++import matplotlib
++import matplotlib.pyplot as plt
++from matplotlib import rc_context
++
++# Test with explicitly set backend
++matplotlib.use('Agg')
++print("Explicitly set backend:", matplotlib.get_backend())
++
++# Test that it works with rc_context too
++with rc_context({'backend': 'Agg'}):
++    fig = plt.figure()
++    print("In rc_context with explicit backend:")
++    print("  Gcf.figs before get_backend():", len(plt._pylab_helpers.Gcf.figs))
++    backend = matplotlib.get_backend()
++    print("  Gcf.figs after get_backend():", len(plt._pylab_helpers.Gcf.figs))
++    print("  Backend:", backend)
++
++plt.close('all')
++print("All tests completed successfully!")

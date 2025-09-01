@@ -1,0 +1,207 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..eda8d62b50
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,40 @@
++"""
++Final verification that the PR issue is resolved.
++This reproduces the exact code from the PR description.
++"""
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++# Exact code from PR description
++v1 = units.Quantity('v1')
++SI.set_quantity_dimension(v1, units.velocity)
++SI.set_quantity_scale_factor(v1, 2 * units.meter / units.second)
++
++a1 = units.Quantity('a1')
++SI.set_quantity_dimension(a1, units.acceleration)
++SI.set_quantity_scale_factor(a1, -9.8 * units.meter / units.second**2)
++
++t1 = units.Quantity('t1')
++SI.set_quantity_dimension(t1, units.time)
++SI.set_quantity_scale_factor(t1, 5 * units.second)
++
++expr1 = a1*t1 + v1
++
++print("Expression:", expr1)
++print("Calling SI._collect_factor_and_dimension(expr1)...")
++
++# This should now work without raising ValueError
++result = SI._collect_factor_and_dimension(expr1)
++print("SUCCESS! Result:", result)
++
++# Verify the dimensions are equivalent
++factor, dimension = result
++print("Factor:", factor)
++print("Dimension:", dimension)
++
++# Check that acceleration*time is indeed equivalent to velocity
++accel_time_dim = SI.get_quantity_dimension(a1) * SI.get_quantity_dimension(t1)
++velocity_dim = SI.get_quantity_dimension(v1)
++print("acceleration*time dimension:", accel_time_dim)
++print("velocity dimension:", velocity_dim)
++print("Are they equivalent?", SI.get_dimension_system().equivalent_dims(accel_time_dim, velocity_dim))
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b80605237f
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++v1 = units.Quantity('v1')
++SI.set_quantity_dimension(v1, units.velocity)
++SI.set_quantity_scale_factor(v1, 2 * units.meter / units.second)
++
++a1 = units.Quantity('a1')
++SI.set_quantity_dimension(a1, units.acceleration)
++SI.set_quantity_scale_factor(a1, -9.8 * units.meter / units.second**2)
++
++t1 = units.Quantity('t1')
++SI.set_quantity_dimension(t1, units.time)
++SI.set_quantity_scale_factor(t1, 5 * units.second)
++
++expr1 = a1*t1 + v1
++print("Expression:", expr1)
++print("Attempting to collect factor and dimension...")
++try:
++    result = SI._collect_factor_and_dimension(expr1)
++    print("Success:", result)
++except Exception as e:
++    print("Error:", e)
+diff --git a/sympy/physics/units/unitsystem.py b/sympy/physics/units/unitsystem.py
+index a436880c4b..5705c821c2 100644
+--- a/sympy/physics/units/unitsystem.py
++++ b/sympy/physics/units/unitsystem.py
+@@ -175,7 +175,7 @@ def _collect_factor_and_dimension(self, expr):
+             for addend in expr.args[1:]:
+                 addend_factor, addend_dim = \
+                     self._collect_factor_and_dimension(addend)
+-                if dim != addend_dim:
++                if not self.get_dimension_system().equivalent_dims(dim, addend_dim):
+                     raise ValueError(
+                         'Dimension of "{}" is {}, '
+                         'but it should be {}'.format(
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..66f8102198
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,62 @@
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++# Test case 1: Original issue - acceleration*time + velocity
++print("=== Test 1: acceleration*time + velocity ===")
++v1 = units.Quantity('v1')
++SI.set_quantity_dimension(v1, units.velocity)
++SI.set_quantity_scale_factor(v1, 2 * units.meter / units.second)
++
++a1 = units.Quantity('a1')
++SI.set_quantity_dimension(a1, units.acceleration)
++SI.set_quantity_scale_factor(a1, -9.8 * units.meter / units.second**2)
++
++t1 = units.Quantity('t1')
++SI.set_quantity_dimension(t1, units.time)
++SI.set_quantity_scale_factor(t1, 5 * units.second)
++
++expr1 = a1*t1 + v1
++try:
++    result = SI._collect_factor_and_dimension(expr1)
++    print("SUCCESS:", result)
++except Exception as e:
++    print("ERROR:", e)
++
++# Test case 2: Same dimensions should still work
++print("\n=== Test 2: Same dimensions ===")
++v2 = units.Quantity('v2')
++SI.set_quantity_dimension(v2, units.velocity)
++SI.set_quantity_scale_factor(v2, 3 * units.meter / units.second)
++
++expr2 = v1 + v2
++try:
++    result = SI._collect_factor_and_dimension(expr2)
++    print("SUCCESS:", result)
++except Exception as e:
++    print("ERROR:", e)
++
++# Test case 3: Incompatible dimensions should still fail
++print("\n=== Test 3: Incompatible dimensions ===")
++m1 = units.Quantity('m1')
++SI.set_quantity_dimension(m1, units.mass)
++SI.set_quantity_scale_factor(m1, 5 * units.kilogram)
++
++expr3 = v1 + m1
++try:
++    result = SI._collect_factor_and_dimension(expr3)
++    print("SUCCESS:", result)
++except Exception as e:
++    print("ERROR (expected):", e)
++
++# Test case 4: More complex equivalent dimensions - force/mass + acceleration
++print("\n=== Test 4: force/mass + acceleration ===")
++f1 = units.Quantity('f1')
++SI.set_quantity_dimension(f1, units.force)
++SI.set_quantity_scale_factor(f1, 10 * units.newton)
++
++expr4 = f1/m1 + a1
++try:
++    result = SI._collect_factor_and_dimension(expr4)
++    print("SUCCESS:", result)
++except Exception as e:
++    print("ERROR:", e)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..51d9fc4beb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,45 @@
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++# Test multiplication (should still work)
++print("=== Test: Multiplication ===")
++v1 = units.Quantity('v1')
++SI.set_quantity_dimension(v1, units.velocity)
++SI.set_quantity_scale_factor(v1, 2 * units.meter / units.second)
++
++t1 = units.Quantity('t1')
++SI.set_quantity_dimension(t1, units.time)
++SI.set_quantity_scale_factor(t1, 5 * units.second)
++
++expr_mul = v1 * t1
++try:
++    result = SI._collect_factor_and_dimension(expr_mul)
++    print("SUCCESS:", result)
++except Exception as e:
++    print("ERROR:", e)
++
++# Test powers (should still work)
++print("\n=== Test: Powers ===")
++expr_pow = v1**2
++try:
++    result = SI._collect_factor_and_dimension(expr_pow)
++    print("SUCCESS:", result)
++except Exception as e:
++    print("ERROR:", e)
++
++# Test single quantity (should still work)
++print("\n=== Test: Single quantity ===")
++try:
++    result = SI._collect_factor_and_dimension(v1)
++    print("SUCCESS:", result)
++except Exception as e:
++    print("ERROR:", e)
++
++# Test dimensionless addition
++print("\n=== Test: Dimensionless addition ===")
++expr_dimensionless = 1 + 2
++try:
++    result = SI._collect_factor_and_dimension(expr_dimensionless)
++    print("SUCCESS:", result)
++except Exception as e:
++    print("ERROR:", e)

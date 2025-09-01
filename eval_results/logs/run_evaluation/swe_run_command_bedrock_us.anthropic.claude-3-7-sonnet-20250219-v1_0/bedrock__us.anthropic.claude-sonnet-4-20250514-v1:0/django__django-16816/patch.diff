@@ -1,0 +1,659 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..b802821a3d
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.contrib import admin
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                    'django.contrib.messages.context_processors.messages',
++                ],
++            },
++        }],
++        MIDDLEWARE=[
++            'django.middleware.security.SecurityMiddleware',
++            'django.contrib.sessions.middleware.SessionMiddleware',
++            'django.middleware.common.CommonMiddleware',
++            'django.middleware.csrf.CsrfViewMiddleware',
++            'django.contrib.auth.middleware.AuthenticationMiddleware',
++            'django.contrib.messages.middleware.MessageMiddleware',
++            'django.middleware.clickjacking.XFrameOptionsMiddleware',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    tags = models.ManyToManyField('Tag', blank=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Tag(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test case 1: Reverse foreign key (should trigger E109)
++class QuestionAdmin1(admin.ModelAdmin):
++    list_display = ["choice"]  # Reverse FK - should be E109
++
++# Test case 2: Many-to-many field (should trigger E109)  
++class QuestionAdmin2(admin.ModelAdmin):
++    list_display = ["tags"]  # M2M field - should be E109
++
++# Test case 3: Non-existent field (should trigger E108)
++class QuestionAdmin3(admin.ModelAdmin):
++    list_display = ["nonexistent"]  # Should be E108
++
++# Test case 4: Valid field (should be OK)
++class QuestionAdmin4(admin.ModelAdmin):
++    list_display = ["question_text"]  # Should be OK
++
++if __name__ == '__main__':
++    # Test each admin class individually
++    test_cases = [
++        (QuestionAdmin1, "Reverse FK"),
++        (QuestionAdmin2, "Many-to-many"),
++        (QuestionAdmin3, "Non-existent field"),
++        (QuestionAdmin4, "Valid field"),
++    ]
++    
++    for admin_class, description in test_cases:
++        print(f"\nTesting {description}:")
++        admin_instance = admin_class(Question, admin.site)
++        
++        # Run the check using the admin site's check method
++        errors = admin.site.check(None)
++        
++        # Filter errors for this specific admin
++        relevant_errors = [e for e in errors if hasattr(e, 'obj') and e.obj == admin_class]
++        
++        if relevant_errors:
++            for error in relevant_errors:
++                print(f"  {error}")
++        else:
++            print("  No errors (OK)")
+diff --git a/debug_field_type.py b/debug_field_type.py
+new file mode 100644
+index 0000000000..109f63b187
+--- /dev/null
++++ b/debug_field_type.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.contrib import admin
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                    'django.contrib.messages.context_processors.messages',
++                ],
++            },
++        }],
++        MIDDLEWARE=[
++            'django.middleware.security.SecurityMiddleware',
++            'django.contrib.sessions.middleware.SessionMiddleware',
++            'django.middleware.common.CommonMiddleware',
++            'django.middleware.csrf.CsrfViewMiddleware',
++            'django.contrib.auth.middleware.AuthenticationMiddleware',
++            'django.contrib.messages.middleware.MessageMiddleware',
++            'django.middleware.clickjacking.XFrameOptionsMiddleware',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Get the field and analyze it
++question_model = Question
++field = question_model._meta.get_field("choice")
++
++print(f"Field: {field}")
++print(f"Field type: {type(field)}")
++print(f"Is ManyToManyField: {isinstance(field, models.ManyToManyField)}")
++print(f"Has rel attribute: {hasattr(field, 'rel')}")
++if hasattr(field, 'rel'):
++    print(f"field.rel: {field.rel}")
++    if field.rel:
++        print(f"field.rel.field: {field.rel.field}")
++        print(f"field.rel.field.many_to_one: {field.rel.field.many_to_one}")
++
++# Check the E109 condition
++is_many_to_many = isinstance(field, models.ManyToManyField)
++is_reverse_fk = getattr(field, "rel", None) and field.rel.field.many_to_one
++print(f"E109 condition (many-to-many or reverse FK): {is_many_to_many or is_reverse_fk}")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..d6acb527db
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.contrib import admin
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                    'django.contrib.messages.context_processors.messages',
++                ],
++            },
++        }],
++        MIDDLEWARE=[
++            'django.middleware.security.SecurityMiddleware',
++            'django.contrib.sessions.middleware.SessionMiddleware',
++            'django.middleware.common.CommonMiddleware',
++            'django.middleware.csrf.CsrfViewMiddleware',
++            'django.contrib.auth.middleware.AuthenticationMiddleware',
++            'django.contrib.messages.middleware.MessageMiddleware',
++            'django.middleware.clickjacking.XFrameOptionsMiddleware',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Define admin with problematic list_display
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]
++
++# Register admin
++admin.site.register(Question, QuestionAdmin)
++
++# Debug the check logic
++question_admin = QuestionAdmin(Question, admin.site)
++item = "choice"
++
++print(f"Testing item: {item}")
++print(f"callable(item): {callable(item)}")
++print(f"hasattr(obj, item): {hasattr(question_admin, item)}")
++
++try:
++    field = question_admin.model._meta.get_field(item)
++    print(f"Model has field '{item}': {field}")
++except Exception as e:
++    print(f"Model does not have field '{item}': {e}")
++    try:
++        field = getattr(question_admin.model, item)
++        print(f"Model has attribute '{item}': {field}")
++    except AttributeError as e2:
++        print(f"Model does not have attribute '{item}': {e2}")
++        print("This should trigger E108!")
+diff --git a/django/contrib/admin/checks.py b/django/contrib/admin/checks.py
+index 0fefe65e48..c57a1fa180 100644
+--- a/django/contrib/admin/checks.py
++++ b/django/contrib/admin/checks.py
+@@ -916,9 +916,11 @@ class ModelAdminChecks(BaseModelAdminChecks):
+                         id="admin.E108",
+                     )
+                 ]
+-        if isinstance(field, models.ManyToManyField) or (
+-            getattr(field, "rel", None) and field.rel.field.many_to_one
+-        ):
++        # Check for ManyToManyField or reverse relations
++        from django.db.models.fields.reverse_related import (
++            ManyToOneRel, OneToOneRel, ManyToManyRel
++        )
++        if isinstance(field, models.ManyToManyField) or isinstance(field, (ManyToOneRel, OneToOneRel, ManyToManyRel)):
+             return [
+                 checks.Error(
+                     f"The value of '{label}' must not be a many-to-many field or a "
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..89d5c98cc8
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.contrib import admin
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                    'django.contrib.messages.context_processors.messages',
++                ],
++            },
++        }],
++        MIDDLEWARE=[
++            'django.middleware.security.SecurityMiddleware',
++            'django.contrib.sessions.middleware.SessionMiddleware',
++            'django.middleware.common.CommonMiddleware',
++            'django.middleware.csrf.CsrfViewMiddleware',
++            'django.contrib.auth.middleware.AuthenticationMiddleware',
++            'django.contrib.messages.middleware.MessageMiddleware',
++            'django.middleware.clickjacking.XFrameOptionsMiddleware',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Define admin with problematic list_display
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]  # This should trigger E108 but doesn't
++
++# Register admin
++admin.site.register(Question, QuestionAdmin)
++
++if __name__ == '__main__':
++    # Run admin-specific checks only
++    from django.contrib.admin.checks import check_admin_app
++    errors = check_admin_app(None)
++    
++    print("Django admin check results:")
++    for error in errors:
++        print(f"  {error}")
++    
++    if not errors:
++        print("  No errors found - this is the problem!")
++        print("  The invalid 'choice' field in list_display should have been caught by E108")
++    else:
++        print(f"  Found {len(errors)} errors")
+diff --git a/test_reverse_fk.py b/test_reverse_fk.py
+new file mode 100644
+index 0000000000..33f7f7378c
+--- /dev/null
++++ b/test_reverse_fk.py
+@@ -0,0 +1,125 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.contrib import admin
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                    'django.contrib.messages.context_processors.messages',
++                ],
++            },
++        }],
++        MIDDLEWARE=[
++            'django.middleware.security.SecurityMiddleware',
++            'django.contrib.sessions.middleware.SessionMiddleware',
++            'django.middleware.common.CommonMiddleware',
++            'django.middleware.csrf.CsrfViewMiddleware',
++            'django.contrib.auth.middleware.AuthenticationMiddleware',
++            'django.contrib.messages.middleware.MessageMiddleware',
++            'django.middleware.clickjacking.XFrameOptionsMiddleware',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    tags = models.ManyToManyField('Tag', blank=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Tag(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++print("=== Test 1: Reverse FK (should be E109) ===")
++class QuestionAdmin1(admin.ModelAdmin):
++    list_display = ["choice"]
++
++admin.site.register(Question, QuestionAdmin1)
++from django.contrib.admin.checks import check_admin_app
++errors = check_admin_app(None)
++for error in errors:
++    print(f"  {error}")
++if not errors:
++    print("  No errors")
++admin.site.unregister(Question)
++
++print("\n=== Test 2: Many-to-many (should be E109) ===")
++class QuestionAdmin2(admin.ModelAdmin):
++    list_display = ["tags"]
++
++admin.site.register(Question, QuestionAdmin2)
++errors = check_admin_app(None)
++for error in errors:
++    print(f"  {error}")
++if not errors:
++    print("  No errors")
++admin.site.unregister(Question)
++
++print("\n=== Test 3: Non-existent field (should be E108) ===")
++class QuestionAdmin3(admin.ModelAdmin):
++    list_display = ["nonexistent"]
++
++admin.site.register(Question, QuestionAdmin3)
++errors = check_admin_app(None)
++for error in errors:
++    print(f"  {error}")
++if not errors:
++    print("  No errors")
++admin.site.unregister(Question)
++
++print("\n=== Test 4: Valid field (should be OK) ===")
++class QuestionAdmin4(admin.ModelAdmin):
++    list_display = ["question_text"]
++
++admin.site.register(Question, QuestionAdmin4)
++errors = check_admin_app(None)
++for error in errors:
++    print(f"  {error}")
++if not errors:
++    print("  No errors (OK)")
+diff --git a/test_true_e108.py b/test_true_e108.py
+new file mode 100644
+index 0000000000..c76cdf65db
+--- /dev/null
++++ b/test_true_e108.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.contrib import admin
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                    'django.contrib.messages.context_processors.messages',
++                ],
++            },
++        }],
++        MIDDLEWARE=[
++            'django.middleware.security.SecurityMiddleware',
++            'django.contrib.sessions.middleware.SessionMiddleware',
++            'django.middleware.common.CommonMiddleware',
++            'django.middleware.csrf.CsrfViewMiddleware',
++            'django.contrib.auth.middleware.AuthenticationMiddleware',
++            'django.contrib.messages.middleware.MessageMiddleware',
++            'django.middleware.clickjacking.XFrameOptionsMiddleware',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Define admin with truly non-existent field
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["nonexistent_field"]  # This should trigger E108
++
++# Register admin
++admin.site.register(Question, QuestionAdmin)
++
++if __name__ == '__main__':
++    # Run admin-specific checks only
++    from django.contrib.admin.checks import check_admin_app
++    errors = check_admin_app(None)
++    
++    print("Django admin check results:")
++    for error in errors:
++        print(f"  {error}")
++    
++    if not errors:
++        print("  No errors found - this would be a problem!")
++    else:
++        print(f"  Found {len(errors)} errors")

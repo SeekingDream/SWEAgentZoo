@@ -1,0 +1,206 @@
+diff --git a/django/db/backends/base/creation.py b/django/db/backends/base/creation.py
+index c50fc90171..5cf1f5b3c2 100644
+--- a/django/db/backends/base/creation.py
++++ b/django/db/backends/base/creation.py
+@@ -5,7 +5,7 @@ from io import StringIO
+ from django.apps import apps
+ from django.conf import settings
+ from django.core import serializers
+-from django.db import router
++from django.db import router, transaction
+ 
+ # The prefix to put on the default database name when creating
+ # the test database.
+@@ -126,8 +126,9 @@ class BaseDatabaseCreation:
+         the serialize_db_to_string() method.
+         """
+         data = StringIO(data)
+-        for obj in serializers.deserialize("json", data, using=self.connection.alias):
+-            obj.save()
++        with transaction.atomic(using=self.connection.alias):
++            for obj in serializers.deserialize("json", data, using=self.connection.alias):
++                obj.save()
+ 
+     def _get_database_display_str(self, verbosity, database_name):
+         """
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..c5e4a0f50c
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++"""
++Simple test to verify the deserialize_db_from_string fix works correctly.
++This test checks that the method can be called without errors and that
++the transaction import is working.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.backends.base.creation import BaseDatabaseCreation
++from django.db import connection
++from io import StringIO
++
++def test_deserialize_method():
++    """Test that the deserialize_db_from_string method works with transaction wrapper."""
++    creation = BaseDatabaseCreation(connection)
++    
++    # Test with empty data - should not raise any errors
++    empty_data = "[]"
++    try:
++        creation.deserialize_db_from_string(empty_data)
++        print("PASS: deserialize_db_from_string works with empty data")
++    except Exception as e:
++        print(f"FAIL: Error with empty data: {e}")
++        return False
++    
++    # Test that transaction module is properly imported
++    try:
++        from django.db import transaction
++        print("PASS: transaction module is properly imported")
++    except ImportError as e:
++        print(f"FAIL: transaction import failed: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    print("Testing deserialize_db_from_string fix...")
++    success = test_deserialize_method()
++    if success:
++        print("All tests passed! The fix appears to be working correctly.")
++        sys.exit(0)
++    else:
++        print("Some tests failed!")
++        sys.exit(1)
+diff --git a/test_foreign_key_fix.py b/test_foreign_key_fix.py
+new file mode 100644
+index 0000000000..674ab76b83
+--- /dev/null
++++ b/test_foreign_key_fix.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++"""
++Test to verify that the transaction wrapper in deserialize_db_from_string
++prevents foreign key constraint errors during deserialization.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # Allow models defined in this script
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.backends.base.creation import BaseDatabaseCreation
++from django.core import serializers
++from io import StringIO
++
++# Define test models with foreign key relationships
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++def test_foreign_key_deserialization():
++    """Test that foreign key relationships work correctly with transaction wrapper."""
++    
++    # Create tables
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++    
++    # Create test data
++    author = Author.objects.create(name="Test Author")
++    book = Book.objects.create(title="Test Book", author=author)
++    
++    # Serialize the data (this will be in dependency order)
++    creation = BaseDatabaseCreation(connection)
++    
++    # Get serialized data manually to test
++    out = StringIO()
++    serializers.serialize("json", [book, author], indent=None, stream=out)
++    serialized_data = out.getvalue()
++    
++    print("Serialized data:", serialized_data[:100] + "..." if len(serialized_data) > 100 else serialized_data)
++    
++    # Clear the database
++    Book.objects.all().delete()
++    Author.objects.all().delete()
++    
++    # Test deserialization with transaction wrapper
++    try:
++        creation.deserialize_db_from_string(serialized_data)
++        print("PASS: Deserialization with foreign keys succeeded")
++        
++        # Verify data was restored
++        if Author.objects.count() == 1 and Book.objects.count() == 1:
++            print("PASS: All objects were restored correctly")
++            return True
++        else:
++            print(f"FAIL: Expected 1 author and 1 book, got {Author.objects.count()} authors and {Book.objects.count()} books")
++            return False
++            
++    except Exception as e:
++        print(f"FAIL: Deserialization failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Testing foreign key deserialization with transaction wrapper...")
++    success = test_foreign_key_deserialization()
++    if success:
++        print("Foreign key test passed! The transaction wrapper is working correctly.")
++        sys.exit(0)
++    else:
++        print("Foreign key test failed!")
++        sys.exit(1)

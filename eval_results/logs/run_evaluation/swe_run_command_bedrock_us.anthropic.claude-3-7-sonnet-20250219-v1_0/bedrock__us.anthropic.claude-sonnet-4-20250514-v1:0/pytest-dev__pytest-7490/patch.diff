@@ -1,0 +1,221 @@
+diff --git a/src/_pytest/skipping.py b/src/_pytest/skipping.py
+index 335e10996..ce0adc4c9 100644
+--- a/src/_pytest/skipping.py
++++ b/src/_pytest/skipping.py
+@@ -249,7 +249,6 @@ def pytest_runtest_call(item: Item) -> Generator[None, None, None]:
+     xfailed = item._store.get(xfailed_key, None)
+     if xfailed is None:
+         item._store[xfailed_key] = xfailed = evaluate_xfail_marks(item)
+-
+     if not item.config.option.runxfail:
+         if xfailed and not xfailed.run:
+             xfail("[NOTRUN] " + xfailed.reason)
+@@ -261,6 +260,10 @@ def pytest_runtest_call(item: Item) -> Generator[None, None, None]:
+ def pytest_runtest_makereport(item: Item, call: CallInfo[None]):
+     outcome = yield
+     rep = outcome.get_result()
++    # Re-evaluate xfail marks to catch dynamically added markers during call phase
++    if call.when == "call":
++        xfailed = evaluate_xfail_marks(item)
++        item._store[xfailed_key] = xfailed
+     xfailed = item._store.get(xfailed_key, None)
+     # unittest special case, see setting of unexpectedsuccess_key
+     if unexpectedsuccess_key in item._store and rep.when == "call":
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..c30bdadc8
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,45 @@
++import pytest
++
++
++def test_static_xfail():
++    """Test that static xfail markers still work"""
++    assert 0
++
++
++def test_dynamic_xfail(request):
++    """Test that dynamic xfail markers work"""
++    mark = pytest.mark.xfail(reason="dynamic xfail")
++    request.node.add_marker(mark)
++    assert 0
++
++
++def test_dynamic_xfail_with_condition(request):
++    """Test dynamic xfail with condition"""
++    mark = pytest.mark.xfail(True, reason="conditional dynamic xfail")
++    request.node.add_marker(mark)
++    assert 0
++
++
++def test_dynamic_xfail_false_condition(request):
++    """Test dynamic xfail with false condition - should fail"""
++    mark = pytest.mark.xfail(False, reason="false condition")
++    request.node.add_marker(mark)
++    assert 0
++
++
++def test_dynamic_xfail_strict(request):
++    """Test dynamic xfail with strict=True"""
++    mark = pytest.mark.xfail(reason="strict xfail", strict=True)
++    request.node.add_marker(mark)
++    assert 1  # This should pass but be marked as XPASS(strict) and fail
++
++
++def test_dynamic_xfail_success(request):
++    """Test dynamic xfail that unexpectedly passes"""
++    mark = pytest.mark.xfail(reason="expected to fail but passes")
++    request.node.add_marker(mark)
++    assert 1  # This should pass and be marked as XPASS
++
++
++# Add static xfail marker to first test
++test_static_xfail = pytest.mark.xfail(reason="static xfail")(test_static_xfail)
+diff --git a/test_dynamic_xfail_regression.py b/test_dynamic_xfail_regression.py
+new file mode 100644
+index 000000000..712cc7275
+--- /dev/null
++++ b/test_dynamic_xfail_regression.py
+@@ -0,0 +1,66 @@
++"""
++Test for the regression where dynamically added xfail markers
++were not being recognized in pytest 6.0.0rc0.
++"""
++import pytest
++
++
++def test_dynamic_xfail_marker_is_recognized(testdir):
++    """Test that dynamically added xfail markers work correctly."""
++    testdir.makepyfile("""
++        import pytest
++        
++        def test_dynamic_xfail(request):
++            mark = pytest.mark.xfail(reason="dynamically added xfail")
++            request.node.add_marker(mark)
++            assert 0
++    """)
++    
++    result = testdir.runpytest("-rsx")
++    result.assert_outcomes(xfailed=1)
++    result.stdout.fnmatch_lines([
++        "*XFAIL*test_dynamic_xfail*",
++        "*dynamically added xfail*"
++    ])
++
++
++def test_dynamic_xfail_with_condition(testdir):
++    """Test that dynamically added xfail markers with conditions work."""
++    testdir.makepyfile("""
++        import pytest
++        
++        def test_dynamic_xfail_true_condition(request):
++            mark = pytest.mark.xfail(True, reason="condition is true")
++            request.node.add_marker(mark)
++            assert 0
++            
++        def test_dynamic_xfail_false_condition(request):
++            mark = pytest.mark.xfail(False, reason="condition is false")
++            request.node.add_marker(mark)
++            assert 0
++    """)
++    
++    result = testdir.runpytest("-rsx")
++    result.assert_outcomes(xfailed=1, failed=1)
++
++
++def test_dynamic_xfail_unexpected_pass(testdir):
++    """Test that dynamically added xfail markers handle unexpected passes."""
++    testdir.makepyfile("""
++        import pytest
++        
++        def test_dynamic_xfail_passes(request):
++            mark = pytest.mark.xfail(reason="expected to fail")
++            request.node.add_marker(mark)
++            assert True
++    """)
++    
++    result = testdir.runpytest("-rsx", "-o", "xfail_strict=false")
++    result.assert_outcomes(xpassed=1)
++    result.stdout.fnmatch_lines([
++        "*1 xpassed*"
++    ])
++
++
++if __name__ == "__main__":
++    pytest.main([__file__])
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 000000000..8fe9eb070
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,35 @@
++"""
++Final verification test that matches the exact scenario from the PR description.
++This should behave like pytest 5.x where dynamically added xfail markers work.
++"""
++import pytest
++
++
++def test_xfail_test(request):
++    """This is the exact test case from the PR description."""
++    mark = pytest.mark.xfail(reason="xfail")
++    request.node.add_marker(mark)
++    assert 0
++
++
++if __name__ == "__main__":
++    # Run this test and verify it shows as xfailed, not failed
++    import subprocess
++    import sys
++    
++    result = subprocess.run([
++        sys.executable, "-m", "pytest", __file__, "-rsx", "-o", "xfail_strict=false"
++    ], capture_output=True, text=True, cwd="src")
++    
++    print("STDOUT:")
++    print(result.stdout)
++    print("\nSTDERR:")
++    print(result.stderr)
++    print(f"\nReturn code: {result.returncode}")
++    
++    # Check if the test was marked as xfailed
++    if "1 xfailed" in result.stdout and "x" in result.stdout:
++        print("\n✅ SUCCESS: Dynamic xfail marker is working correctly!")
++    else:
++        print("\n❌ FAILURE: Dynamic xfail marker is not working!")
++        sys.exit(1)
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 000000000..2b477f1ee
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,7 @@
++import pytest
++
++
++def test_xfail_test(request):
++    mark = pytest.mark.xfail(reason="xfail")
++    request.node.add_marker(mark)
++    assert 0
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 000000000..24b16bd36
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,15 @@
++import pytest
++
++
++def test_dynamic_xfail_basic(request):
++    """Test basic dynamic xfail functionality"""
++    mark = pytest.mark.xfail(reason="dynamic xfail test")
++    request.node.add_marker(mark)
++    assert 0
++
++
++def test_dynamic_xfail_success_basic(request):
++    """Test dynamic xfail that passes"""
++    mark = pytest.mark.xfail(reason="expected to fail but passes")
++    request.node.add_marker(mark)
++    assert True

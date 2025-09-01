@@ -1,0 +1,252 @@
+diff --git a/astropy/io/ascii/rst.py b/astropy/io/ascii/rst.py
+index abdeba8efb..cbcc7e3251 100644
+--- a/astropy/io/ascii/rst.py
++++ b/astropy/io/ascii/rst.py
+@@ -57,10 +57,19 @@ class RST(FixedWidth):
+     data_class = SimpleRSTData
+     header_class = SimpleRSTHeader
+ 
+-    def __init__(self):
+-        super().__init__(delimiter_pad=None, bookend=False)
++    def __init__(self, header_rows=None, **kwargs):
++        super().__init__(delimiter_pad=None, bookend=False, header_rows=header_rows, **kwargs)
+ 
+     def write(self, lines):
+         lines = super().write(lines)
+-        lines = [lines[1]] + lines + [lines[1]]
++        # Find the position line (line with "=" characters)
++        position_line = None
++        for i, line in enumerate(lines):
++            if line and all(c in "= " for c in line.strip()) and "=" in line:
++                position_line = line
++                break
++        if position_line is None:
++            # Fallback: create position line from first data line
++            position_line = lines[1] if len(lines) > 1 else ""
++        lines = [position_line] + lines + [position_line]
+         return lines
+diff --git a/final_verification_test.py b/final_verification_test.py
+new file mode 100644
+index 0000000000..c05d8a19ef
+--- /dev/null
++++ b/final_verification_test.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++from astropy.table import QTable
++import astropy.units as u
++import io
++
++def test_rst_header_rows():
++    """Test that RST writer supports header_rows parameter"""
++    
++    # Create test table
++    tbl = QTable({'wave': [350, 950]*u.nm, 'response': [0.7, 1.2]*u.count})
++    
++    # Test 1: Ensure basic functionality still works
++    output = io.StringIO()
++    tbl.write(output, format="ascii.rst")
++    result = output.getvalue()
++    assert "wave" in result
++    assert "response" in result
++    assert "350.0" in result
++    assert "950.0" in result
++    print("✓ Basic RST functionality works")
++    
++    # Test 2: Test header_rows parameter
++    output = io.StringIO()
++    tbl.write(output, format="ascii.rst", header_rows=["name", "unit"])
++    result = output.getvalue()
++    lines = result.strip().split('\n')
++    
++    # Should have: separator, name row, unit row, separator, data rows, separator
++    assert len(lines) >= 6
++    assert "wave" in lines[1]  # name row
++    assert "response" in lines[1]
++    assert "nm" in lines[2]    # unit row
++    assert "ct" in lines[2]
++    assert "350.0" in result  # data
++    assert "950.0" in result
++    print("✓ RST with header_rows=['name', 'unit'] works")
++    
++    # Test 3: Test with single header row
++    output = io.StringIO()
++    tbl.write(output, format="ascii.rst", header_rows=["name"])
++    result = output.getvalue()
++    assert "wave" in result
++    assert "response" in result
++    # Should not contain units
++    assert "nm" not in result
++    assert "ct" not in result
++    print("✓ RST with header_rows=['name'] works")
++    
++    # Test 4: Test with empty header_rows
++    output = io.StringIO()
++    tbl.write(output, format="ascii.rst", header_rows=[])
++    result = output.getvalue()
++    lines = result.strip().split('\n')
++    # Should have separator, data rows, separator (no header rows)
++    assert "wave" not in result  # no column names
++    assert "350.0" in result     # but data should be there
++    print("✓ RST with header_rows=[] works")
++    
++    print("\n🎉 All tests passed! RST writer now supports header_rows parameter.")
++
++if __name__ == "__main__":
++    test_rst_header_rows()
+diff --git a/pyproject.toml b/pyproject.toml
+index 0d1ee66ab9..ec234472e2 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/test_exact_pr_scenario.py b/test_exact_pr_scenario.py
+new file mode 100644
+index 0000000000..9d57d1bedf
+--- /dev/null
++++ b/test_exact_pr_scenario.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++# Exact reproduction of the PR description scenario
++from astropy.table import QTable
++import astropy.units as u
++import sys
++import io
++
++print("Reproducing the exact scenario from the PR description...")
++
++tbl = QTable({'wave': [350,950]*u.nm, 'response': [0.7, 1.2]*u.count})
++
++print("\n1. Basic RST output (should work):")
++output = io.StringIO()
++tbl.write(output, format="ascii.rst")
++print(output.getvalue())
++
++print("2. Fixed width with header_rows (should work):")
++output = io.StringIO()
++tbl.write(output, format="ascii.fixed_width", header_rows=["name", "unit"])
++print(output.getvalue())
++
++print("3. RST with header_rows (was failing, should now work):")
++try:
++    output = io.StringIO()
++    tbl.write(output, format="ascii.rst", header_rows=["name", "unit"])
++    print(output.getvalue())
++    print("SUCCESS: No more TypeError!")
++except TypeError as e:
++    print(f"FAILED: {e}")
++    exit(1)
++
++print("✅ The issue described in the PR has been successfully resolved!")
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..e1472bff17
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,17 @@
++#!/usr/bin/env python3
++
++from astropy.table import QTable
++import astropy.units as u
++import sys
++
++# Reproduce the exact example from the PR description
++tbl = QTable({'wave': [350,950]*u.nm, 'response': [0.7, 1.2]*u.count})
++
++print("=== Original RST output (should work) ===")
++tbl.write(sys.stdout, format="ascii.rst")
++
++print("\n=== Fixed width with header_rows (should work) ===")
++tbl.write(sys.stdout, format="ascii.fixed_width", header_rows=["name", "unit"])
++
++print("\n=== RST with header_rows (should now work!) ===")
++tbl.write(sys.stdout, format="ascii.rst", header_rows=["name", "unit"])
+diff --git a/test_rst_comprehensive.py b/test_rst_comprehensive.py
+new file mode 100644
+index 0000000000..bab2338735
+--- /dev/null
++++ b/test_rst_comprehensive.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++from astropy.table import QTable
++import astropy.units as u
++import io
++
++# Test 1: Basic functionality (no header_rows)
++print("=== Test 1: Basic RST (no header_rows) ===")
++tbl = QTable({'wave': [350, 950]*u.nm, 'response': [0.7, 1.2]*u.count})
++output = io.StringIO()
++tbl.write(output, format="ascii.rst")
++print(output.getvalue())
++
++# Test 2: With header_rows=["name", "unit"]
++print("=== Test 2: RST with header_rows=['name', 'unit'] ===")
++output = io.StringIO()
++tbl.write(output, format="ascii.rst", header_rows=["name", "unit"])
++print(output.getvalue())
++
++# Test 3: With header_rows=["name"] (single header row)
++print("=== Test 3: RST with header_rows=['name'] ===")
++output = io.StringIO()
++tbl.write(output, format="ascii.rst", header_rows=["name"])
++print(output.getvalue())
++
++# Test 4: With header_rows=[] (no header rows)
++print("=== Test 4: RST with header_rows=[] ===")
++output = io.StringIO()
++tbl.write(output, format="ascii.rst", header_rows=[])
++print(output.getvalue())
++
++# Test 5: More complex table
++print("=== Test 5: Complex table with header_rows ===")
++tbl2 = QTable({
++    'wavelength': [350, 450, 550, 650]*u.nm, 
++    'flux': [1.2, 2.3, 3.4, 4.5]*u.Jy,
++    'error': [0.1, 0.2, 0.3, 0.4]*u.Jy
++})
++output = io.StringIO()
++tbl2.write(output, format="ascii.rst", header_rows=["name", "unit"])
++print(output.getvalue())
++
++print("All tests completed successfully!")
+diff --git a/test_rst_header_rows.py b/test_rst_header_rows.py
+new file mode 100644
+index 0000000000..58fc105f5e
+--- /dev/null
++++ b/test_rst_header_rows.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++
++from astropy.table import QTable
++import astropy.units as u
++import sys
++import io
++
++# Create test table
++tbl = QTable({'wave': [350, 950]*u.nm, 'response': [0.7, 1.2]*u.count})
++
++print("Testing RST without header_rows (should work):")
++output = io.StringIO()
++tbl.write(output, format="ascii.rst")
++print(output.getvalue())
++
++print("\nTesting fixed_width with header_rows (should work):")
++output = io.StringIO()
++tbl.write(output, format="ascii.fixed_width", header_rows=["name", "unit"])
++print(output.getvalue())
++
++print("\nTesting RST with header_rows (currently fails):")
++try:
++    output = io.StringIO()
++    tbl.write(output, format="ascii.rst", header_rows=["name", "unit"])
++    print(output.getvalue())
++    print("SUCCESS: RST with header_rows worked!")
++except Exception as e:
++    print(f"ERROR: {e}")

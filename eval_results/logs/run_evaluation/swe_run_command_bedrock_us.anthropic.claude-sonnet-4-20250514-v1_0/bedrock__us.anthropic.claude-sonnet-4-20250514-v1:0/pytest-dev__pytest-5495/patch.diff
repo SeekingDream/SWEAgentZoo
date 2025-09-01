@@ -1,0 +1,187 @@
+diff --git a/debug_comparison.py b/debug_comparison.py
+new file mode 100644
+index 000000000..76d4b0bc5
+--- /dev/null
++++ b/debug_comparison.py
+@@ -0,0 +1,25 @@
++from _pytest.assertion.util import assertrepr_compare
++
++class Config:
++    def getoption(self, name):
++        return 0  # verbose = 0
++
++config = Config()
++
++print("=== Bytes vs Bytes ===")
++result = assertrepr_compare(config, "==", b"", b"42")
++print("Result:", result)
++if result:
++    print("Joined:", "\n".join(result))
++
++print("\n=== Mixed Types ===")
++result = assertrepr_compare(config, "==", b"hello", "hello")
++print("Result:", result)
++if result:
++    print("Joined:", "\n".join(result))
++
++print("\n=== String vs String ===")
++result = assertrepr_compare(config, "==", "hello", "world")
++print("Result:", result)
++if result:
++    print("Joined:", "\n".join(result))
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..f2f1197a6
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,5 @@
++def test_b():
++    assert b"" == b"42"
++
++if __name__ == "__main__":
++    test_b()
+diff --git a/src/_pytest/assertion/util.py b/src/_pytest/assertion/util.py
+index 762e5761d..c96c5890e 100644
+--- a/src/_pytest/assertion/util.py
++++ b/src/_pytest/assertion/util.py
+@@ -127,6 +127,8 @@ def assertrepr_compare(config, op, left, right):
+         if op == "==":
+             if istext(left) and istext(right):
+                 explanation = _diff_text(left, right, verbose)
++            elif isinstance(left, bytes) and isinstance(right, bytes):
++                explanation = _diff_text(left, right, verbose)
+             else:
+                 if issequence(left) and issequence(right):
+                     explanation = _compare_eq_sequence(left, right, verbose)
+diff --git a/test_bytes_2.py b/test_bytes_2.py
+new file mode 100644
+index 000000000..ff148da66
+--- /dev/null
++++ b/test_bytes_2.py
+@@ -0,0 +1,5 @@
++def test_b():
++    assert b"" == b"1"
++
++if __name__ == "__main__":
++    test_b()
+diff --git a/test_bytes_comparison_fix.py b/test_bytes_comparison_fix.py
+new file mode 100644
+index 000000000..ed5b5e1df
+--- /dev/null
++++ b/test_bytes_comparison_fix.py
+@@ -0,0 +1,67 @@
++import pytest
++from _pytest.assertion.util import assertrepr_compare
++
++
++class Config:
++    def getoption(self, name):
++        return 0  # verbose = 0
++
++
++def test_bytes_comparison_uses_diff_not_sequence():
++    """Test that byte string comparisons use diff format instead of sequence format."""
++    config = Config()
++    
++    # Test the original issue case
++    result = assertrepr_compare(config, "==", b"", b"42")
++    
++    # Should not contain ASCII ordinal values like "52"
++    result_str = "\n".join(result) if result else ""
++    assert "52" not in result_str, f"Result should not contain ASCII ordinal 52, got: {result_str}"
++    assert "first extra item" not in result_str, f"Should not use sequence comparison format, got: {result_str}"
++    
++    # Test the second case from the PR
++    result2 = assertrepr_compare(config, "==", b"", b"1")
++    result2_str = "\n".join(result2) if result2 else ""
++    assert "49" not in result2_str, f"Result should not contain ASCII ordinal 49, got: {result2_str}"
++    assert "first extra item" not in result2_str, f"Should not use sequence comparison format, got: {result2_str}"
++
++
++def test_bytes_comparison_shows_readable_diff():
++    """Test that byte string comparisons show readable diff."""
++    config = Config()
++    
++    result = assertrepr_compare(config, "==", b"hello", b"world")
++    result_str = "\n".join(result) if result else ""
++    
++    # Should show readable content, not individual byte values
++    assert "hello" in result_str or "world" in result_str, f"Should show readable content, got: {result_str}"
++
++
++def test_mixed_types_return_none():
++    """Test that mixed type comparisons return None (no special handling)."""
++    config = Config()
++    
++    # bytes vs string should not use our bytes-specific logic
++    result = assertrepr_compare(config, "==", b"hello", "hello")
++    
++    # Mixed types should return None (no special comparison)
++    assert result is None, f"Mixed types should return None, got: {result}"
++
++
++def test_regular_strings_still_work():
++    """Test that regular string comparisons are not affected."""
++    config = Config()
++    
++    result = assertrepr_compare(config, "==", "hello", "world")
++    result_str = "\n".join(result) if result else ""
++    
++    # Should work as before
++    assert "hello" in result_str and "world" in result_str, f"Should show string content, got: {result_str}"
++
++
++if __name__ == "__main__":
++    test_bytes_comparison_uses_diff_not_sequence()
++    test_bytes_comparison_shows_readable_diff()
++    test_mixed_types_return_none()
++    test_regular_strings_still_work()
++    print("All tests passed!")
+diff --git a/test_bytes_comprehensive.py b/test_bytes_comprehensive.py
+new file mode 100644
+index 000000000..ebfc41d86
+--- /dev/null
++++ b/test_bytes_comprehensive.py
+@@ -0,0 +1,14 @@
++def test_longer_bytes():
++    assert b"hello" == b"world"
++
++def test_mixed_length():
++    assert b"short" == b"much longer string"
++
++def test_empty_vs_content():
++    assert b"" == b"content"
++
++def test_similar_bytes():
++    assert b"test123" == b"test456"
++
++if __name__ == "__main__":
++    test_longer_bytes()
+diff --git a/test_mixed_types.py b/test_mixed_types.py
+new file mode 100644
+index 000000000..a137e6339
+--- /dev/null
++++ b/test_mixed_types.py
+@@ -0,0 +1,8 @@
++def test_bytes_vs_string():
++    assert b"hello" == "hello"
++
++def test_string_vs_bytes():
++    assert "hello" == b"hello"
++
++if __name__ == "__main__":
++    test_bytes_vs_string()
+diff --git a/test_strings.py b/test_strings.py
+new file mode 100644
+index 000000000..65ee7d551
+--- /dev/null
++++ b/test_strings.py
+@@ -0,0 +1,8 @@
++def test_regular_strings():
++    assert "hello" == "world"
++
++def test_empty_string():
++    assert "" == "content"
++
++if __name__ == "__main__":
++    test_regular_strings()

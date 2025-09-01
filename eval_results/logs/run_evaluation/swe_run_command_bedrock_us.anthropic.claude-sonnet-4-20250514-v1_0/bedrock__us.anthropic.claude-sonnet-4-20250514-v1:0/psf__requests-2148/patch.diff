@@ -1,0 +1,293 @@
+diff --git a/requests/models.py b/requests/models.py
+index 0dc55568..b726d0ae 100644
+--- a/requests/models.py
++++ b/requests/models.py
+@@ -8,6 +8,7 @@ This module contains the primary objects that power Requests.
+ """
+ 
+ import collections
++import socket
+ import datetime
+ 
+ from io import BytesIO, UnsupportedOperation
+@@ -21,6 +22,7 @@ from .packages.urllib3.filepost import encode_multipart_formdata
+ from .packages.urllib3.util import parse_url
+ from .packages.urllib3.exceptions import DecodeError
+ from .exceptions import (
++    ConnectionError,
+     HTTPError, RequestException, MissingSchema, InvalidURL,
+     ChunkedEncodingError, ContentDecodingError)
+ from .utils import (
+@@ -640,14 +642,18 @@ class Response(object):
+                     raise ChunkedEncodingError(e)
+                 except DecodeError as e:
+                     raise ContentDecodingError(e)
++                except socket.error as e:
++                    raise ConnectionError(e)
+             except AttributeError:
+                 # Standard file-like object.
+                 while True:
+-                    chunk = self.raw.read(chunk_size)
+-                    if not chunk:
+-                        break
+-                    yield chunk
+-
++                    try:
++                        chunk = self.raw.read(chunk_size)
++                        if not chunk:
++                            break
++                        yield chunk
++                    except socket.error as e:
++                        raise ConnectionError(e)
+             self._content_consumed = True
+ 
+         # simulate reading small chunks of the content
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..3e68dded
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,137 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for socket error handling in requests.
++"""
++import socket
++import sys
++import os
++
++# Add the current directory to Python path to import requests
++sys.path.insert(0, '.')
++
++import requests
++from requests.models import Response
++from requests.exceptions import ConnectionError, ChunkedEncodingError, ContentDecodingError
++from requests.packages.urllib3.exceptions import DecodeError
++from requests.compat import IncompleteRead
++
++class MockRawStream:
++    """Mock that raises socket error in stream method"""
++    def stream(self, chunk_size, decode_content=True):
++        raise socket.error(104, "Connection reset by peer")
++    
++    def read(self, chunk_size):
++        return b"should not be called"
++
++class MockRawRead:
++    """Mock that raises socket error in read method"""
++    def stream(self, chunk_size, decode_content=True):
++        raise AttributeError("No stream method")
++    
++    def read(self, chunk_size):
++        raise socket.error(104, "Connection reset by peer")
++
++class MockRawIncompleteRead:
++    """Mock that raises IncompleteRead (should still work)"""
++    def stream(self, chunk_size, decode_content=True):
++        raise IncompleteRead(b"partial")
++    
++    def read(self, chunk_size):
++        return b"should not be called"
++
++class MockRawDecodeError:
++    """Mock that raises DecodeError (should still work)"""
++    def stream(self, chunk_size, decode_content=True):
++        raise DecodeError("decode failed")
++    
++    def read(self, chunk_size):
++        return b"should not be called"
++
++def test_socket_error_in_stream():
++    """Test socket error in stream method"""
++    response = Response()
++    response.raw = MockRawStream()
++    response._content = False
++    response._content_consumed = False
++    response.status_code = 200
++    
++    try:
++        content = response.content
++        return False, "Socket error was not raised!"
++    except ConnectionError as e:
++        return True, f"SUCCESS: Stream socket error wrapped: {e}"
++    except Exception as e:
++        return False, f"FAILURE: Unexpected error: {type(e).__name__}: {e}"
++
++def test_socket_error_in_read():
++    """Test socket error in read method (fallback path)"""
++    response = Response()
++    response.raw = MockRawRead()
++    response._content = False
++    response._content_consumed = False
++    response.status_code = 200
++    
++    try:
++        content = response.content
++        return False, "Socket error was not raised!"
++    except ConnectionError as e:
++        return True, f"SUCCESS: Read socket error wrapped: {e}"
++    except Exception as e:
++        return False, f"FAILURE: Unexpected error: {type(e).__name__}: {e}"
++
++def test_incomplete_read_still_works():
++    """Test that IncompleteRead is still properly handled"""
++    response = Response()
++    response.raw = MockRawIncompleteRead()
++    response._content = False
++    response._content_consumed = False
++    response.status_code = 200
++    
++    try:
++        content = response.content
++        return False, "IncompleteRead error was not raised!"
++    except ChunkedEncodingError as e:
++        return True, f"SUCCESS: IncompleteRead still works: {e}"
++    except Exception as e:
++        return False, f"FAILURE: Unexpected error: {type(e).__name__}: {e}"
++
++def test_decode_error_still_works():
++    """Test that DecodeError is still properly handled"""
++    response = Response()
++    response.raw = MockRawDecodeError()
++    response._content = False
++    response._content_consumed = False
++    response.status_code = 200
++    
++    try:
++        content = response.content
++        return False, "DecodeError was not raised!"
++    except ContentDecodingError as e:
++        return True, f"SUCCESS: DecodeError still works: {e}"
++    except Exception as e:
++        return False, f"FAILURE: Unexpected error: {type(e).__name__}: {e}"
++
++def main():
++    tests = [
++        ("Socket error in stream", test_socket_error_in_stream),
++        ("Socket error in read", test_socket_error_in_read),
++        ("IncompleteRead still works", test_incomplete_read_still_works),
++        ("DecodeError still works", test_decode_error_still_works),
++    ]
++    
++    all_passed = True
++    for test_name, test_func in tests:
++        try:
++            passed, message = test_func()
++            print(f"{test_name}: {message}")
++            if not passed:
++                all_passed = False
++        except Exception as e:
++            print(f"{test_name}: UNEXPECTED ERROR: {type(e).__name__}: {e}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = main()
++    sys.exit(0 if success else 1)
+diff --git a/test_iter_content.py b/test_iter_content.py
+new file mode 100644
+index 00000000..133efa14
+--- /dev/null
++++ b/test_iter_content.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python
++"""
++Test socket error handling specifically in iter_content method.
++"""
++import socket
++import sys
++
++# Add the current directory to Python path to import requests
++sys.path.insert(0, '.')
++
++import requests
++from requests.models import Response
++from requests.exceptions import ConnectionError
++
++class MockRawIterContent:
++    """Mock that raises socket error during iter_content"""
++    def stream(self, chunk_size, decode_content=True):
++        # Yield one chunk, then raise socket error
++        yield b"first chunk"
++        raise socket.error(104, "Connection reset by peer")
++
++def test_iter_content_socket_error():
++    """Test socket error during iter_content iteration"""
++    response = Response()
++    response.raw = MockRawIterContent()
++    response._content = False
++    response._content_consumed = False
++    response.status_code = 200
++    
++    try:
++        chunks = []
++        for chunk in response.iter_content(chunk_size=1024):
++            chunks.append(chunk)
++        return False, "Socket error was not raised during iteration!"
++    except ConnectionError as e:
++        return True, f"SUCCESS: iter_content socket error wrapped: {e}"
++    except Exception as e:
++        return False, f"FAILURE: Unexpected error: {type(e).__name__}: {e}"
++
++if __name__ == "__main__":
++    success, message = test_iter_content_socket_error()
++    print(message)
++    sys.exit(0 if success else 1)
+diff --git a/test_socket_error.py b/test_socket_error.py
+new file mode 100644
+index 00000000..010fb13a
+--- /dev/null
++++ b/test_socket_error.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the socket error issue.
++This simulates the scenario where a socket error occurs during content reading.
++"""
++import socket
++import sys
++import os
++
++# Add the current directory to Python path to import requests
++sys.path.insert(0, '.')
++
++import requests
++from requests.models import Response
++from requests.exceptions import ConnectionError
++
++# Mock a socket error scenario
++class MockRaw:
++    def stream(self, chunk_size, decode_content=True):
++        # Simulate a socket error during streaming
++        raise socket.error(104, "Connection reset by peer")
++    
++    def read(self, chunk_size):
++        raise socket.error(104, "Connection reset by peer")
++
++def test_socket_error_handling():
++    """Test that socket errors are properly wrapped in ConnectionError"""
++    response = Response()
++    response.raw = MockRaw()
++    response._content = False
++    response._content_consumed = False
++    response.status_code = 200
++    
++    try:
++        # This should trigger the socket error
++        content = response.content
++        print("ERROR: Socket error was not raised!")
++        return False
++    except ConnectionError as e:
++        print("SUCCESS: Socket error properly wrapped in ConnectionError:", str(e))
++        return True
++    except socket.error as e:
++        print("FAILURE: Socket error not wrapped, raw socket.error raised:", str(e))
++        return False
++    except Exception as e:
++        print("UNEXPECTED ERROR:", type(e).__name__, str(e))
++        return False
++
++if __name__ == "__main__":
++    success = test_socket_error_handling()
++    sys.exit(0 if success else 1)

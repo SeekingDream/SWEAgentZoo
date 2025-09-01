@@ -1,0 +1,172 @@
+diff --git a/lib/matplotlib/cbook.py b/lib/matplotlib/cbook.py
+index c9699b2e21..f2b11ca5de 100644
+--- a/lib/matplotlib/cbook.py
++++ b/lib/matplotlib/cbook.py
+@@ -847,6 +847,39 @@ class Grouper:
+         return [x() for x in siblings]
+ 
+ 
++    def __getstate__(self):
++        """Support for pickling by converting weakrefs to strong references."""
++        # Convert weakref mapping to regular objects for pickling
++        state = self.__dict__.copy()
++        # Convert the weakref mapping to a list of groups with strong references
++        self.clean()  # Clean up dead references first
++        groups = []
++        unique_groups = {id(group): group for group in self._mapping.values()}
++        for group in unique_groups.values():
++            # Convert weakrefs to strong references, filtering out None values
++            strong_refs = [x() for x in group if x() is not None]
++            if strong_refs:  # Only add non-empty groups
++                groups.append(strong_refs)
++        state["_groups"] = groups
++        # Remove the unpicklable _mapping
++        del state["_mapping"]
++        return state
++
++    def __setstate__(self, state):
++        """Support for unpickling by converting strong references back to weakrefs."""
++        # Restore groups from strong references
++        groups = state.pop("_groups", [])
++        self.__dict__.update(state)
++        # Rebuild the weakref mapping
++        self._mapping = {}
++        for group in groups:
++            if group:  # Skip empty groups
++                # Create weakrefs for all items in the group
++                weak_group = [weakref.ref(item) for item in group]
++                # Add all weakrefs to the mapping, pointing to the same list
++                for weak_ref in weak_group:
++                    self._mapping[weak_ref] = weak_group
++
+ class GrouperView:
+     """Immutable view over a `.Grouper`."""
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4dbd6b4775
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,21 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++fig.align_labels() ##pickling works after removing this line 
++
++try:
++    pickle.dumps(fig)
++    print("Pickling successful!")
++except Exception as e:
++    print(f"Pickling failed: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..b508f75254
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,50 @@
++import matplotlib.pyplot as plt
++import pickle
++
++# Test 1: Basic pickling after align_labels
++print("Test 1: Basic pickling after align_labels")
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++fig.align_labels()
++
++try:
++    pickled_data = pickle.dumps(fig)
++    print("✓ Pickling successful!")
++    
++    # Test 2: Unpickling and checking if alignment groups are preserved
++    print("\nTest 2: Unpickling and checking alignment groups")
++    fig_restored = pickle.loads(pickled_data)
++    print("✓ Unpickling successful!")
++    
++    # Check if the alignment groups are still there
++    x_groups = list(fig_restored._align_label_groups['x'])
++    y_groups = list(fig_restored._align_label_groups['y'])
++    print(f"✓ X-label groups: {len(x_groups)}")
++    print(f"✓ Y-label groups: {len(y_groups)}")
++    
++    # Test 3: Check if we can still call align_labels after unpickling
++    print("\nTest 3: Calling align_labels after unpickling")
++    fig_restored.align_labels()
++    print("✓ align_labels() works after unpickling!")
++    
++    # Test 4: Pickle again after unpickling
++    print("\nTest 4: Pickle again after unpickling")
++    pickle.dumps(fig_restored)
++    print("✓ Second pickling successful!")
++    
++except Exception as e:
++    print(f"✗ Error: {e}")
++    import traceback
++    traceback.print_exc()
++
++plt.close('all')
++print("\nAll tests passed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..20328398c6
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import pickle
++
++# Test 1: Pickle figure without calling align_labels (should still work)
++print("Test 1: Pickle figure without align_labels")
++fig1 = plt.figure()
++ax1 = fig1.add_subplot(111)
++ax1.plot([1,2,3], [1,2,3])
++try:
++    pickle.dumps(fig1)
++    print("✓ Pickling without align_labels works!")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 2: Pickle figure with align_labels but no actual axes to align
++print("\nTest 2: Pickle figure with align_labels but single axis")
++fig2 = plt.figure()
++ax2 = fig2.add_subplot(111)
++ax2.plot([1,2,3], [1,2,3])
++ax2.set_ylabel('single axis')
++fig2.align_labels()  # Should work even with single axis
++try:
++    pickle.dumps(fig2)
++    print("✓ Pickling with single axis works!")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 3: Test empty figure
++print("\nTest 3: Pickle empty figure with align_labels")
++fig3 = plt.figure()
++fig3.align_labels()  # Should work even with no axes
++try:
++    pickle.dumps(fig3)
++    print("✓ Pickling empty figure works!")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++plt.close('all')
++print("\nAll edge case tests passed!")

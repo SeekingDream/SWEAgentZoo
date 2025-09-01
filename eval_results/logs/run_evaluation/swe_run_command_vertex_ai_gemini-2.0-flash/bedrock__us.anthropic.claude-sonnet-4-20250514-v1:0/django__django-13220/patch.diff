@@ -1,0 +1,391 @@
+diff --git a/debug_coded_errors.py b/debug_coded_errors.py
+new file mode 100644
+index 0000000000..8fe96a115c
+--- /dev/null
++++ b/debug_coded_errors.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'django'))
++
++from core.exceptions import ValidationError
++
++# Debug the coded errors issue
++error1 = ValidationError("Error 1", code="code1")
++error2 = ValidationError("Error 1", code="different")
++
++print("Debugging coded errors:")
++print(f"error1: {error1}")
++print(f"error2: {error2}")
++print(f"str(error1): {str(error1)}")
++print(f"str(error2): {str(error2)}")
++print(f"error1 == error2: {error1 == error2}")
++
++# Now in lists
++list1 = ValidationError([error1])
++list2 = ValidationError([error2])
++print(f"\nIn lists:")
++print(f"list1.error_list: {list1.error_list}")
++print(f"list2.error_list: {list2.error_list}")
++print(f"str(list1.error_list[0]): {str(list1.error_list[0])}")
++print(f"str(list2.error_list[0]): {str(list2.error_list[0])}")
++print(f"list1 == list2: {list1 == list2}")
+diff --git a/debug_single_vs_list.py b/debug_single_vs_list.py
+new file mode 100644
+index 0000000000..ec36d651f3
+--- /dev/null
++++ b/debug_single_vs_list.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'django'))
++
++from core.exceptions import ValidationError
++
++# Debug the single message vs list issue
++error5 = ValidationError("Single message")  # Has .message
++error6 = ValidationError(["Single message"])  # Has .error_list
++
++print("Debugging single message vs list:")
++print(f"error5 has message: {hasattr(error5, 'message')}")
++print(f"error5 has error_list: {hasattr(error5, 'error_list')}")
++print(f"error5 has error_dict: {hasattr(error5, 'error_dict')}")
++print()
++print(f"error6 has message: {hasattr(error6, 'message')}")
++print(f"error6 has error_list: {hasattr(error6, 'error_list')}")
++print(f"error6 has error_dict: {hasattr(error6, 'error_dict')}")
++print()
++print(f"error5.error_list: {getattr(error5, 'error_list', 'N/A')}")
++print(f"error6.error_list: {getattr(error6, 'error_list', 'N/A')}")
++print()
++print(f"Are they equal? {error5 == error6}")
+diff --git a/django/core/exceptions.py b/django/core/exceptions.py
+index dc084b8692..7b0bbe2f87 100644
+--- a/django/core/exceptions.py
++++ b/django/core/exceptions.py
+@@ -179,6 +179,78 @@ class ValidationError(Exception):
+             return repr(dict(self))
+         return repr(list(self))
+ 
++    def __eq__(self, other):
++        if not isinstance(other, ValidationError):
++            return NotImplemented
++        
++        # Both have error_dict - compare as dictionaries
++        if hasattr(self, "error_dict") and hasattr(other, "error_dict"):
++            if set(self.error_dict.keys()) != set(other.error_dict.keys()):
++                return False
++            for field in self.error_dict:
++                # Compare ValidationError objects directly, not string representations
++                if len(self.error_dict[field]) != len(other.error_dict[field]):
++                    return False
++                self_field_errors = set(self.error_dict[field])
++                other_field_errors = set(other.error_dict[field])
++                if self_field_errors != other_field_errors:
++                    return False
++            return True
++        
++        # One has error_dict, other does not - not equal
++        if hasattr(self, "error_dict") or hasattr(other, "error_dict"):
++            return False
++        
++        # Both have message attribute (single message errors)
++        if hasattr(self, "message") and hasattr(other, "message"):
++            return (
++                self.message == other.message and
++                self.code == other.code and
++                self.params == other.params
++            )
++        
++        # One has message, other does not - not equal
++        if hasattr(self, "message") or hasattr(other, "message"):
++            return False
++        
++        # Both are list-based errors (no message, no error_dict)
++        if hasattr(self, "error_list") and hasattr(other, "error_list"):
++            # Compare ValidationError objects directly, not just their string representations
++            if len(self.error_list) != len(other.error_list):
++                return False
++            # Convert to sets for order-independent comparison
++            self_errors = set(self.error_list)
++            other_errors = set(other.error_list)
++            return self_errors == other_errors
++        
++        # Fallback - should not reach here in normal cases
++        return False
++
++    def __hash__(self):
++        # Make ValidationError hashable for use in sets/dicts
++        if hasattr(self, "message"):
++            # Handle unhashable params by converting to a hashable representation
++            hashable_params = None
++            if self.params is not None:
++                if isinstance(self.params, dict):
++                    hashable_params = tuple(sorted(self.params.items()))
++                elif isinstance(self.params, list):
++                    hashable_params = tuple(self.params)
++                else:
++                    hashable_params = self.params
++            return hash((self.message, self.code, hashable_params))
++        elif hasattr(self, "error_dict"):
++            # Create a frozenset of field->messages for hashing
++            items = []
++            for field, messages in self.error_dict.items():
++                field_messages = frozenset(str(msg) for msg in messages)
++                items.append((field, field_messages))
++            return hash(frozenset(items))
++        else:
++            # For error_list, create a frozenset of messages
++            messages = frozenset(str(msg) for msg in self.error_list)
++            return hash(messages)
++
+     def __repr__(self):
+         return 'ValidationError(%s)' % self
+ 
+diff --git a/test_hash_final.py b/test_hash_final.py
+new file mode 100644
+index 0000000000..9b8741218c
+--- /dev/null
++++ b/test_hash_final.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'django'))
++
++from core.exceptions import ValidationError
++
++print("Final hash consistency tests:")
++
++# Test that equal ValidationErrors have equal hashes
++error1 = ValidationError("Test", code="test", params={"key": "value"})
++error2 = ValidationError("Test", code="test", params={"key": "value"})
++print(f"Equal single errors have equal hashes: {hash(error1) == hash(error2)}")
++
++# Test with lists
++list1 = ValidationError(["Error A", "Error B"])
++list2 = ValidationError(["Error B", "Error A"])  # Different order
++print(f"Equal list errors have equal hashes: {hash(list1) == hash(list2)}")
++
++# Test with dicts
++dict1 = ValidationError({"field1": ["Error A"], "field2": ["Error B"]})
++dict2 = ValidationError({"field2": ["Error B"], "field1": ["Error A"]})  # Different order
++print(f"Equal dict errors have equal hashes: {hash(dict1) == hash(dict2)}")
++
++# Test that they can be used in sets
++error_set = {error1, error2, list1, list2, dict1, dict2}
++print(f"All ValidationErrors can be used in sets. Set size: {len(error_set)}")
++print("Expected size: 3 (one of each type)")
++
++print("Hash tests completed!")
+diff --git a/test_validation_error.py b/test_validation_error.py
+new file mode 100644
+index 0000000000..46b3df3a1e
+--- /dev/null
++++ b/test_validation_error.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'django'))
++
++from core.exceptions import ValidationError
++
++# Test current behavior
++print("Testing current ValidationError equality behavior:")
++
++# Test 1: Simple string messages
++error1 = ValidationError("This field is required")
++error2 = ValidationError("This field is required")
++print(f"error1 == error2 (same string message): {error1 == error2}")
++print(f"error1 is error2: {error1 is error2}")
++
++# Test 2: List messages
++error3 = ValidationError(["Error 1", "Error 2"])
++error4 = ValidationError(["Error 1", "Error 2"])
++print(f"error3 == error4 (same list messages): {error3 == error4}")
++
++# Test 3: List messages in different order
++error5 = ValidationError(["Error 1", "Error 2"])
++error6 = ValidationError(["Error 2", "Error 1"])
++print(f"error5 == error6 (same list messages, different order): {error5 == error6}")
++
++# Test 4: Dict messages
++error7 = ValidationError({"field1": ["Error 1"], "field2": ["Error 2"]})
++error8 = ValidationError({"field1": ["Error 1"], "field2": ["Error 2"]})
++print(f"error7 == error8 (same dict messages): {error7 == error8}")
++
++# Test 5: Dict messages in different order
++error9 = ValidationError({"field1": ["Error 1"], "field2": ["Error 2"]})
++error10 = ValidationError({"field2": ["Error 2"], "field1": ["Error 1"]})
++print(f"error9 == error10 (same dict messages, different field order): {error9 == error10}")
++
++print("\nCurrent ValidationError attributes:")
++print(f"error1.message: {getattr(error1, 'message', 'N/A')}")
++print(f"error1.error_list: {getattr(error1, 'error_list', 'N/A')}")
++print(f"error3.error_list: {getattr(error3, 'error_list', 'N/A')}")
++print(f"error7.error_dict: {getattr(error7, 'error_dict', 'N/A')}")
+diff --git a/test_validation_error_comprehensive.py b/test_validation_error_comprehensive.py
+new file mode 100644
+index 0000000000..8718737b9a
+--- /dev/null
++++ b/test_validation_error_comprehensive.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'django'))
++
++from core.exceptions import ValidationError
++
++print("Comprehensive ValidationError equality tests:")
++
++# Test 1: Basic string messages with codes and params
++error1 = ValidationError("Error %(value)s", code="invalid", params={"value": "test"})
++error2 = ValidationError("Error %(value)s", code="invalid", params={"value": "test"})
++error3 = ValidationError("Error %(value)s", code="different", params={"value": "test"})
++print(f"Same message, code, params: {error1 == error2}")
++print(f"Same message, different code: {error1 == error3}")
++
++# Test 2: Different types should not be equal
++error4 = ValidationError("Test")
++print(f"ValidationError == string: {error4 == 'Test'}")
++print(f"ValidationError == None: {error4 == None}")
++
++# Test 3: Mixed ValidationError types should not be equal
++error5 = ValidationError("Single message")  # Has .message
++error6 = ValidationError(["Single message"])  # Has .error_list
++print(f"Single message vs list with same content: {error5 == error6}")
++
++# Test 4: Empty lists and dicts
++error7 = ValidationError([])
++error8 = ValidationError([])
++error9 = ValidationError({})
++error10 = ValidationError({})
++print(f"Empty lists: {error7 == error8}")
++print(f"Empty dicts: {error9 == error10}")
++print(f"Empty list vs empty dict: {error7 == error9}")
++
++# Test 5: Nested ValidationErrors
++nested1 = ValidationError(ValidationError("Nested error"))
++nested2 = ValidationError(ValidationError("Nested error"))
++nested3 = ValidationError(ValidationError("Different nested error"))
++print(f"Same nested errors: {nested1 == nested2}")
++print(f"Different nested errors: {nested1 == nested3}")
++
++# Test 6: Complex dict with multiple fields and multiple errors per field
++complex1 = ValidationError({
++    "field1": ["Error A", "Error B"],
++    "field2": ["Error C"]
++})
++complex2 = ValidationError({
++    "field2": ["Error C"],
++    "field1": ["Error B", "Error A"]  # Different order
++})
++complex3 = ValidationError({
++    "field1": ["Error A", "Error B"],
++    "field2": ["Error D"]  # Different error
++})
++print(f"Complex dict, same content different order: {complex1 == complex2}")
++print(f"Complex dict, different content: {complex1 == complex3}")
++
++# Test 7: Hash consistency (objects that are equal should have same hash)
++print(f"Hash consistency for equal objects: {hash(error1) == hash(error2)}")
++print(f"Hash consistency for equal lists: {hash(error3) == hash(error4) if error3 == error4 else 'N/A (not equal)'}")
++
++# Test 8: ValidationError in sets (requires proper hash implementation)
++try:
++    error_set = {error1, error2, error3}
++    print(f"ValidationErrors can be used in sets: True (set size: {len(error_set)})")
++except Exception as e:
++    print(f"ValidationErrors cannot be used in sets: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_validation_error_edge_cases.py b/test_validation_error_edge_cases.py
+new file mode 100644
+index 0000000000..04bfeb3a1c
+--- /dev/null
++++ b/test_validation_error_edge_cases.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'django'))
++
++from core.exceptions import ValidationError
++
++print("Edge case tests for ValidationError equality:")
++
++# Test 1: ValidationErrors with codes in lists
++error1 = ValidationError([
++    ValidationError("Error 1", code="code1"),
++    ValidationError("Error 2", code="code2")
++])
++error2 = ValidationError([
++    ValidationError("Error 2", code="code2"),
++    ValidationError("Error 1", code="code1")  # Different order
++])
++error3 = ValidationError([
++    ValidationError("Error 1", code="different"),
++    ValidationError("Error 2", code="code2")
++])
++print(f"List with coded errors, same content different order: {error1 == error2}")
++print(f"List with coded errors, different codes: {error1 == error3}")
++
++# Test 2: ValidationErrors with params in dictionaries
++error4 = ValidationError({
++    "field1": [ValidationError("Error %(value)s", params={"value": "test"})],
++    "field2": [ValidationError("Simple error")]
++})
++error5 = ValidationError({
++    "field2": [ValidationError("Simple error")],
++    "field1": [ValidationError("Error %(value)s", params={"value": "test"})]  # Different field order
++})
++error6 = ValidationError({
++    "field1": [ValidationError("Error %(value)s", params={"value": "different"})],
++    "field2": [ValidationError("Simple error")]
++})
++print(f"Dict with parameterized errors, same content different order: {error4 == error5}")
++print(f"Dict with parameterized errors, different params: {error4 == error6}")
++
++# Test 3: Mixed ValidationError types in lists
++mixed1 = ValidationError([
++    "Simple string error",
++    ValidationError("Nested ValidationError", code="nested")
++])
++mixed2 = ValidationError([
++    ValidationError("Nested ValidationError", code="nested"),
++    "Simple string error"  # Different order
++])
++print(f"Mixed string and ValidationError in list, different order: {mixed1 == mixed2}")
++
++# Test 4: Reflexivity, symmetry, and transitivity
++a = ValidationError("Test error")
++b = ValidationError("Test error")
++c = ValidationError("Test error")
++
++print(f"Reflexivity (a == a): {a == a}")
++print(f"Symmetry (a == b and b == a): {a == b and b == a}")
++print(f"Transitivity (a == b and b == c implies a == c): {(a == b and b == c) == (a == c)}")
++
++print("\nAll edge case tests completed!")

@@ -1,0 +1,1472 @@
+diff --git a/analyze_regex.py b/analyze_regex.py
+new file mode 100644
+index 0000000000..588a3a91ff
+--- /dev/null
++++ b/analyze_regex.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import re
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.validators import URLValidator
++from urllib.parse import urlsplit
++
++def analyze_ipv6_regex():
++    """Analyze the IPv6 regex pattern"""
++    
++    validator = URLValidator()
++    
++    # Print the IPv6 regex pattern
++    print("IPv6 regex pattern:", validator.ipv6_re)
++    print("Full regex pattern:", validator.regex.pattern)
++    
++    # Test some IPv6 patterns that should match the simple regex
++    ipv6_test_cases = [
++        'http://[::1]',  # Valid IPv6
++        'http://[2001:db8::1]',  # Valid IPv6
++        'http://[invalid]',  # Invalid but matches simple regex
++        'http://[anything:goes:here]',  # Invalid but matches simple regex
++        'http://[a:b:c:d:e:f:g:h:i]',  # Too many groups but matches simple regex
++        'http://[::1::2]',  # Invalid double :: but matches simple regex
++    ]
++    
++    for test_case in ipv6_test_cases:
++        print(f"\nTesting: {repr(test_case)}")
++        
++        # Check regex match
++        regex_match = validator.regex.search(test_case)
++        print(f"Full regex match: {bool(regex_match)}")
++        
++        if regex_match:
++            # Check urlsplit
++            try:
++                result = urlsplit(test_case)
++                print(f"urlsplit success: netloc='{result.netloc}'")
++            except ValueError as e:
++                print(f"urlsplit ValueError: {e}")
++                print("POTENTIAL VULNERABILITY FOUND!")
++                
++                # Test URLValidator
++                try:
++                    validator(test_case)
++                    print("URLValidator passed")
++                except ValueError as ve:
++                    print(f"CONFIRMED: URLValidator raised ValueError: {ve}")
++                except Exception as ex:
++                    print(f"URLValidator raised {type(ex).__name__}: {ex}")
++
++if __name__ == '__main__':
++    analyze_ipv6_regex()
+diff --git a/django/core/validators.py b/django/core/validators.py
+index 72fbe15551..483d1faa8f 100644
+--- a/django/core/validators.py
++++ b/django/core/validators.py
+@@ -127,7 +127,10 @@ class URLValidator(RegexValidator):
+                 raise
+         else:
+             # Now verify IPv6 in the netloc part
+-            host_match = re.search(r'^\[(.+)\](?::\d{1,5})?$', urlsplit(value).netloc)
++            try:
++                host_match = re.search(r'^\[(.+)\](?::\d{1,5})?$', urlsplit(value).netloc)
++            except ValueError:
++                raise ValidationError(self.message, code=self.code, params={'value': value})
+             if host_match:
+                 potential_ip = host_match[1]
+                 try:
+@@ -139,7 +142,11 @@ class URLValidator(RegexValidator):
+         # section 3.1. It's defined to be 255 bytes or less, but this includes
+         # one byte for the length of the name and one byte for the trailing dot
+         # that's used to indicate absolute names in DNS.
+-        if len(urlsplit(value).hostname) > 253:
++        try:
++            hostname_len = len(urlsplit(value).hostname) if urlsplit(value).hostname else 0
++        except ValueError:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++        if hostname_len > 253:
+             raise ValidationError(self.message, code=self.code, params={'value': value})
+ 
+ 
+diff --git a/django/core/validators.py.backup b/django/core/validators.py.backup
+new file mode 100644
+index 0000000000..72fbe15551
+--- /dev/null
++++ b/django/core/validators.py.backup
+@@ -0,0 +1,548 @@
++import ipaddress
++import re
++from pathlib import Path
++from urllib.parse import urlsplit, urlunsplit
++
++from django.core.exceptions import ValidationError
++from django.utils.deconstruct import deconstructible
++from django.utils.encoding import punycode
++from django.utils.ipv6 import is_valid_ipv6_address
++from django.utils.regex_helper import _lazy_re_compile
++from django.utils.translation import gettext_lazy as _, ngettext_lazy
++
++# These values, if given to validate(), will trigger the self.required check.
++EMPTY_VALUES = (None, '', [], (), {})
++
++
++@deconstructible
++class RegexValidator:
++    regex = ''
++    message = _('Enter a valid value.')
++    code = 'invalid'
++    inverse_match = False
++    flags = 0
++
++    def __init__(self, regex=None, message=None, code=None, inverse_match=None, flags=None):
++        if regex is not None:
++            self.regex = regex
++        if message is not None:
++            self.message = message
++        if code is not None:
++            self.code = code
++        if inverse_match is not None:
++            self.inverse_match = inverse_match
++        if flags is not None:
++            self.flags = flags
++        if self.flags and not isinstance(self.regex, str):
++            raise TypeError("If the flags are set, regex must be a regular expression string.")
++
++        self.regex = _lazy_re_compile(self.regex, self.flags)
++
++    def __call__(self, value):
++        """
++        Validate that the input contains (or does *not* contain, if
++        inverse_match is True) a match for the regular expression.
++        """
++        regex_matches = self.regex.search(str(value))
++        invalid_input = regex_matches if self.inverse_match else not regex_matches
++        if invalid_input:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++    def __eq__(self, other):
++        return (
++            isinstance(other, RegexValidator) and
++            self.regex.pattern == other.regex.pattern and
++            self.regex.flags == other.regex.flags and
++            (self.message == other.message) and
++            (self.code == other.code) and
++            (self.inverse_match == other.inverse_match)
++        )
++
++
++@deconstructible
++class URLValidator(RegexValidator):
++    ul = '\u00a1-\uffff'  # Unicode letters range (must not be a raw string).
++
++    # IP patterns
++    ipv4_re = r'(?:0|25[0-5]|2[0-4]\d|1\d?\d?|[1-9]\d?)(?:\.(?:0|25[0-5]|2[0-4]\d|1\d?\d?|[1-9]\d?)){3}'
++    ipv6_re = r'\[[0-9a-f:.]+\]'  # (simple regex, validated later)
++
++    # Host patterns
++    hostname_re = r'[a-z' + ul + r'0-9](?:[a-z' + ul + r'0-9-]{0,61}[a-z' + ul + r'0-9])?'
++    # Max length for domain name labels is 63 characters per RFC 1034 sec. 3.1
++    domain_re = r'(?:\.(?!-)[a-z' + ul + r'0-9-]{1,63}(?<!-))*'
++    tld_re = (
++        r'\.'                                # dot
++        r'(?!-)'                             # can't start with a dash
++        r'(?:[a-z' + ul + '-]{2,63}'         # domain label
++        r'|xn--[a-z0-9]{1,59})'              # or punycode label
++        r'(?<!-)'                            # can't end with a dash
++        r'\.?'                               # may have a trailing dot
++    )
++    host_re = '(' + hostname_re + domain_re + tld_re + '|localhost)'
++
++    regex = _lazy_re_compile(
++        r'^(?:[a-z0-9.+-]*)://'  # scheme is validated separately
++        r'(?:[^\s:@/]+(?::[^\s:@/]*)?@)?'  # user:pass authentication
++        r'(?:' + ipv4_re + '|' + ipv6_re + '|' + host_re + ')'
++        r'(?::\d{1,5})?'  # port
++        r'(?:[/?#][^\s]*)?'  # resource path
++        r'\Z', re.IGNORECASE)
++    message = _('Enter a valid URL.')
++    schemes = ['http', 'https', 'ftp', 'ftps']
++    unsafe_chars = frozenset('\t\r\n')
++
++    def __init__(self, schemes=None, **kwargs):
++        super().__init__(**kwargs)
++        if schemes is not None:
++            self.schemes = schemes
++
++    def __call__(self, value):
++        if not isinstance(value, str):
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++        if self.unsafe_chars.intersection(value):
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++        # Check if the scheme is valid.
++        scheme = value.split('://')[0].lower()
++        if scheme not in self.schemes:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++        # Then check full URL
++        try:
++            super().__call__(value)
++        except ValidationError as e:
++            # Trivial case failed. Try for possible IDN domain
++            if value:
++                try:
++                    scheme, netloc, path, query, fragment = urlsplit(value)
++                except ValueError:  # for example, "Invalid IPv6 URL"
++                    raise ValidationError(self.message, code=self.code, params={'value': value})
++                try:
++                    netloc = punycode(netloc)  # IDN -> ACE
++                except UnicodeError:  # invalid domain part
++                    raise e
++                url = urlunsplit((scheme, netloc, path, query, fragment))
++                super().__call__(url)
++            else:
++                raise
++        else:
++            # Now verify IPv6 in the netloc part
++            host_match = re.search(r'^\[(.+)\](?::\d{1,5})?$', urlsplit(value).netloc)
++            if host_match:
++                potential_ip = host_match[1]
++                try:
++                    validate_ipv6_address(potential_ip)
++                except ValidationError:
++                    raise ValidationError(self.message, code=self.code, params={'value': value})
++
++        # The maximum length of a full host name is 253 characters per RFC 1034
++        # section 3.1. It's defined to be 255 bytes or less, but this includes
++        # one byte for the length of the name and one byte for the trailing dot
++        # that's used to indicate absolute names in DNS.
++        if len(urlsplit(value).hostname) > 253:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++
++integer_validator = RegexValidator(
++    _lazy_re_compile(r'^-?\d+\Z'),
++    message=_('Enter a valid integer.'),
++    code='invalid',
++)
++
++
++def validate_integer(value):
++    return integer_validator(value)
++
++
++@deconstructible
++class EmailValidator:
++    message = _('Enter a valid email address.')
++    code = 'invalid'
++    user_regex = _lazy_re_compile(
++        r"(^[-!#$%&'*+/=?^_`{}|~0-9A-Z]+(\.[-!#$%&'*+/=?^_`{}|~0-9A-Z]+)*\Z"  # dot-atom
++        r'|^"([\001-\010\013\014\016-\037!#-\[\]-\177]|\\[\001-\011\013\014\016-\177])*"\Z)',  # quoted-string
++        re.IGNORECASE)
++    domain_regex = _lazy_re_compile(
++        # max length for domain name labels is 63 characters per RFC 1034
++        r'((?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+)(?:[A-Z0-9-]{2,63}(?<!-))\Z',
++        re.IGNORECASE)
++    literal_regex = _lazy_re_compile(
++        # literal form, ipv4 or ipv6 address (SMTP 4.1.3)
++        r'\[([A-F0-9:.]+)\]\Z',
++        re.IGNORECASE)
++    domain_allowlist = ['localhost']
++
++    def __init__(self, message=None, code=None, allowlist=None):
++        if message is not None:
++            self.message = message
++        if code is not None:
++            self.code = code
++        if allowlist is not None:
++            self.domain_allowlist = allowlist
++
++    def __call__(self, value):
++        if not value or '@' not in value:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++        user_part, domain_part = value.rsplit('@', 1)
++
++        if not self.user_regex.match(user_part):
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++        if (domain_part not in self.domain_allowlist and
++                not self.validate_domain_part(domain_part)):
++            # Try for possible IDN domain-part
++            try:
++                domain_part = punycode(domain_part)
++            except UnicodeError:
++                pass
++            else:
++                if self.validate_domain_part(domain_part):
++                    return
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++    def validate_domain_part(self, domain_part):
++        if self.domain_regex.match(domain_part):
++            return True
++
++        literal_match = self.literal_regex.match(domain_part)
++        if literal_match:
++            ip_address = literal_match[1]
++            try:
++                validate_ipv46_address(ip_address)
++                return True
++            except ValidationError:
++                pass
++        return False
++
++    def __eq__(self, other):
++        return (
++            isinstance(other, EmailValidator) and
++            (self.domain_allowlist == other.domain_allowlist) and
++            (self.message == other.message) and
++            (self.code == other.code)
++        )
++
++
++validate_email = EmailValidator()
++
++slug_re = _lazy_re_compile(r'^[-a-zA-Z0-9_]+\Z')
++validate_slug = RegexValidator(
++    slug_re,
++    # Translators: "letters" means latin letters: a-z and A-Z.
++    _('Enter a valid “slug” consisting of letters, numbers, underscores or hyphens.'),
++    'invalid'
++)
++
++slug_unicode_re = _lazy_re_compile(r'^[-\w]+\Z')
++validate_unicode_slug = RegexValidator(
++    slug_unicode_re,
++    _('Enter a valid “slug” consisting of Unicode letters, numbers, underscores, or hyphens.'),
++    'invalid'
++)
++
++
++def validate_ipv4_address(value):
++    try:
++        ipaddress.IPv4Address(value)
++    except ValueError:
++        raise ValidationError(_('Enter a valid IPv4 address.'), code='invalid', params={'value': value})
++    else:
++        # Leading zeros are forbidden to avoid ambiguity with the octal
++        # notation. This restriction is included in Python 3.9.5+.
++        # TODO: Remove when dropping support for PY39.
++        if any(
++            octet != '0' and octet[0] == '0'
++            for octet in value.split('.')
++        ):
++            raise ValidationError(
++                _('Enter a valid IPv4 address.'),
++                code='invalid',
++                params={'value': value},
++            )
++
++
++def validate_ipv6_address(value):
++    if not is_valid_ipv6_address(value):
++        raise ValidationError(_('Enter a valid IPv6 address.'), code='invalid', params={'value': value})
++
++
++def validate_ipv46_address(value):
++    try:
++        validate_ipv4_address(value)
++    except ValidationError:
++        try:
++            validate_ipv6_address(value)
++        except ValidationError:
++            raise ValidationError(_('Enter a valid IPv4 or IPv6 address.'), code='invalid', params={'value': value})
++
++
++ip_address_validator_map = {
++    'both': ([validate_ipv46_address], _('Enter a valid IPv4 or IPv6 address.')),
++    'ipv4': ([validate_ipv4_address], _('Enter a valid IPv4 address.')),
++    'ipv6': ([validate_ipv6_address], _('Enter a valid IPv6 address.')),
++}
++
++
++def ip_address_validators(protocol, unpack_ipv4):
++    """
++    Depending on the given parameters, return the appropriate validators for
++    the GenericIPAddressField.
++    """
++    if protocol != 'both' and unpack_ipv4:
++        raise ValueError(
++            "You can only use `unpack_ipv4` if `protocol` is set to 'both'")
++    try:
++        return ip_address_validator_map[protocol.lower()]
++    except KeyError:
++        raise ValueError("The protocol '%s' is unknown. Supported: %s"
++                         % (protocol, list(ip_address_validator_map)))
++
++
++def int_list_validator(sep=',', message=None, code='invalid', allow_negative=False):
++    regexp = _lazy_re_compile(r'^%(neg)s\d+(?:%(sep)s%(neg)s\d+)*\Z' % {
++        'neg': '(-)?' if allow_negative else '',
++        'sep': re.escape(sep),
++    })
++    return RegexValidator(regexp, message=message, code=code)
++
++
++validate_comma_separated_integer_list = int_list_validator(
++    message=_('Enter only digits separated by commas.'),
++)
++
++
++@deconstructible
++class BaseValidator:
++    message = _('Ensure this value is %(limit_value)s (it is %(show_value)s).')
++    code = 'limit_value'
++
++    def __init__(self, limit_value, message=None):
++        self.limit_value = limit_value
++        if message:
++            self.message = message
++
++    def __call__(self, value):
++        cleaned = self.clean(value)
++        limit_value = self.limit_value() if callable(self.limit_value) else self.limit_value
++        params = {'limit_value': limit_value, 'show_value': cleaned, 'value': value}
++        if self.compare(cleaned, limit_value):
++            raise ValidationError(self.message, code=self.code, params=params)
++
++    def __eq__(self, other):
++        if not isinstance(other, self.__class__):
++            return NotImplemented
++        return (
++            self.limit_value == other.limit_value and
++            self.message == other.message and
++            self.code == other.code
++        )
++
++    def compare(self, a, b):
++        return a is not b
++
++    def clean(self, x):
++        return x
++
++
++@deconstructible
++class MaxValueValidator(BaseValidator):
++    message = _('Ensure this value is less than or equal to %(limit_value)s.')
++    code = 'max_value'
++
++    def compare(self, a, b):
++        return a > b
++
++
++@deconstructible
++class MinValueValidator(BaseValidator):
++    message = _('Ensure this value is greater than or equal to %(limit_value)s.')
++    code = 'min_value'
++
++    def compare(self, a, b):
++        return a < b
++
++
++@deconstructible
++class MinLengthValidator(BaseValidator):
++    message = ngettext_lazy(
++        'Ensure this value has at least %(limit_value)d character (it has %(show_value)d).',
++        'Ensure this value has at least %(limit_value)d characters (it has %(show_value)d).',
++        'limit_value')
++    code = 'min_length'
++
++    def compare(self, a, b):
++        return a < b
++
++    def clean(self, x):
++        return len(x)
++
++
++@deconstructible
++class MaxLengthValidator(BaseValidator):
++    message = ngettext_lazy(
++        'Ensure this value has at most %(limit_value)d character (it has %(show_value)d).',
++        'Ensure this value has at most %(limit_value)d characters (it has %(show_value)d).',
++        'limit_value')
++    code = 'max_length'
++
++    def compare(self, a, b):
++        return a > b
++
++    def clean(self, x):
++        return len(x)
++
++
++@deconstructible
++class DecimalValidator:
++    """
++    Validate that the input does not exceed the maximum number of digits
++    expected, otherwise raise ValidationError.
++    """
++    messages = {
++        'invalid': _('Enter a number.'),
++        'max_digits': ngettext_lazy(
++            'Ensure that there are no more than %(max)s digit in total.',
++            'Ensure that there are no more than %(max)s digits in total.',
++            'max'
++        ),
++        'max_decimal_places': ngettext_lazy(
++            'Ensure that there are no more than %(max)s decimal place.',
++            'Ensure that there are no more than %(max)s decimal places.',
++            'max'
++        ),
++        'max_whole_digits': ngettext_lazy(
++            'Ensure that there are no more than %(max)s digit before the decimal point.',
++            'Ensure that there are no more than %(max)s digits before the decimal point.',
++            'max'
++        ),
++    }
++
++    def __init__(self, max_digits, decimal_places):
++        self.max_digits = max_digits
++        self.decimal_places = decimal_places
++
++    def __call__(self, value):
++        digit_tuple, exponent = value.as_tuple()[1:]
++        if exponent in {'F', 'n', 'N'}:
++            raise ValidationError(self.messages['invalid'], code='invalid', params={'value': value})
++        if exponent >= 0:
++            # A positive exponent adds that many trailing zeros.
++            digits = len(digit_tuple) + exponent
++            decimals = 0
++        else:
++            # If the absolute value of the negative exponent is larger than the
++            # number of digits, then it's the same as the number of digits,
++            # because it'll consume all of the digits in digit_tuple and then
++            # add abs(exponent) - len(digit_tuple) leading zeros after the
++            # decimal point.
++            if abs(exponent) > len(digit_tuple):
++                digits = decimals = abs(exponent)
++            else:
++                digits = len(digit_tuple)
++                decimals = abs(exponent)
++        whole_digits = digits - decimals
++
++        if self.max_digits is not None and digits > self.max_digits:
++            raise ValidationError(
++                self.messages['max_digits'],
++                code='max_digits',
++                params={'max': self.max_digits, 'value': value},
++            )
++        if self.decimal_places is not None and decimals > self.decimal_places:
++            raise ValidationError(
++                self.messages['max_decimal_places'],
++                code='max_decimal_places',
++                params={'max': self.decimal_places, 'value': value},
++            )
++        if (self.max_digits is not None and self.decimal_places is not None and
++                whole_digits > (self.max_digits - self.decimal_places)):
++            raise ValidationError(
++                self.messages['max_whole_digits'],
++                code='max_whole_digits',
++                params={'max': (self.max_digits - self.decimal_places), 'value': value},
++            )
++
++    def __eq__(self, other):
++        return (
++            isinstance(other, self.__class__) and
++            self.max_digits == other.max_digits and
++            self.decimal_places == other.decimal_places
++        )
++
++
++@deconstructible
++class FileExtensionValidator:
++    message = _(
++        'File extension “%(extension)s” is not allowed. '
++        'Allowed extensions are: %(allowed_extensions)s.'
++    )
++    code = 'invalid_extension'
++
++    def __init__(self, allowed_extensions=None, message=None, code=None):
++        if allowed_extensions is not None:
++            allowed_extensions = [allowed_extension.lower() for allowed_extension in allowed_extensions]
++        self.allowed_extensions = allowed_extensions
++        if message is not None:
++            self.message = message
++        if code is not None:
++            self.code = code
++
++    def __call__(self, value):
++        extension = Path(value.name).suffix[1:].lower()
++        if self.allowed_extensions is not None and extension not in self.allowed_extensions:
++            raise ValidationError(
++                self.message,
++                code=self.code,
++                params={
++                    'extension': extension,
++                    'allowed_extensions': ', '.join(self.allowed_extensions),
++                    'value': value,
++                }
++            )
++
++    def __eq__(self, other):
++        return (
++            isinstance(other, self.__class__) and
++            self.allowed_extensions == other.allowed_extensions and
++            self.message == other.message and
++            self.code == other.code
++        )
++
++
++def get_available_image_extensions():
++    try:
++        from PIL import Image
++    except ImportError:
++        return []
++    else:
++        Image.init()
++        return [ext.lower()[1:] for ext in Image.EXTENSION]
++
++
++def validate_image_file_extension(value):
++    return FileExtensionValidator(allowed_extensions=get_available_image_extensions())(value)
++
++
++@deconstructible
++class ProhibitNullCharactersValidator:
++    """Validate that the string doesn't contain the null character."""
++    message = _('Null characters are not allowed.')
++    code = 'null_characters_not_allowed'
++
++    def __init__(self, message=None, code=None):
++        if message is not None:
++            self.message = message
++        if code is not None:
++            self.code = code
++
++    def __call__(self, value):
++        if '\x00' in str(value):
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++    def __eq__(self, other):
++        return (
++            isinstance(other, self.__class__) and
++            self.message == other.message and
++            self.code == other.code
++        )
+diff --git a/find_problematic_input.py b/find_problematic_input.py
+new file mode 100644
+index 0000000000..66426fd415
+--- /dev/null
++++ b/find_problematic_input.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import re
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.validators import URLValidator
++from urllib.parse import urlsplit
++
++def test_regex_vs_urlsplit():
++    """Find inputs that pass regex but fail urlsplit"""
++    
++    # Get the URLValidator regex
++    validator = URLValidator()
++    regex = validator.regex
++    
++    # Test cases that might pass regex but fail urlsplit
++    test_cases = [
++        'http://[::1',  # Incomplete IPv6
++        'http://[::1::2]',  # Invalid IPv6
++        'http://[invalid:ipv6:address]',  # Invalid IPv6
++        'http://[::1::]',  # Invalid IPv6
++        'http://[2001:db8::1::2]',  # Invalid IPv6 with double ::
++    ]
++    
++    for test_url in test_cases:
++        print(f"\nTesting: {test_url}")
++        
++        # Test regex match
++        regex_match = regex.search(test_url)
++        print(f"Regex match: {bool(regex_match)}")
++        
++        if regex_match:
++            # Test urlsplit
++            try:
++                result = urlsplit(test_url)
++                print(f"urlsplit success: {result}")
++                print(f"netloc: '{result.netloc}'")
++            except ValueError as e:
++                print(f"urlsplit ValueError: {e}")
++                
++                # Test URLValidator
++                try:
++                    validator(test_url)
++                    print("URLValidator passed")
++                except Exception as e:
++                    print(f"URLValidator exception: {type(e).__name__}: {e}")
++
++if __name__ == '__main__':
++    test_regex_vs_urlsplit()
+diff --git a/fix_validators.py b/fix_validators.py
+new file mode 100644
+index 0000000000..75322632df
+--- /dev/null
++++ b/fix_validators.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python3
++
++# Read the original file
++with open('django/core/validators.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the problematic line
++old_line = "            host_match = re.search(r'^\[(.+)\](?::\d{1,5})?$', urlsplit(value).netloc)"
++new_lines = """            try:
++                host_match = re.search(r'^\[(.+)\](?::\d{1,5})?$', urlsplit(value).netloc)
++            except ValueError:
++                raise ValidationError(self.message, code=self.code, params={'value': value})"""
++
++content = content.replace(old_line, new_lines)
++
++# Also need to fix the hostname length check at the end
++old_hostname_line = "        if len(urlsplit(value).hostname) > 253:"
++new_hostname_lines = """        try:
++            hostname_len = len(urlsplit(value).hostname) if urlsplit(value).hostname else 0
++        except ValueError:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++        if hostname_len > 253:"""
++
++content = content.replace(old_hostname_line, new_hostname_lines)
++
++# Write the modified content back
++with open('django/core/validators.py', 'w') as f:
++    f.write(content)
++
++print("Fixed django/core/validators.py")
+diff --git a/fix_validators_careful.py b/fix_validators_careful.py
+new file mode 100644
+index 0000000000..aa79789367
+--- /dev/null
++++ b/fix_validators_careful.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++
++# Read the original file
++with open('django/core/validators.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line with the problematic urlsplit call
++for i, line in enumerate(lines):
++    if "host_match = re.search(r'^\\[(.+)\\](?::\\d{1,5})?$', urlsplit(value).netloc)" in line:
++        # Replace this line with a try-except block
++        indent = len(line) - len(line.lstrip())
++        space = ' ' * indent
++        lines[i] = f"{space}try:\n"
++        lines.insert(i+1, f"{space}    host_match = re.search(r'^\\[(.+)\\](?::\\d{{1,5}})?$', urlsplit(value).netloc)\n")
++        lines.insert(i+2, f"{space}except ValueError:\n")
++        lines.insert(i+3, f"{space}    raise ValidationError(self.message, code=self.code, params={{'value': value}})\n")
++        break
++
++# Find the hostname length check line
++for i, line in enumerate(lines):
++    if "if len(urlsplit(value).hostname) > 253:" in line:
++        # Replace with try-except block
++        indent = len(line) - len(line.lstrip())
++        space = ' ' * indent
++        lines[i] = f"{space}try:\n"
++        lines.insert(i+1, f"{space}    hostname_len = len(urlsplit(value).hostname) if urlsplit(value).hostname else 0\n")
++        lines.insert(i+2, f"{space}except ValueError:\n")
++        lines.insert(i+3, f"{space}    raise ValidationError(self.message, code=self.code, params={{'value': value}})\n")
++        lines.insert(i+4, f"{space}if hostname_len > 253:\n")
++        break
++
++# Write the modified content back
++with open('django/core/validators.py', 'w') as f:
++    f.writelines(lines)
++
++print("Fixed django/core/validators.py")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..9f22fdefbb
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++
++def test_url_field_issue():
++    """Test the URLField issue described in the PR"""
++    try:
++        result = forms.URLField().clean('////]@N.AN')
++        print(f"Unexpected success: {result}")
++    except forms.ValidationError as e:
++        print(f"Expected ValidationError: {e}")
++    except ValueError as e:
++        print(f"Problematic ValueError: {e}")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == '__main__':
++    test_url_field_issue()
+diff --git a/test_else_block.py b/test_else_block.py
+new file mode 100644
+index 0000000000..61fb63a6b0
+--- /dev/null
++++ b/test_else_block.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.validators import URLValidator, RegexValidator
++from urllib.parse import urlsplit
++
++class DebugURLValidator(URLValidator):
++    """URLValidator with debug output to trace execution path"""
++    
++    def __call__(self, value):
++        print(f"URLValidator called with: {repr(value)}")
++        
++        if not isinstance(value, str):
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++        if self.unsafe_chars.intersection(value):
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++        # Check if the scheme is valid.
++        scheme = value.split('://')[0].lower()
++        if scheme not in self.schemes:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++        print("About to call super().__call__(value)")
++        # Then check full URL
++        try:
++            super().__call__(value)
++            print("super().__call__(value) succeeded - entering else block")
++        except ValidationError as e:
++            print("super().__call__(value) failed - entering except block")
++            # Trivial case failed. Try for possible IDN domain
++            if value:
++                try:
++                    scheme, netloc, path, query, fragment = urlsplit(value)
++                    print(f"urlsplit in except block succeeded: netloc='{netloc}'")
++                except ValueError:  # for example, "Invalid IPv6 URL"
++                    print("urlsplit in except block failed with ValueError")
++                    raise ValidationError(self.message, code=self.code, params={'value': value})
++                try:
++                    netloc = punycode(netloc)  # IDN -> ACE
++                except UnicodeError:  # invalid domain part
++                    raise e
++                url = urlunsplit((scheme, netloc, path, query, fragment))
++                super().__call__(url)
++            else:
++                raise
++        else:
++            print("In else block - about to call urlsplit(value).netloc")
++            # Now verify IPv6 in the netloc part
++            try:
++                netloc = urlsplit(value).netloc  # This is line 130!
++                print(f"urlsplit in else block succeeded: netloc='{netloc}'")
++                host_match = re.search(r'^\[(.+)\](?::\d{1,5})?$', netloc)
++                if host_match:
++                    potential_ip = host_match[1]
++                    try:
++                        validate_ipv6_address(potential_ip)
++                    except ValidationError:
++                        raise ValidationError(self.message, code=self.code, params={'value': value})
++            except ValueError as e:
++                print(f"VULNERABILITY: urlsplit in else block failed with ValueError: {e}")
++                raise  # This would be the uncaught ValueError!
++
++        # The maximum length of a full host name is 253 characters per RFC 1034
++        if len(urlsplit(value).hostname) > 253:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++
++def test_else_block_vulnerability():
++    """Test for the else block vulnerability"""
++    
++    validator = DebugURLValidator()
++    
++    # Try some URLs that might pass regex but fail in else block
++    test_cases = [
++        'http://example.com',  # Should work fine
++        'http://[::1]',  # Valid IPv6
++        'http://[2001:db8::1]',  # Valid IPv6
++    ]
++    
++    for test_case in test_cases:
++        print(f"\n{'='*50}")
++        print(f"Testing: {repr(test_case)}")
++        print('='*50)
++        
++        try:
++            validator(test_case)
++            print("URLValidator passed")
++        except Exception as e:
++            print(f"URLValidator raised {type(e).__name__}: {e}")
++
++if __name__ == '__main__':
++    test_else_block_vulnerability()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..f098b8d9e5
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++from urllib.parse import urlsplit
++
++def test_original_issue():
++    """Test the original issue from the PR"""
++    print("Testing original issue: forms.URLField().clean('////]@N.AN')")
++    
++    try:
++        result = forms.URLField().clean('////]@N.AN')
++        print(f"Unexpected success: {result}")
++    except ValidationError as e:
++        print(f"✓ Expected ValidationError: {e}")
++    except ValueError as e:
++        print(f"✗ Still getting ValueError: {e}")
++        return False
++    except Exception as e:
++        print(f"✗ Unexpected exception {type(e).__name__}: {e}")
++        return False
++    
++    return True
++
++def test_urlsplit_edge_cases():
++    """Test various edge cases that might cause urlsplit to raise ValueError"""
++    
++    validator = URLValidator()
++    
++    # Cases that are known to cause urlsplit ValueError
++    edge_cases = [
++        'http://[',
++        'http://]', 
++        'http://[::1',
++        'http://::1]',
++        'http://[::1:',
++        'http://[::1::',
++    ]
++    
++    print("\nTesting edge cases that cause urlsplit ValueError:")
++    all_passed = True
++    
++    for test_case in edge_cases:
++        print(f"Testing: {repr(test_case)}")
++        
++        try:
++            validator(test_case)
++            print(f"  ✓ ValidationError (as expected)")
++        except ValidationError:
++            print(f"  ✓ ValidationError (as expected)")
++        except ValueError as e:
++            print(f"  ✗ Still getting ValueError: {e}")
++            all_passed = False
++        except Exception as e:
++            print(f"  ✗ Unexpected exception {type(e).__name__}: {e}")
++            all_passed = False
++    
++    return all_passed
++
++def test_normal_cases():
++    """Test that normal cases still work"""
++    
++    validator = URLValidator()
++    
++    valid_cases = [
++        'http://example.com',
++        'https://www.example.com',
++        'http://[::1]',
++        'http://[2001:db8::1]',
++        'ftp://files.example.com/path',
++    ]
++    
++    invalid_cases = [
++        'not-a-url',
++        'http://',
++        'http://.',
++        'http://..',
++    ]
++    
++    print("\nTesting normal valid cases:")
++    all_passed = True
++    
++    for test_case in valid_cases:
++        try:
++            validator(test_case)
++            print(f"  ✓ {test_case} - passed")
++        except Exception as e:
++            print(f"  ✗ {test_case} - failed: {type(e).__name__}: {e}")
++            all_passed = False
++    
++    print("\nTesting normal invalid cases:")
++    
++    for test_case in invalid_cases:
++        try:
++            validator(test_case)
++            print(f"  ✗ {test_case} - should have failed")
++            all_passed = False
++        except ValidationError:
++            print(f"  ✓ {test_case} - correctly rejected")
++        except Exception as e:
++            print(f"  ✗ {test_case} - wrong exception: {type(e).__name__}: {e}")
++            all_passed = False
++    
++    return all_passed
++
++def main():
++    print("Testing URLField ValueError fix")
++    print("=" * 50)
++    
++    test1_passed = test_original_issue()
++    test2_passed = test_urlsplit_edge_cases()
++    test3_passed = test_normal_cases()
++    
++    print("\n" + "=" * 50)
++    if test1_passed and test2_passed and test3_passed:
++        print("✓ All tests passed! The fix is working correctly.")
++        return True
++    else:
++        print("✗ Some tests failed.")
++        return False
++
++if __name__ == '__main__':
++    success = main()
++    sys.exit(0 if success else 1)
+diff --git a/test_forms_urlfield.py b/test_forms_urlfield.py
+new file mode 100644
+index 0000000000..3bc3435286
+--- /dev/null
++++ b/test_forms_urlfield.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.core.exceptions import ValidationError
++
++def test_forms_urlfield():
++    """Test forms.URLField with various inputs"""
++    
++    field = forms.URLField()
++    
++    # Test cases that might cause ValueError
++    test_cases = [
++        '////]@N.AN',  # Original issue
++        'http://[',
++        'http://]',
++        'http://[::1',
++        'http://::1]',
++        'http://[::1:',
++        'http://[::1::',
++    ]
++    
++    print("Testing forms.URLField with problematic inputs:")
++    all_passed = True
++    
++    for test_case in test_cases:
++        print(f"Testing: {repr(test_case)}")
++        
++        try:
++            result = field.clean(test_case)
++            print(f"  ✗ Unexpected success: {result}")
++            all_passed = False
++        except ValidationError as e:
++            print(f"  ✓ Expected ValidationError: {e}")
++        except ValueError as e:
++            print(f"  ✗ Still getting ValueError: {e}")
++            all_passed = False
++        except Exception as e:
++            print(f"  ✗ Unexpected exception {type(e).__name__}: {e}")
++            all_passed = False
++    
++    # Test some valid cases
++    valid_cases = [
++        'http://example.com',
++        'https://www.example.com/path?query=value',
++        'http://[::1]:8080/path',
++    ]
++    
++    print("\nTesting forms.URLField with valid inputs:")
++    
++    for test_case in valid_cases:
++        try:
++            result = field.clean(test_case)
++            print(f"  ✓ {test_case} -> {result}")
++        except Exception as e:
++            print(f"  ✗ {test_case} failed: {type(e).__name__}: {e}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == '__main__':
++    success = test_forms_urlfield()
++    if success:
++        print("\n✓ All forms.URLField tests passed!")
++    else:
++        print("\n✗ Some forms.URLField tests failed!")
++    sys.exit(0 if success else 1)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..82645335d1
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++"""
++Test the exact scenario described in the PR:
++forms.URLField( ).clean('////]@N.AN') should raise ValidationError, not ValueError
++"""
++
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.core.exceptions import ValidationError
++
++def test_pr_scenario():
++    """Test the exact scenario from the PR description"""
++    
++    print("Testing PR scenario: forms.URLField().clean('////]@N.AN')")
++    print("Expected: ValidationError")
++    print("Should NOT get: ValueError: Invalid IPv6 URL")
++    print()
++    
++    try:
++        result = forms.URLField().clean('////]@N.AN')
++        print(f"❌ UNEXPECTED: The validation passed and returned: {result}")
++        print("   This should have raised a ValidationError!")
++        return False
++        
++    except ValidationError as e:
++        print(f"✅ SUCCESS: Got expected ValidationError: {e}")
++        print("   The ValueError has been properly converted to ValidationError!")
++        return True
++        
++    except ValueError as e:
++        print(f"❌ FAILURE: Still getting ValueError: {e}")
++        print("   The fix did not work - ValueError was not caught and converted!")
++        return False
++        
++    except Exception as e:
++        print(f"❌ UNEXPECTED: Got unexpected exception {type(e).__name__}: {e}")
++        return False
++
++if __name__ == '__main__':
++    success = test_pr_scenario()
++    
++    print()
++    if success:
++        print("🎉 PR ISSUE RESOLVED! The fix is working correctly.")
++    else:
++        print("💥 PR ISSUE NOT RESOLVED! The fix needs more work.")
++    
++    sys.exit(0 if success else 1)
+diff --git a/test_specific_case.py b/test_specific_case.py
+new file mode 100644
+index 0000000000..90ceb59a90
+--- /dev/null
++++ b/test_specific_case.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.validators import URLValidator
++from urllib.parse import urlsplit
++
++def test_urlsplit_issue():
++    """Test urlsplit with the problematic input"""
++    test_url = '////]@N.AN'
++    print(f"Testing urlsplit with: {test_url}")
++    
++    try:
++        result = urlsplit(test_url)
++        print(f"urlsplit result: {result}")
++        print(f"netloc: {result.netloc}")
++    except ValueError as e:
++        print(f"ValueError from urlsplit: {e}")
++    
++    # Test URLValidator
++    validator = URLValidator()
++    try:
++        validator(test_url)
++        print("URLValidator passed")
++    except Exception as e:
++        print(f"URLValidator exception: {type(e).__name__}: {e}")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == '__main__':
++    test_urlsplit_issue()
+diff --git a/test_urlsplit_edge_cases.py b/test_urlsplit_edge_cases.py
+new file mode 100644
+index 0000000000..6f2084a96a
+--- /dev/null
++++ b/test_urlsplit_edge_cases.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++import sys
++from urllib.parse import urlsplit
++
++def test_urlsplit_edge_cases():
++    """Test various edge cases that might cause urlsplit to raise ValueError"""
++    
++    edge_cases = [
++        'http://[',  # Incomplete bracket
++        'http://]',  # Closing bracket without opening
++        'http://[::1',  # Incomplete IPv6
++        'http://::1]',  # IPv6 without opening bracket
++        'http://[::1:',  # Incomplete IPv6 with colon
++        'http://[::1::',  # Incomplete IPv6 with double colon
++        'http://[::1::2::3]',  # Too many double colons
++        'http://[gggg::1]',  # Invalid hex in IPv6
++        'http://[::1:2:3:4:5:6:7:8:9]',  # Too many groups
++        'http://[2001:db8::1::2::3]',  # Multiple double colons
++        'http://[::ffff:192.0.2.1.1]',  # Invalid IPv4 in IPv6
++        'http://[::ffff:999.999.999.999]',  # Invalid IPv4 octets
++        '////]@N.AN',  # Original test case
++        'http://[' + 'a' * 1000 + ']',  # Very long content in brackets
++    ]
++    
++    for test_case in edge_cases:
++        print(f"\nTesting: {repr(test_case)}")
++        try:
++            result = urlsplit(test_case)
++            print(f"Success: {result}")
++        except ValueError as e:
++            print(f"ValueError: {e}")
++        except Exception as e:
++            print(f"Other exception {type(e).__name__}: {e}")
++
++if __name__ == '__main__':
++    test_urlsplit_edge_cases()
+diff --git a/test_vulnerability.py b/test_vulnerability.py
+new file mode 100644
+index 0000000000..aaf6528050
+--- /dev/null
++++ b/test_vulnerability.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add the current directory to Python path to import django
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure Django if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.validators import URLValidator
++from urllib.parse import urlsplit
++
++def test_vulnerability():
++    """Test cases that might pass regex but fail in the else block"""
++    
++    validator = URLValidator()
++    
++    # Cases that cause urlsplit to raise ValueError
++    test_cases = [
++        'http://[',
++        'http://]', 
++        'http://[::1',
++        'http://::1]',
++        'http://[::1:',
++        'http://[::1::',
++    ]
++    
++    for test_case in test_cases:
++        print(f"\nTesting: {repr(test_case)}")
++        
++        # Check if it passes the regex
++        regex_match = validator.regex.search(test_case)
++        print(f"Regex match: {bool(regex_match)}")
++        
++        if regex_match:
++            print("This case passes regex - potential vulnerability!")
++            
++        # Test the validator
++        try:
++            validator(test_case)
++            print("URLValidator passed")
++        except ValueError as e:
++            print(f"VULNERABILITY: URLValidator raised ValueError: {e}")
++            import traceback
++            traceback.print_exc()
++        except Exception as e:
++            print(f"URLValidator raised {type(e).__name__}: {e}")
++
++if __name__ == '__main__':
++    test_vulnerability()

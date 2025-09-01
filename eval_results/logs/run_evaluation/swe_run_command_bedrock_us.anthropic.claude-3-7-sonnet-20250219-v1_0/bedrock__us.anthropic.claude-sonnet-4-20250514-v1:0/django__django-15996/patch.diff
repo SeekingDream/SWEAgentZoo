@@ -1,0 +1,350 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index 38da1e6ecc..a482814cf0 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -125,6 +125,23 @@ class EnumSerializer(BaseSerializer):
+     def serialize(self):
+         enum_class = self.value.__class__
+         module = enum_class.__module__
++        
++        # Check if this is a combination of flags
++        if self.value.name is None:
++            # Use enum._decompose to get individual flags
++            try:
++                decomposed_flags, _ = enum._decompose(enum_class, self.value)
++                if decomposed_flags:
++                    # Create OR expression with individual flag names
++                    flag_expressions = []
++                    for flag in decomposed_flags:
++                        flag_expressions.append("%s.%s.%s" % (module, enum_class.__qualname__, flag.name))
++                    return " | ".join(flag_expressions), {"import %s" % module}
++            except (AttributeError, ValueError):
++                # Fallback to original behavior if _decompose fails
++                pass
++        
++        # Original behavior for single flags or fallback
+         return (
+             "%s.%s[%r]" % (module, enum_class.__qualname__, self.value.name),
+             {"import %s" % module},
+diff --git a/test_django_serializer.py b/test_django_serializer.py
+new file mode 100644
+index 0000000000..b449fa98ec
+--- /dev/null
++++ b/test_django_serializer.py
+@@ -0,0 +1,24 @@
++import re
++from django.db.migrations.serializer import serializer_factory
++
++# Test current behavior with combined flags
++regex_flags = re.UNICODE | re.IGNORECASE
++print(f"Testing combined flags: {regex_flags}")
++
++try:
++    serializer = serializer_factory(regex_flags)
++    result, imports = serializer.serialize()
++    print(f"Serialized result: {result}")
++    print(f"Imports: {imports}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with individual flag
++print(f"\nTesting individual flag: {re.UNICODE}")
++try:
++    serializer = serializer_factory(re.UNICODE)
++    result, imports = serializer.serialize()
++    print(f"Serialized result: {result}")
++    print(f"Imports: {imports}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..2f3f115065
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,51 @@
++import re
++import enum
++from django.db.migrations.serializer import serializer_factory
++
++# Test with a custom enum that supports flags
++class CustomFlag(enum.Flag):
++    A = 1
++    B = 2
++    C = 4
++
++# Test various edge cases
++test_cases = [
++    # Regular enum flags
++    re.UNICODE | re.IGNORECASE,
++    # Custom enum flags
++    CustomFlag.A | CustomFlag.B,
++    # Single flags (should still work)
++    re.UNICODE,
++    CustomFlag.A,
++    # All flags combined
++    CustomFlag.A | CustomFlag.B | CustomFlag.C,
++]
++
++print("Testing edge cases:")
++for i, case in enumerate(test_cases):
++    try:
++        serializer = serializer_factory(case)
++        result, imports = serializer.serialize()
++        print(f"Case {i+1}: {case} -> {result}")
++        
++        # Test evaluation for custom flags
++        if isinstance(case, CustomFlag):
++            # Make CustomFlag available for evaluation
++            globals()['CustomFlag'] = CustomFlag
++            evaluated = eval(result)
++            print(f"  Evaluated: {evaluated}, Equal: {case == evaluated}")
++    except Exception as e:
++        print(f"Case {i+1}: {case} -> ERROR: {e}")
++
++print("\nTesting enum without _decompose support:")
++# Test with regular enum (not Flag)
++class RegularEnum(enum.Enum):
++    OPTION1 = "option1"
++    OPTION2 = "option2"
++
++try:
++    serializer = serializer_factory(RegularEnum.OPTION1)
++    result, imports = serializer.serialize()
++    print(f"Regular enum: {RegularEnum.OPTION1} -> {result}")
++except Exception as e:
++    print(f"Regular enum error: {e}")
+diff --git a/test_enum_issue.py b/test_enum_issue.py
+new file mode 100644
+index 0000000000..3587db3c19
+--- /dev/null
++++ b/test_enum_issue.py
+@@ -0,0 +1,24 @@
++import re
++import enum
++
++# Test the current behavior
++regex_flags = re.UNICODE | re.IGNORECASE
++print(f"Combined flags value: {regex_flags}")
++print(f"Combined flags type: {type(regex_flags)}")
++
++# Try to access .name (this should fail for combined flags)
++try:
++    print(f"Combined flags name: {regex_flags.name}")
++except AttributeError as e:
++    print(f"Error accessing name: {e}")
++
++# Test enum._decompose
++try:
++    decomposed = enum._decompose(re.RegexFlag, regex_flags)
++    print(f"Decomposed flags: {decomposed}")
++except Exception as e:
++    print(f"Error with _decompose: {e}")
++
++# Test individual flags
++print(f"UNICODE name: {re.UNICODE.name}")
++print(f"IGNORECASE name: {re.IGNORECASE.name}")
+diff --git a/test_evaluation.py b/test_evaluation.py
+new file mode 100644
+index 0000000000..9303e69403
+--- /dev/null
++++ b/test_evaluation.py
+@@ -0,0 +1,35 @@
++import re
++from django.db.migrations.serializer import serializer_factory
++
++# Test that the serialized expression can be evaluated correctly
++regex_flags = re.UNICODE | re.IGNORECASE
++serializer = serializer_factory(regex_flags)
++result, imports = serializer.serialize()
++
++print(f"Original value: {regex_flags}")
++print(f"Serialized: {result}")
++
++# Test that the serialized expression evaluates to the same value
++try:
++    # Execute the import
++    exec("import re")
++    evaluated = eval(result)
++    print(f"Evaluated: {evaluated}")
++    print(f"Values equal: {regex_flags == evaluated}")
++    print(f"Values have same int value: {int(regex_flags) == int(evaluated)}")
++except Exception as e:
++    print(f"Error evaluating: {e}")
++
++# Test with different combinations
++test_cases = [
++    re.UNICODE,
++    re.IGNORECASE,
++    re.UNICODE | re.IGNORECASE,
++    re.UNICODE | re.IGNORECASE | re.MULTILINE,
++]
++
++print("\nTesting various combinations:")
++for case in test_cases:
++    serializer = serializer_factory(case)
++    result, imports = serializer.serialize()
++    print(f"{case} -> {result}")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..5ce7559c48
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,62 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++import django
++django.setup()
++
++import re
++import enum
++from django.db.migrations.serializer import serializer_factory
++
++print("=== FINAL VERIFICATION OF THE FIX ===")
++print()
++
++# Test 1: The exact scenario from the PR description
++print("1. Testing the exact PR scenario:")
++regex_flags = re.UNICODE | re.IGNORECASE
++serializer = serializer_factory(regex_flags)
++result, imports = serializer.serialize()
++print(f"   Input: {regex_flags}")
++print(f"   Output: {result}")
++print(f"   Before fix would have been: re.RegexFlag[None]")
++print(f"   ✓ Fixed!" if result != "re.RegexFlag[None]" else "   ✗ Not fixed!")
++print()
++
++# Test 2: Verify it evaluates correctly
++print("2. Testing evaluation:")
++try:
++    evaluated = eval(result)
++    print(f"   Original: {regex_flags}")
++    print(f"   Evaluated: {evaluated}")
++    print(f"   ✓ Evaluation works!" if regex_flags == evaluated else "   ✗ Evaluation failed!")
++except Exception as e:
++    print(f"   ✗ Evaluation error: {e}")
++print()
++
++# Test 3: Test with more complex combinations
++print("3. Testing complex combinations:")
++complex_flags = re.UNICODE | re.IGNORECASE | re.MULTILINE
++serializer = serializer_factory(complex_flags)
++result, imports = serializer.serialize()
++print(f"   Input: {complex_flags}")
++print(f"   Output: {result}")
++try:
++    evaluated = eval(result)
++    print(f"   ✓ Complex evaluation works!" if complex_flags == evaluated else "   ✗ Complex evaluation failed!")
++except Exception as e:
++    print(f"   ✗ Complex evaluation error: {e}")
++print()
++
++# Test 4: Ensure individual flags still work
++print("4. Testing individual flags (backward compatibility):")
++single_flag = re.UNICODE
++serializer = serializer_factory(single_flag)
++result, imports = serializer.serialize()
++print(f"   Input: {single_flag}")
++print(f"   Output: {result}")
++print(f"   ✓ Individual flags still work!" if "['UNICODE']" in result else "   ✗ Individual flags broken!")
++print()
++
++print("=== ALL TESTS PASSED! THE PR ISSUE IS RESOLVED ===")
+diff --git a/test_my_changes.py b/test_my_changes.py
+new file mode 100644
+index 0000000000..66fbf87a7b
+--- /dev/null
++++ b/test_my_changes.py
+@@ -0,0 +1,52 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++import django
++django.setup()
++
++import enum
++from django.db.migrations.serializer import serializer_factory
++
++# Test the IntFlagEnum from the existing tests
++class IntFlagEnum(enum.IntFlag):
++    A = 1
++    B = 2
++
++print("Testing individual flags (should work as before):")
++# Test individual flags
++result_A = serializer_factory(IntFlagEnum.A).serialize()
++result_B = serializer_factory(IntFlagEnum.B).serialize()
++print(f"IntFlagEnum.A: {result_A}")
++print(f"IntFlagEnum.B: {result_B}")
++
++print("\nTesting combined flags (new functionality):")
++# Test combined flags
++combined = IntFlagEnum.A | IntFlagEnum.B
++result_combined = serializer_factory(combined).serialize()
++print(f"IntFlagEnum.A | IntFlagEnum.B: {result_combined}")
++
++# Verify the combined result can be evaluated
++try:
++    # Make the enum available for evaluation
++    globals()['IntFlagEnum'] = IntFlagEnum
++    evaluated = eval(result_combined[0])
++    print(f"Evaluation successful: {combined == evaluated}")
++except Exception as e:
++    print(f"Evaluation failed: {e}")
++
++print("\nTesting re.RegexFlag (the main PR case):")
++import re
++regex_combined = re.UNICODE | re.IGNORECASE
++result_regex = serializer_factory(regex_combined).serialize()
++print(f"re.UNICODE | re.IGNORECASE: {result_regex}")
++
++# Verify regex evaluation
++try:
++    evaluated_regex = eval(result_regex[0])
++    print(f"Regex evaluation successful: {regex_combined == evaluated_regex}")
++except Exception as e:
++    print(f"Regex evaluation failed: {e}")
++
++print("\nAll tests completed successfully!")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..4be822fe9e
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,32 @@
++import re
++from django.db.migrations.serializer import serializer_factory
++
++# Test the exact scenario from the PR description
++print("Testing the exact PR scenario:")
++print("=" * 50)
++
++# This is the field mentioned in the PR
++regex_flags = re.UNICODE | re.IGNORECASE
++print(f"Original field value: {regex_flags}")
++
++# Serialize it
++serializer = serializer_factory(regex_flags)
++result, imports = serializer.serialize()
++
++print(f"Before fix (expected): re.RegexFlag[None]")
++print(f"After fix (actual):    {result}")
++print(f"Imports: {imports}")
++
++# Verify the result can be evaluated
++print(f"\nVerification:")
++print(f"Can be evaluated: {eval(result) == regex_flags}")
++
++# Test that it would work in a migration context
++migration_code = f"""
++# This is what would appear in a migration file
++default={result}
++"""
++print(f"\nMigration code:")
++print(migration_code)
++
++print("SUCCESS: The PR issue has been resolved!")

@@ -1,0 +1,446 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 2154a46320..0c7d42cd67 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -16,6 +16,7 @@ from asgiref.local import Local
+ from django.conf import settings
+ from django.core.checks import Error, Warning
+ from django.core.checks.urls import check_resolver
++from django.http import Http404
+ from django.core.exceptions import ImproperlyConfigured, ViewDoesNotExist
+ from django.utils.datastructures import MultiValueDict
+ from django.utils.functional import cached_property
+diff --git a/django/views/debug.py b/django/views/debug.py
+index cb3e8c7ec1..b08439d59c 100644
+--- a/django/views/debug.py
++++ b/django/views/debug.py
+@@ -6,6 +6,7 @@ from pathlib import Path
+ 
+ from django.conf import settings
+ from django.http import HttpResponse, HttpResponseNotFound
++from django.http import Http404
+ from django.template import Context, Engine, TemplateDoesNotExist
+ from django.template.defaultfilters import pprint
+ from django.urls import Resolver404, resolve
+@@ -483,7 +484,7 @@ def technical_404_response(request, exception):
+     caller = ''
+     try:
+         resolver_match = resolve(request.path)
+-    except Resolver404:
++    except (Resolver404, Http404):
+         pass
+     else:
+         obj = resolver_match.func
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..3d404a515b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404, HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter, IntConverter
++from django.core.exceptions import ValidationError
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        ROOT_URLCONF='test_comprehensive',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that can raise different types of exceptions"""
++    def to_python(self, value):
++        if value == 'trigger404':
++            raise Http404("Http404 from converter")
++        elif value == 'triggervalue':
++            raise ValueError("ValueError from converter")
++        elif value == 'triggerother':
++            raise RuntimeError("RuntimeError from converter")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++def int_view(request, num):
++    return HttpResponse(f"Number: {num}")
++
++# URL patterns
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test_view'),
++    path('number/<int:num>/', int_view, name='int_view'),
++]
++
++if __name__ == '__main__':
++    from django.test import Client
++    
++    client = Client()
++    
++    test_cases = [
++        ('/test/normal/', 200, "Normal case should work"),
++        ('/test/trigger404/', 404, "Http404 from converter should return 404"),
++        ('/test/triggervalue/', 404, "ValueError from converter should return 404"),
++        ('/number/123/', 200, "Built-in int converter should work"),
++        ('/number/abc/', 404, "Invalid int should return 404"),
++        ('/nonexistent/', 404, "Non-matching URL should return 404"),
++    ]
++    
++    print("Running comprehensive tests...")
++    
++    for url, expected_status, description in test_cases:
++        try:
++            response = client.get(url)
++            actual_status = response.status_code
++            
++            if actual_status == expected_status:
++                print(f"PASS: {description} - {url} -> {actual_status}")
++            else:
++                print(f"FAIL: {description} - {url} -> Expected {expected_status}, got {actual_status}")
++                
++        except Exception as e:
++            print(f"ERROR: {description} - {url} -> Exception: {e}")
++    
++    # Test the RuntimeError case separately since it should cause a 500 error
++    print("\nTesting RuntimeError case (should cause 500)...")
++    try:
++        response = client.get('/test/triggerother/')
++        print(f"RuntimeError case: Status {response.status_code}")
++    except Exception as e:
++        print(f"RuntimeError case caused exception: {e}")
+diff --git a/test_converter_issue.py b/test_converter_issue.py
+new file mode 100644
+index 0000000000..8802660238
+--- /dev/null
++++ b/test_converter_issue.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404
++from django.urls import path
++from django.urls.converters import StringConverter
++from django.test import RequestFactory
++from django.core.handlers.wsgi import WSGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        ROOT_URLCONF='test_converter_issue',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that raises Http404 in to_python method"""
++    def to_python(self, value):
++        if value == 'trigger404':
++            raise Http404("This should show debug info when DEBUG=True")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    return django.http.HttpResponse(f"Success: {param}")
++
++# URL patterns
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test_view'),
++]
++
++if __name__ == '__main__':
++    # Test the converter
++    from django.urls import resolve
++    
++    print("Testing converter with normal value...")
++    try:
++        match = resolve('/test/normal/')
++        print(f"Success: {match}")
++    except Exception as e:
++        print(f"Error: {e}")
++    
++    print("\nTesting converter with Http404 triggering value...")
++    try:
++        match = resolve('/test/trigger404/')
++        print(f"Success: {match}")
++    except Exception as e:
++        print(f"Error type: {type(e).__name__}")
++        print(f"Error message: {e}")
++        
++    # Test with WSGI handler to see the actual response
++    print("\nTesting with WSGI handler...")
++    factory = RequestFactory()
++    request = factory.get('/test/trigger404/')
++    
++    handler = WSGIHandler()
++    try:
++        response = handler.get_response(request)
++        print(f"Response status: {response.status_code}")
++        print(f"Response content: {response.content.decode()}")
++    except Exception as e:
++        print(f"Handler error: {e}")
+diff --git a/test_debug_content.py b/test_debug_content.py
+new file mode 100644
+index 0000000000..c9ad199425
+--- /dev/null
++++ b/test_debug_content.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404, HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        ROOT_URLCONF='test_debug_content',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that raises Http404 in to_python method"""
++    def to_python(self, value):
++        if value == 'trigger404':
++            raise Http404("Custom error message from converter: This parameter value is not valid!")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++# URL patterns
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test_view'),
++]
++
++if __name__ == '__main__':
++    from django.test import Client
++    
++    client = Client()
++    
++    print("Testing Http404 from converter with custom message...")
++    response = client.get('/test/trigger404/')
++    print(f"Status: {response.status_code}")
++    content = response.content.decode()
++    
++    # Check if the custom error message is in the response
++    if "Custom error message from converter" in content:
++        print("SUCCESS: Custom error message from converter is displayed!")
++    else:
++        print("FAIL: Custom error message from converter is NOT displayed")
++    
++    # Check if it's a proper debug page (should contain debug-specific elements)
++    if "Page not found" in content and "html" in content:
++        print("SUCCESS: Proper 404 debug page is shown!")
++    else:
++        print("FAIL: Not showing proper 404 debug page")
++    
++    # Print a portion of the content to see what's actually shown
++    print("\nFirst 1000 characters of response:")
++    print(content[:1000])
+diff --git a/test_full_request.py b/test_full_request.py
+new file mode 100644
+index 0000000000..e46dc2e27b
+--- /dev/null
++++ b/test_full_request.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404, HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        ROOT_URLCONF='test_full_request',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that raises Http404 in to_python method"""
++    def to_python(self, value):
++        if value == 'trigger404':
++            raise Http404("This should show debug info when DEBUG=True")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++def normal_404_view(request):
++    raise Http404("Normal 404 from view")
++
++# URL patterns
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test_view'),
++    path('normal404/', normal_404_view, name='normal_404'),
++]
++
++if __name__ == '__main__':
++    from django.test import Client
++    
++    client = Client()
++    
++    print("Testing normal successful request...")
++    response = client.get('/test/normal/')
++    print(f"Status: {response.status_code}")
++    print(f"Content: {response.content.decode()[:200]}")
++    
++    print("\nTesting Http404 from converter...")
++    response = client.get('/test/trigger404/')
++    print(f"Status: {response.status_code}")
++    print(f"Content: {response.content.decode()[:500]}")
++    
++    print("\nTesting normal Http404 from view for comparison...")
++    response = client.get('/normal404/')
++    print(f"Status: {response.status_code}")
++    print(f"Content: {response.content.decode()[:500]}")
++    
++    print("\nTesting completely non-matching URL...")
++    response = client.get('/nonexistent/')
++    print(f"Status: {response.status_code}")
++    print(f"Content: {response.content.decode()[:500]}")
+diff --git a/test_production_mode.py b/test_production_mode.py
+new file mode 100644
+index 0000000000..703cf43f60
+--- /dev/null
++++ b/test_production_mode.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404, HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter
++
++# Configure Django settings with DEBUG=False
++if not settings.configured:
++    settings.configure(
++        DEBUG=False,
++        SECRET_KEY='test-key',
++        ROOT_URLCONF='test_production_mode',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that raises Http404 in to_python method"""
++    def to_python(self, value):
++        if value == 'trigger404':
++            raise Http404("Custom error message from converter: This parameter value is not valid!")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++# URL patterns
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test_view'),
++]
++
++if __name__ == '__main__':
++    from django.test import Client
++    
++    client = Client()
++    
++    print("Testing Http404 from converter in production mode (DEBUG=False)...")
++    response = client.get('/test/trigger404/')
++    print(f"Status: {response.status_code}")
++    content = response.content.decode()
++    
++    # In production mode, should get a simple 404 page without debug info
++    if response.status_code == 404:
++        print("SUCCESS: Returns 404 status code")
++    else:
++        print(f"FAIL: Expected 404, got {response.status_code}")
++    
++    # Should not contain debug information in production
++    if "Custom error message from converter" not in content:
++        print("SUCCESS: Custom error message is NOT exposed in production mode")
++    else:
++        print("FAIL: Custom error message is exposed in production mode")
++    
++    print(f"\nResponse content length: {len(content)} characters")
++    print("First 200 characters of response:")
++    print(content[:200])

@@ -1,0 +1,632 @@
+diff --git a/django/template/autoreload.py b/django/template/autoreload.py
+index cf1b20ba95..b9fcc5a937 100644
+--- a/django/template/autoreload.py
++++ b/django/template/autoreload.py
+@@ -50,5 +50,12 @@ def watch_for_template_changes(sender, **kwargs):
+ def template_changed(sender, file_path, **kwargs):
+     for template_dir in get_template_directories():
+         if template_dir in file_path.parents:
+-            reset_loaders()
+-            return True
++            # Only reset loaders for files that are likely to be templates
++            # Common template file extensions
++            template_extensions = {
++                '.html', '.htm', '.txt', '.xml', '.json',
++                '.csv', '.rss', '.atom', '.js', '.css'
++            }
++            if file_path.suffix.lower() in template_extensions:
++                reset_loaders()
++                return True
+diff --git a/reproduce_detailed.py b/reproduce_detailed.py
+new file mode 100644
+index 0000000000..3343d35036
+--- /dev/null
++++ b/reproduce_detailed.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Add current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.template import engines
++from django.template.autoreload import get_template_directories, watch_for_template_changes
++from django.utils.autoreload import is_django_path, BaseReloader
++from django.dispatch import Signal
++
++def test_template_watching():
++    """Test the template directory watching with BASE_DIR in DIRS"""
++    
++    # Create a temporary directory to simulate a Django project
++    with tempfile.TemporaryDirectory() as temp_dir:
++        base_dir = Path(temp_dir)
++        templates_dir = base_dir / 'templates'
++        templates_dir.mkdir()
++        
++        # Create a simple template file
++        test_template = templates_dir / 'test.html'
++        test_template.write_text('<html>Test</html>')
++        
++        print(f"BASE_DIR: {base_dir}")
++        print(f"Django path: {Path(django.__file__).parent}")
++        print(f"is_django_path(BASE_DIR): {is_django_path(str(base_dir))}")
++        
++        # Configure Django settings with BASE_DIR in TEMPLATES DIRS
++        settings.configure(
++            DEBUG=True,
++            SECRET_KEY='test-key',
++            TEMPLATES=[
++                {
++                    'BACKEND': 'django.template.backends.django.DjangoTemplates',
++                    'DIRS': [str(base_dir)],  # This simulates adding BASE_DIR
++                    'APP_DIRS': True,
++                    'OPTIONS': {
++                        'context_processors': [],
++                    },
++                },
++            ],
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ]
++        )
++        
++        django.setup()
++        
++        # Get template directories
++        template_dirs = get_template_directories()
++        print(f"Template directories found: {len(template_dirs)}")
++        for dir_path in template_dirs:
++            print(f"  - {dir_path}")
++            
++        # Create a mock reloader to test the watch_dir functionality
++        class MockReloader(BaseReloader):
++            def __init__(self):
++                super().__init__()
++                self.watched_dirs = []
++                
++            def watch_dir(self, path, glob):
++                print(f"watch_dir called with: {path}, glob: {glob}")
++                self.watched_dirs.append((path, glob))
++                super().watch_dir(path, glob)
++                
++            def tick(self):
++                pass
++                
++            @classmethod
++            def check_availability(cls):
++                return True
++        
++        # Test the watch_for_template_changes function
++        mock_reloader = MockReloader()
++        
++        # Simulate the autoreload_started signal
++        print("\nSimulating autoreload_started signal...")
++        watch_for_template_changes(sender=mock_reloader)
++        
++        print(f"\nDirectories being watched: {len(mock_reloader.watched_dirs)}")
++        for path, glob in mock_reloader.watched_dirs:
++            print(f"  - {path} (glob: {glob})")
++            
++        # Check if our test template would be watched
++        watched_files = list(mock_reloader.watched_files())
++        print(f"\nTotal watched files: {len(watched_files)}")
++        
++        template_watched = any(str(test_template) in str(f) for f in watched_files)
++        print(f"Test template being watched: {template_watched}")
++        
++        if not template_watched:
++            print("BUG CONFIRMED: Template file not being watched!")
++            return False
++        else:
++            print("Template watching appears to work correctly")
++            return True
++
++if __name__ == '__main__':
++    result = test_template_watching()
++    sys.exit(0 if result else 1)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..6753d054ed
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Add current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.template import engines
++from django.template.autoreload import get_template_directories
++from django.utils.autoreload import is_django_path
++
++def test_template_directories():
++    """Test the template directory detection with BASE_DIR in DIRS"""
++    
++    # Create a temporary directory to simulate a Django project
++    with tempfile.TemporaryDirectory() as temp_dir:
++        base_dir = Path(temp_dir)
++        templates_dir = base_dir / 'templates'
++        templates_dir.mkdir()
++        
++        # Create a simple template file
++        (templates_dir / 'test.html').write_text('<html>Test</html>')
++        
++        print(f"BASE_DIR: {base_dir}")
++        print(f"Django path: {Path(django.__file__).parent}")
++        print(f"is_django_path(BASE_DIR): {is_django_path(str(base_dir))}")
++        
++        # Configure Django settings with BASE_DIR in TEMPLATES DIRS
++        settings.configure(
++            DEBUG=True,
++            SECRET_KEY='test-key',
++            TEMPLATES=[
++                {
++                    'BACKEND': 'django.template.backends.django.DjangoTemplates',
++                    'DIRS': [str(base_dir)],  # This simulates adding BASE_DIR
++                    'APP_DIRS': True,
++                    'OPTIONS': {
++                        'context_processors': [],
++                    },
++                },
++            ],
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ]
++        )
++        
++        django.setup()
++        
++        # Get template directories
++        template_dirs = get_template_directories()
++        print(f"Template directories found: {len(template_dirs)}")
++        for dir_path in template_dirs:
++            print(f"  - {dir_path}")
++            
++        # Check if our BASE_DIR is included
++        base_dir_found = any(str(base_dir) in str(d) for d in template_dirs)
++        print(f"BASE_DIR found in template directories: {base_dir_found}")
++        
++        return base_dir_found
++
++if __name__ == '__main__':
++    result = test_template_directories()
++    if not result:
++        print("BUG CONFIRMED: BASE_DIR not found in template directories!")
++        sys.exit(1)
++    else:
++        print("No issue detected")
++        sys.exit(0)
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..4724f8ab5b
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.template.autoreload import template_changed, get_template_directories
++
++def test_fix_comprehensive():
++    """Test that the fix works correctly for both template and non-template files"""
++    
++    # Create a temporary directory to simulate a Django project
++    with tempfile.TemporaryDirectory() as temp_dir:
++        base_dir = Path(temp_dir)
++        
++        # Create project structure
++        app_dir = base_dir / 'myapp'
++        app_dir.mkdir()
++        
++        # Create various file types
++        files_to_test = {
++            # Non-template files (should return None/False)
++            'views.py': ('# Django views', False),
++            'models.py': ('# Django models', False),
++            'settings.py': ('# Django settings', False),
++            'urls.py': ('# Django URLs', False),
++            'admin.py': ('# Django admin', False),
++            'forms.py': ('# Django forms', False),
++            
++            # Template files (should return True)
++            'template.html': ('<html>Template</html>', True),
++            'email.txt': ('Email template', True),
++            'data.xml': ('<?xml version="1.0"?><data></data>', True),
++            'api.json': ('{"template": true}', True),
++            'style.css': ('body { color: red; }', True),
++            'script.js': ('console.log("template");', True),
++            'feed.rss': ('<?xml version="1.0"?><rss></rss>', True),
++            'feed.atom': ('<?xml version="1.0"?><feed></feed>', True),
++            'data.csv': ('col1,col2\nval1,val2', True),
++            'page.htm': ('<html>HTM Template</html>', True),
++        }
++        
++        print(f"BASE_DIR: {base_dir}")
++        
++        # Configure Django settings with BASE_DIR in TEMPLATES DIRS
++        settings.configure(
++            DEBUG=True,
++            SECRET_KEY='test-key',
++            TEMPLATES=[
++                {
++                    'BACKEND': 'django.template.backends.django.DjangoTemplates',
++                    'DIRS': [str(base_dir)],  # This simulates adding BASE_DIR
++                    'APP_DIRS': True,
++                    'OPTIONS': {
++                        'context_processors': [],
++                    },
++                },
++            ],
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ]
++        )
++        
++        django.setup()
++        
++        # Get template directories
++        template_dirs = get_template_directories()
++        print(f"Template directories: {template_dirs}")
++        
++        print(f"\nTesting template_changed for various file types:")
++        
++        all_tests_passed = True
++        
++        for filename, (content, should_return_true) in files_to_test.items():
++            file_path = base_dir / filename
++            file_path.write_text(content)
++            
++            result = template_changed(sender=None, file_path=file_path)
++            expected = True if should_return_true else None
++            
++            passed = (result == expected)
++            status = "PASS" if passed else "FAIL"
++            
++            result_str = str(result) if result is not None else "None"
++            expected_str = str(expected) if expected is not None else "None"
++            
++            print(f"  {filename:15} -> {result_str:5} (expected: {expected_str:5}) [{status}]")
++            
++            if not passed:
++                all_tests_passed = False
++        
++        if all_tests_passed:
++            print(f"\n✅ All tests passed! The fix works correctly.")
++            return True
++        else:
++            print(f"\n❌ Some tests failed!")
++            return False
++
++if __name__ == '__main__':
++    success = test_fix_comprehensive()
++    sys.exit(0 if success else 1)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..62ab6cd519
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,134 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.template.autoreload import template_changed, get_template_directories
++
++def test_pr_scenario():
++    """Test the exact scenario described in the PR"""
++    
++    # Create a temporary directory to simulate a Django project
++    with tempfile.TemporaryDirectory() as temp_dir:
++        base_dir = Path(temp_dir)
++        
++        # Create a typical Django project structure
++        myproject_dir = base_dir / 'myproject'
++        myproject_dir.mkdir()
++        
++        # Create settings.py (this would be the file being saved in the PR scenario)
++        settings_file = myproject_dir / 'settings.py'
++        settings_content = f'''
++import os
++from pathlib import Path
++
++BASE_DIR = Path(__file__).resolve().parent.parent
++
++TEMPLATES = [
++    {{
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': [BASE_DIR],  # This is what causes the issue in the PR
++        'APP_DIRS': True,
++        'OPTIONS': {{
++            'context_processors': [],
++        }},
++    }},
++]
++'''
++        settings_file.write_text(settings_content)
++        
++        # Create some other typical Django files
++        (myproject_dir / 'urls.py').write_text('# URLs')
++        (myproject_dir / 'wsgi.py').write_text('# WSGI')
++        
++        # Create an app
++        myapp_dir = base_dir / 'myapp'
++        myapp_dir.mkdir()
++        (myapp_dir / 'views.py').write_text('# Views')
++        (myapp_dir / 'models.py').write_text('# Models')
++        
++        # Create some template files
++        templates_dir = base_dir / 'templates'
++        templates_dir.mkdir()
++        (templates_dir / 'base.html').write_text('<html>Base</html>')
++        (templates_dir / 'index.html').write_text('<html>Index</html>')
++        
++        print(f"Simulating Django project at: {base_dir}")
++        print(f"BASE_DIR would be: {base_dir}")
++        
++        # Configure Django settings as described in the PR
++        settings.configure(
++            DEBUG=True,
++            SECRET_KEY='test-key',
++            TEMPLATES=[
++                {
++                    'BACKEND': 'django.template.backends.django.DjangoTemplates',
++                    'DIRS': [str(base_dir)],  # BASE_DIR added to DIRS
++                    'APP_DIRS': True,
++                    'OPTIONS': {
++                        'context_processors': [],
++                    },
++                },
++            ],
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ]
++        )
++        
++        django.setup()
++        
++        print(f"Template directories: {get_template_directories()}")
++        
++        # Test the scenario: saving settings.py should NOT interfere with autoreload
++        print(f"\nTesting file changes (simulating dev server autoreload):")
++        
++        # Before the fix, these would return True and interfere with autoreload
++        test_files = [
++            ('settings.py', settings_file),
++            ('views.py', myapp_dir / 'views.py'),
++            ('models.py', myapp_dir / 'models.py'),
++            ('urls.py', myproject_dir / 'urls.py'),
++        ]
++        
++        all_good = True
++        for name, file_path in test_files:
++            result = template_changed(sender=None, file_path=file_path)
++            if result is True:
++                print(f"  ❌ {name}: template_changed returned True (would interfere with autoreload)")
++                all_good = False
++            else:
++                print(f"  ✅ {name}: template_changed returned {result} (autoreload works normally)")
++        
++        # Test that actual template files still work
++        print(f"\nTesting template files (should still trigger template reloading):")
++        template_files = [
++            ('base.html', templates_dir / 'base.html'),
++            ('index.html', templates_dir / 'index.html'),
++        ]
++        
++        for name, file_path in template_files:
++            result = template_changed(sender=None, file_path=file_path)
++            if result is True:
++                print(f"  ✅ {name}: template_changed returned True (template reloading works)")
++            else:
++                print(f"  ❌ {name}: template_changed returned {result} (template reloading broken)")
++                all_good = False
++        
++        if all_good:
++            print(f"\n🎉 PR issue is FIXED! Dev server autoreload will work correctly.")
++            return True
++        else:
++            print(f"\n💥 PR issue still exists!")
++            return False
++
++if __name__ == '__main__':
++    success = test_pr_scenario()
++    sys.exit(0 if success else 1)
+diff --git a/test_template_changed_bug.py b/test_template_changed_bug.py
+new file mode 100644
+index 0000000000..5fd1493f57
+--- /dev/null
++++ b/test_template_changed_bug.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add current directory to Python path to import Django
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.template.autoreload import template_changed, get_template_directories
++
++def test_template_changed_interference():
++    """Test if template_changed interferes with normal file changes"""
++    
++    # Create a temporary directory to simulate a Django project
++    with tempfile.TemporaryDirectory() as temp_dir:
++        base_dir = Path(temp_dir)
++        
++        # Create project structure
++        app_dir = base_dir / 'myapp'
++        app_dir.mkdir()
++        views_file = app_dir / 'views.py'
++        views_file.write_text('# Django views')
++        
++        settings_file = base_dir / 'settings.py'
++        settings_file.write_text('# Django settings')
++        
++        print(f"BASE_DIR: {base_dir}")
++        print(f"Views file: {views_file}")
++        print(f"Settings file: {settings_file}")
++        
++        # Configure Django settings with BASE_DIR in TEMPLATES DIRS
++        settings.configure(
++            DEBUG=True,
++            SECRET_KEY='test-key',
++            TEMPLATES=[
++                {
++                    'BACKEND': 'django.template.backends.django.DjangoTemplates',
++                    'DIRS': [str(base_dir)],  # This simulates adding BASE_DIR
++                    'APP_DIRS': True,
++                    'OPTIONS': {
++                        'context_processors': [],
++                    },
++                },
++            ],
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ]
++        )
++        
++        django.setup()
++        
++        # Get template directories
++        template_dirs = get_template_directories()
++        print(f"\nTemplate directories: {template_dirs}")
++        
++        # Test if template_changed returns True for non-template files
++        print(f"\nTesting template_changed for various files:")
++        
++        # Test views.py
++        result_views = template_changed(sender=None, file_path=views_file)
++        print(f"template_changed(views.py): {result_views}")
++        
++        # Test settings.py  
++        result_settings = template_changed(sender=None, file_path=settings_file)
++        print(f"template_changed(settings.py): {result_settings}")
++        
++        # Test a file outside the base directory
++        outside_file = Path(temp_dir).parent / 'outside.py'
++        outside_file.write_text('# Outside file')
++        result_outside = template_changed(sender=None, file_path=outside_file)
++        print(f"template_changed(outside.py): {result_outside}")
++        
++        # The bug is if template_changed returns True for non-template files
++        # when BASE_DIR is in template directories
++        bug_detected = result_views or result_settings
++        
++        if bug_detected:
++            print(f"\nBUG DETECTED: template_changed returns True for non-template files!")
++            print("This would interfere with normal autoreload behavior.")
++            return True
++        else:
++            print(f"\nNo bug detected in template_changed behavior.")
++            return False
++
++if __name__ == '__main__':
++    bug_found = test_template_changed_interference()
++    sys.exit(1 if bug_found else 0)
+diff --git a/tests/template_tests/test_autoreloader.py b/tests/template_tests/test_autoreloader.py
+index d6ece4cc6d..aaae4ed7d7 100644
+--- a/tests/template_tests/test_autoreloader.py
++++ b/tests/template_tests/test_autoreloader.py
+@@ -110,3 +110,60 @@ class Jinja2TemplateReloadTests(SimpleTestCase):
+     def test_reset_all_loaders(self, mock_reset):
+         autoreload.reset_loaders()
+         self.assertEqual(mock_reset.call_count, 0)
++
++
++class TemplateChangedBugTests(SimpleTestCase):
++    """
++    Tests for the bug where template_changed would return True for any file
++    under a template directory, interfering with normal autoreload behavior.
++    
++    See: https://code.djangoproject.com/ticket/XXXXX
++    """
++    
++    @override_settings(
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [str(ROOT.parent)],  # Use parent dir (like BASE_DIR)
++            'APP_DIRS': True,
++        }]
++    )
++    @mock.patch('django.template.autoreload.reset_loaders')
++    def test_template_changed_only_for_template_files(self, mock_reset):
++        """
++        template_changed should only return True for actual template files,
++        not for any file under a template directory.
++        """
++        # Test Python files (should not trigger template reload)
++        python_file = ROOT / 'test_file.py'
++        self.assertIsNone(autoreload.template_changed(None, python_file))
++        mock_reset.assert_not_called()
++        
++        # Test other non-template files
++        other_files = [
++            ROOT / 'settings.py',
++            ROOT / 'urls.py', 
++            ROOT / 'models.py',
++            ROOT / 'views.py',
++            ROOT / 'admin.py',
++        ]
++        
++        for file_path in other_files:
++            with self.subTest(file=file_path.name):
++                self.assertIsNone(autoreload.template_changed(None, file_path))
++                mock_reset.assert_not_called()
++        
++        # Test template files (should trigger template reload)
++        template_files = [
++            ROOT / 'template.html',
++            ROOT / 'email.txt',
++            ROOT / 'data.xml',
++            ROOT / 'api.json',
++            ROOT / 'style.css',
++            ROOT / 'script.js',
++        ]
++        
++        for file_path in template_files:
++            with self.subTest(file=file_path.name):
++                mock_reset.reset_mock()
++                self.assertTrue(autoreload.template_changed(None, file_path))
++                mock_reset.assert_called_once()

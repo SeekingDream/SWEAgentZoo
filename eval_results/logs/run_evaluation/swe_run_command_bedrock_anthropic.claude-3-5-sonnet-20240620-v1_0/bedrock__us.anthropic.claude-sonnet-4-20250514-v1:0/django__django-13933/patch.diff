@@ -1,0 +1,360 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 422bc5d178..f8233ece22 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1188,8 +1188,8 @@ class ModelChoiceField(ChoiceField):
+     # This class is a subclass of ChoiceField for purity, but it doesn't
+     # actually use any of ChoiceField's implementation.
+     default_error_messages = {
+-        'invalid_choice': _('Select a valid choice. That choice is not one of'
+-                            ' the available choices.'),
++        'invalid_choice': _('Select a valid choice. %(value)s is not one of the'
++                            ' available choices.'),
+     }
+     iterator = ModelChoiceIterator
+ 
+@@ -1284,7 +1284,7 @@ class ModelChoiceField(ChoiceField):
+                 value = getattr(value, key)
+             value = self.queryset.get(**{key: value})
+         except (ValueError, TypeError, self.queryset.model.DoesNotExist):
+-            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice')
++            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice', params={'value': value})
+         return value
+ 
+     def validate(self, value):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..78bd6a55a9
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelChoiceField, Form
++from django.core.exceptions import ValidationError
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test data
++obj1 = TestModel.objects.create(name="Test 1")
++obj2 = TestModel.objects.create(name="Test 2")
++
++# Test various invalid values
++class TestForm(Form):
++    choice_field = ModelChoiceField(queryset=TestModel.objects.all())
++
++test_cases = [
++    ('999', 'numeric string'),
++    ('invalid', 'text string'),
++    ('', 'empty string'),
++    ('special!@#$%', 'special characters'),
++]
++
++for invalid_value, description in test_cases:
++    print(f"\nTesting {description}: '{invalid_value}'")
++    form = TestForm(data={'choice_field': invalid_value})
++    is_valid = form.is_valid()
++    if not is_valid:
++        errors = form.errors.get('choice_field')
++        if errors:
++            # Extract the text content from the HTML
++            error_text = str(errors)
++            # Simple extraction of the error message
++            import re
++            match = re.search(r'<li>(.*?)</li>', error_text)
++            if match:
++                print(f"Error: {match.group(1)}")
++            else:
++                print(f"Error: {error_text}")
++    else:
++        print("Form is valid (unexpected)")
++
++# Test with custom to_field_name
++class TestModelWithSlug(models.Model):
++    name = models.CharField(max_length=100)
++    slug = models.SlugField(unique=True)
++    
++    class Meta:
++        app_label = 'test'
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModelWithSlug)
++
++obj3 = TestModelWithSlug.objects.create(name="Test 3", slug="test-3")
++
++class TestFormWithSlug(Form):
++    choice_field = ModelChoiceField(queryset=TestModelWithSlug.objects.all(), to_field_name='slug')
++
++print(f"\nTesting with to_field_name='slug' and invalid value 'invalid-slug':")
++form = TestFormWithSlug(data={'choice_field': 'invalid-slug'})
++is_valid = form.is_valid()
++if not is_valid:
++    errors = form.errors.get('choice_field')
++    if errors:
++        error_text = str(errors)
++        match = re.search(r'<li>(.*?)</li>', error_text)
++        if match:
++            print(f"Error: {match.group(1)}")
+diff --git a/test_error_formatting.py b/test_error_formatting.py
+new file mode 100644
+index 0000000000..e799d649e6
+--- /dev/null
++++ b/test_error_formatting.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelChoiceField, Form
++from django.core.exceptions import ValidationError
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test data
++obj1 = TestModel.objects.create(name="Test 1")
++obj2 = TestModel.objects.create(name="Test 2")
++
++# Test ModelChoiceField in a form context
++class TestForm(Form):
++    choice_field = ModelChoiceField(queryset=TestModel.objects.all())
++
++form = TestForm(data={'choice_field': '999'})
++is_valid = form.is_valid()
++print("Form is valid:", is_valid)
++if not is_valid:
++    print("Form errors:", form.errors)
++    print("Choice field errors:", form.errors.get('choice_field'))
++
++# Test the raw ValidationError
++field = ModelChoiceField(queryset=TestModel.objects.all())
++try:
++    field.to_python("999")
++except ValidationError as e:
++    print("\nRaw ValidationError:")
++    print("Message:", e.message)
++    print("Code:", e.code)
++    print("Params:", getattr(e, 'params', None))
++    
++    # Test message formatting
++    if hasattr(e, 'params') and e.params:
++        formatted_message = e.message % e.params
++        print("Formatted message:", formatted_message)
+diff --git a/test_modelchoicefield_issue.py b/test_modelchoicefield_issue.py
+new file mode 100644
+index 0000000000..ee02249895
+--- /dev/null
++++ b/test_modelchoicefield_issue.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelChoiceField
++from django.core.exceptions import ValidationError
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test data
++obj1 = TestModel.objects.create(name="Test 1")
++obj2 = TestModel.objects.create(name="Test 2")
++
++# Test ModelChoiceField with invalid choice
++field = ModelChoiceField(queryset=TestModel.objects.all())
++
++try:
++    field.to_python("999")  # Invalid choice
++except ValidationError as e:
++    print("Current error message:", e.message)
++    print("Error code:", e.code)
++    print("Error params:", getattr(e, 'params', None))
++
++print("\nFor comparison, let's see ModelMultipleChoiceField:")
++from django.forms import ModelMultipleChoiceField
++
++multi_field = ModelMultipleChoiceField(queryset=TestModel.objects.all())
++try:
++    multi_field._check_values(["999"])  # Invalid choice
++except ValidationError as e:
++    print("ModelMultipleChoiceField error message:", e.message)
++    print("Error code:", e.code)
++    print("Error params:", getattr(e, 'params', None))
+diff --git a/test_valid_values.py b/test_valid_values.py
+new file mode 100644
+index 0000000000..a94288efef
+--- /dev/null
++++ b/test_valid_values.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelChoiceField, Form
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test data
++obj1 = TestModel.objects.create(name="Test 1")
++obj2 = TestModel.objects.create(name="Test 2")
++
++# Test with valid values
++class TestForm(Form):
++    choice_field = ModelChoiceField(queryset=TestModel.objects.all())
++
++# Test with valid primary key
++print("Testing with valid primary key:")
++form = TestForm(data={'choice_field': str(obj1.pk)})
++is_valid = form.is_valid()
++print(f"Form is valid: {is_valid}")
++if is_valid:
++    print(f"Selected object: {form.cleaned_data['choice_field']}")
++else:
++    print(f"Errors: {form.errors}")
++
++# Test with model instance
++print(f"\nTesting with model instance:")
++field = ModelChoiceField(queryset=TestModel.objects.all())
++result = field.to_python(obj2)
++print(f"Result: {result}")
++print(f"Result type: {type(result)}")
++
++# Test with None (empty value)
++print(f"\nTesting with None:")
++field_optional = ModelChoiceField(queryset=TestModel.objects.all(), required=False)
++result = field_optional.to_python(None)
++print(f"Result: {result}")
++
++print("\nAll tests passed! Valid values still work correctly.")

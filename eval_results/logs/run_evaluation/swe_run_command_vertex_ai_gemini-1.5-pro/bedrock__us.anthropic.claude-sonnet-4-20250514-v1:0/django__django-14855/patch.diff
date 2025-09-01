@@ -1,0 +1,257 @@
+diff --git a/django/contrib/admin/helpers.py b/django/contrib/admin/helpers.py
+index dd154f72ee..ba8c3463a0 100644
+--- a/django/contrib/admin/helpers.py
++++ b/django/contrib/admin/helpers.py
+@@ -209,7 +209,11 @@ class AdminReadonlyField:
+             remote_field.model._meta.model_name,
+         )
+         try:
+-            url = reverse(url_name, args=[quote(remote_obj.pk)])
++            url = reverse(
++                url_name,
++                args=[quote(remote_obj.pk)],
++                current_app=self.model_admin.admin_site.name
++            )
+             return format_html('<a href="{}">{}</a>', url, remote_obj)
+         except NoReverseMatch:
+             return str(remote_obj)
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..3d9b8b27d1
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++"""
++Simple test to examine the get_admin_url method behavior
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        ROOT_URLCONF=[],
++    )
++
++django.setup()
++
++# Let's just examine the source code of get_admin_url
++from django.contrib.admin.helpers import AdminReadonlyField
++import inspect
++
++print("Current get_admin_url method:")
++print(inspect.getsource(AdminReadonlyField.get_admin_url))
+diff --git a/test_admin_url_issue.py b/test_admin_url_issue.py
+new file mode 100644
+index 0000000000..16629bbe44
+--- /dev/null
++++ b/test_admin_url_issue.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the admin URL issue with custom admin sites.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.helpers import AdminReadonlyField
++from django.forms import ModelForm
++from django.urls import reverse
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create custom admin site
++custom_admin_site = admin.AdminSite(name='custom_admin')
++
++class BookAdmin(admin.ModelAdmin):
++    readonly_fields = ['author']
++
++# Register models
++custom_admin_site.register(Author)
++custom_admin_site.register(Book, BookAdmin)
++
++# Test the issue
++def test_admin_url_generation():
++    print("Testing admin URL generation...")
++    
++    # Create test instances
++    author = Author(id=1, name="Test Author")
++    book = Book(id=1, title="Test Book", author=author)
++    
++    # Create a form for the book
++    class BookForm(ModelForm):
++        class Meta:
++            model = Book
++            fields = ['title', 'author']
++    
++    form = BookForm(instance=book)
++    
++    # Create AdminReadonlyField instance with proper field name
++    book_admin = BookAdmin(Book, custom_admin_site)
++    readonly_field = AdminReadonlyField(
++        form=form,
++        field='author',  # Just pass the field name as string
++        is_first=True,
++        model_admin=book_admin
++    )
++    
++    # Test get_admin_url method
++    try:
++        # This should generate URL for custom admin site, not default admin
++        author_field = Book._meta.get_field('author')
++        url = readonly_field.get_admin_url(author_field.remote_field, author)
++        print(f"Generated URL: {url}")
++        
++        # Check if URL contains custom admin site name
++        if 'custom_admin' in str(url):
++            print("✓ URL correctly uses custom admin site")
++        else:
++            print("✗ URL incorrectly uses default admin site")
++            
++    except Exception as e:
++        print(f"Error generating URL: {e}")
++
++if __name__ == '__main__':
++    test_admin_url_generation()
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..6ad4a2c10f
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++"""
++Verify that the fix works by checking the method signature and implementation
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure minimal Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.admin.helpers import AdminReadonlyField
++import inspect
++
++def verify_fix():
++    print("Verifying the fix...")
++    
++    # Get the source code of the method
++    source = inspect.getsource(AdminReadonlyField.get_admin_url)
++    
++    # Check if the fix is present
++    if 'current_app=self.model_admin.admin_site.name' in source:
++        print("✓ Fix is present: current_app parameter is included in reverse() call")
++        return True
++    else:
++        print("✗ Fix is missing: current_app parameter not found")
++        return False
++
++def check_method_structure():
++    print("\nChecking method structure...")
++    
++    # Get the source code
++    source = inspect.getsource(AdminReadonlyField.get_admin_url)
++    
++    # Check for proper structure
++    checks = [
++        ('reverse(' in source, "reverse function call"),
++        ('args=[quote(remote_obj.pk)]' in source, "args parameter"),
++        ('current_app=' in source, "current_app parameter"),
++        ('self.model_admin.admin_site.name' in source, "admin site name reference")
++    ]
++    
++    all_passed = True
++    for check, description in checks:
++        if check:
++            print(f"✓ {description}")
++        else:
++            print(f"✗ {description}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == '__main__':
++    fix_present = verify_fix()
++    structure_correct = check_method_structure()
++    
++    if fix_present and structure_correct:
++        print("\n🎉 All checks passed! The fix has been successfully applied.")
++    else:
++        print("\n❌ Some checks failed. Please review the implementation.")

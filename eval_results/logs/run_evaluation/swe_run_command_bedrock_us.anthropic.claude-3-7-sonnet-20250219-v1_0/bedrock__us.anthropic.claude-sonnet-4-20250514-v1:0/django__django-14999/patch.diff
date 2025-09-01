@@ -1,0 +1,1218 @@
+diff --git a/django/db/migrations/operations/models.py b/django/db/migrations/operations/models.py
+index 982816be3a..a744a273b6 100644
+--- a/django/db/migrations/operations/models.py
++++ b/django/db/migrations/operations/models.py
+@@ -320,6 +320,9 @@ class RenameModel(ModelOperation):
+         new_model = to_state.apps.get_model(app_label, self.new_name)
+         if self.allow_migrate_model(schema_editor.connection.alias, new_model):
+             old_model = from_state.apps.get_model(app_label, self.old_name)
++            # If the db_table is the same, this is a noop
++            if old_model._meta.db_table == new_model._meta.db_table:
++                return
+             # Move the main table
+             schema_editor.alter_db_table(
+                 new_model,
+diff --git a/test_django_rename_model.py b/test_django_rename_model.py
+new file mode 100644
+index 0000000000..19199b72f8
+--- /dev/null
++++ b/test_django_rename_model.py
+@@ -0,0 +1,127 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import TestCase
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_rename_model_with_db_table_noop():
++    """Test that RenameModel with db_table is a noop"""
++    
++    # Create a model state with custom db_table
++    project_state = ProjectState()
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Create the table in the database
++    model_class = project_state.apps.get_model('test_app', 'TestModel')
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(model_class)
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app', new_state)
++    
++    # Get the new model
++    new_model_class = new_state.apps.get_model('test_app', 'RenamedModel')
++    
++    # Verify both models have the same db_table
++    assert model_class._meta.db_table == new_model_class._meta.db_table
++    
++    # Apply database changes - this should be a noop now
++    tables_before = set(connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app', schema_editor, project_state, new_state)
++    
++    tables_after = set(connection.introspection.table_names())
++    
++    # Tables should be unchanged since it's a noop
++    assert tables_before == tables_after
++    assert 'custom_table_name' in tables_after
++    
++    print("✓ RenameModel with custom db_table is correctly a noop")
++
++def test_rename_model_without_db_table_works():
++    """Test that RenameModel without custom db_table still works normally"""
++    
++    # Create a model state without custom db_table
++    project_state = ProjectState()
++    project_state.add_model(ModelState(
++        app_label='test_app2',
++        name='TestModel2',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++    ))
++    
++    # Create the table in the database
++    model_class = project_state.apps.get_model('test_app2', 'TestModel2')
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(model_class)
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel2', 'RenamedModel2')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app2', new_state)
++    
++    # Get the new model
++    new_model_class = new_state.apps.get_model('test_app2', 'RenamedModel2')
++    
++    # Verify models have different db_table names
++    assert model_class._meta.db_table != new_model_class._meta.db_table
++    
++    # Apply database changes - this should rename the table
++    tables_before = set(connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app2', schema_editor, project_state, new_state)
++    
++    tables_after = set(connection.introspection.table_names())
++    
++    # Old table should be gone, new table should exist
++    assert model_class._meta.db_table not in tables_after
++    assert new_model_class._meta.db_table in tables_after
++    
++    print("✓ RenameModel without custom db_table works normally")
++
++if __name__ == '__main__':
++    test_rename_model_with_db_table_noop()
++    test_rename_model_without_db_table_works()
++    print("\nAll tests passed! The fix is working correctly.")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..dc2cc2f1fb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,153 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_rename_model_backwards_with_db_table():
++    """Test that RenameModel backwards with db_table is also a noop"""
++    
++    # Create a model state with custom db_table
++    project_state = ProjectState()
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='RenamedModel',  # Start with the "renamed" state
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Create the table in the database
++    model_class = project_state.apps.get_model('test_app', 'RenamedModel')
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(model_class)
++    
++    # Create RenameModel operation (this will be applied backwards)
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes backwards
++    new_state = project_state.clone()
++    # Manually simulate the backwards state change
++    new_state.remove_model('test_app', 'RenamedModel')
++    new_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Get the new model
++    new_model_class = new_state.apps.get_model('test_app', 'TestModel')
++    
++    # Verify both models have the same db_table
++    assert model_class._meta.db_table == new_model_class._meta.db_table
++    
++    # Apply database changes backwards - this should be a noop now
++    tables_before = set(connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_backwards('test_app', schema_editor, project_state, new_state)
++    
++    tables_after = set(connection.introspection.table_names())
++    
++    # Tables should be unchanged since it's a noop
++    assert tables_before == tables_after
++    assert 'custom_table_name' in tables_after
++    
++    print("✓ RenameModel backwards with custom db_table is correctly a noop")
++
++def test_rename_model_with_related_fields():
++    """Test that RenameModel with db_table is noop even with related fields"""
++    
++    # Create models with relationships
++    project_state = ProjectState()
++    
++    # Add a model with custom db_table
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Add a related model that references the first one
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='RelatedModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('test_model', models.ForeignKey('test_app.TestModel', on_delete=models.CASCADE)),
++        ],
++    ))
++    
++    # Create the tables in the database
++    test_model = project_state.apps.get_model('test_app', 'TestModel')
++    related_model = project_state.apps.get_model('test_app', 'RelatedModel')
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(test_model)
++        schema_editor.create_model(related_model)
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app', new_state)
++    
++    # Get the new model
++    new_model = new_state.apps.get_model('test_app', 'RenamedModel')
++    
++    # Verify models have the same db_table
++    assert test_model._meta.db_table == new_model._meta.db_table
++    
++    # Apply database changes - this should be a noop
++    tables_before = set(connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app', schema_editor, project_state, new_state)
++    
++    tables_after = set(connection.introspection.table_names())
++    
++    # Tables should be unchanged since it's a noop
++    assert tables_before == tables_after
++    assert 'custom_table_name' in tables_after
++    assert 'test_app_relatedmodel' in tables_after
++    
++    print("✓ RenameModel with custom db_table and related fields is correctly a noop")
++
++if __name__ == '__main__':
++    test_rename_model_backwards_with_db_table()
++    test_rename_model_with_related_fields()
++    print("\nAll edge case tests passed! The fix handles complex scenarios correctly.")
+diff --git a/test_edge_cases_final.py b/test_edge_cases_final.py
+new file mode 100644
+index 0000000000..2911d01085
+--- /dev/null
++++ b/test_edge_cases_final.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_rename_model_with_related_fields():
++    """Test that RenameModel with db_table is noop even with related fields"""
++    
++    # Create models with relationships
++    project_state = ProjectState()
++    
++    # Add a model with custom db_table
++    project_state.add_model(ModelState(
++        app_label='test_app3',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name_3'}
++    ))
++    
++    # Add a related model that references the first one
++    project_state.add_model(ModelState(
++        app_label='test_app3',
++        name='RelatedModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('test_model', models.ForeignKey('test_app3.TestModel', on_delete=models.CASCADE)),
++        ],
++    ))
++    
++    # Create the tables in the database
++    test_model = project_state.apps.get_model('test_app3', 'TestModel')
++    related_model = project_state.apps.get_model('test_app3', 'RelatedModel')
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(test_model)
++        schema_editor.create_model(related_model)
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app3', new_state)
++    
++    # Get the new model
++    new_model = new_state.apps.get_model('test_app3', 'RenamedModel')
++    
++    # Verify models have the same db_table
++    assert test_model._meta.db_table == new_model._meta.db_table
++    
++    # Apply database changes - this should be a noop
++    tables_before = set(connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app3', schema_editor, project_state, new_state)
++    
++    tables_after = set(connection.introspection.table_names())
++    
++    # Tables should be unchanged since it's a noop
++    assert tables_before == tables_after
++    assert 'custom_table_name_3' in tables_after
++    assert 'test_app3_relatedmodel' in tables_after
++    
++    print("✓ RenameModel with custom db_table and related fields is correctly a noop")
++
++if __name__ == '__main__':
++    test_rename_model_with_related_fields()
++    print("\nEdge case test passed! The fix handles complex scenarios correctly.")
+diff --git a/test_edge_cases_fixed.py b/test_edge_cases_fixed.py
+new file mode 100644
+index 0000000000..f40f43fa21
+--- /dev/null
++++ b/test_edge_cases_fixed.py
+@@ -0,0 +1,158 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_rename_model_with_related_fields():
++    """Test that RenameModel with db_table is noop even with related fields"""
++    
++    # Create models with relationships
++    project_state = ProjectState()
++    
++    # Add a model with custom db_table
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Add a related model that references the first one
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='RelatedModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('test_model', models.ForeignKey('test_app.TestModel', on_delete=models.CASCADE)),
++        ],
++    ))
++    
++    # Create the tables in the database
++    test_model = project_state.apps.get_model('test_app', 'TestModel')
++    related_model = project_state.apps.get_model('test_app', 'RelatedModel')
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(test_model)
++        schema_editor.create_model(related_model)
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app', new_state)
++    
++    # Get the new model
++    new_model = new_state.apps.get_model('test_app', 'RenamedModel')
++    
++    # Verify models have the same db_table
++    assert test_model._meta.db_table == new_model._meta.db_table
++    
++    # Apply database changes - this should be a noop
++    tables_before = set(connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app', schema_editor, project_state, new_state)
++    
++    tables_after = set(connection.introspection.table_names())
++    
++    # Tables should be unchanged since it's a noop
++    assert tables_before == tables_after
++    assert 'custom_table_name' in tables_after
++    assert 'test_app_relatedmodel' in tables_after
++    
++    print("✓ RenameModel with custom db_table and related fields is correctly a noop")
++
++def test_rename_model_m2m_fields():
++    """Test that RenameModel with db_table is noop even with M2M fields"""
++    
++    # Create models with M2M relationships
++    project_state = ProjectState()
++    
++    # Add a model with custom db_table
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Add a model with M2M to the first one
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='M2MModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('test_models', models.ManyToManyField('test_app.TestModel')),
++        ],
++    ))
++    
++    # Create the tables in the database
++    test_model = project_state.apps.get_model('test_app', 'TestModel')
++    m2m_model = project_state.apps.get_model('test_app', 'M2MModel')
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(test_model)
++        schema_editor.create_model(m2m_model)
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app', new_state)
++    
++    # Get the new model
++    new_model = new_state.apps.get_model('test_app', 'RenamedModel')
++    
++    # Verify models have the same db_table
++    assert test_model._meta.db_table == new_model._meta.db_table
++    
++    # Apply database changes - this should be a noop
++    tables_before = set(connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app', schema_editor, project_state, new_state)
++    
++    tables_after = set(connection.introspection.table_names())
++    
++    # Tables should be unchanged since it's a noop
++    assert tables_before == tables_after
++    assert 'custom_table_name' in tables_after
++    
++    print("✓ RenameModel with custom db_table and M2M fields is correctly a noop")
++
++if __name__ == '__main__':
++    test_rename_model_with_related_fields()
++    test_rename_model_m2m_fields()
++    print("\nAll edge case tests passed! The fix handles complex scenarios correctly.")
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..4dc605199b
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,139 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++from django.db.backends.base.schema import BaseDatabaseSchemaEditor
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Track if alter_db_table is called
++alter_db_table_called = False
++original_alter_db_table = BaseDatabaseSchemaEditor.alter_db_table
++
++def tracked_alter_db_table(self, model, old_db_table, new_db_table):
++    global alter_db_table_called
++    alter_db_table_called = True
++    print(f"alter_db_table called: {old_db_table} -> {new_db_table}")
++    return original_alter_db_table(self, model, old_db_table, new_db_table)
++
++BaseDatabaseSchemaEditor.alter_db_table = tracked_alter_db_table
++
++def test_rename_model_with_custom_db_table():
++    """Test that RenameModel with custom db_table is now a noop"""
++    global alter_db_table_called
++    alter_db_table_called = False
++    
++    # Create a model state with custom db_table
++    project_state = ProjectState()
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Create the table in the database
++    model_class = project_state.apps.get_model('test_app', 'TestModel')
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(model_class)
++    
++    print("Original table name:", model_class._meta.db_table)
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app', new_state)
++    
++    # Get the new model
++    new_model_class = new_state.apps.get_model('test_app', 'RenamedModel')
++    print("New model table name:", new_model_class._meta.db_table)
++    
++    # Apply database changes
++    print("Applying database_forwards...")
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app', schema_editor, project_state, new_state)
++    
++    if alter_db_table_called:
++        print("FAIL: alter_db_table was called - operation was not a noop!")
++    else:
++        print("SUCCESS: alter_db_table was not called - operation was a noop!")
++
++def test_rename_model_without_custom_db_table():
++    """Test that RenameModel without custom db_table still works"""
++    global alter_db_table_called
++    alter_db_table_called = False
++    
++    # Create a model state without custom db_table
++    project_state = ProjectState()
++    project_state.add_model(ModelState(
++        app_label='test_app2',
++        name='TestModel2',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++    ))
++    
++    # Create the table in the database
++    model_class = project_state.apps.get_model('test_app2', 'TestModel2')
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(model_class)
++    
++    print("\nOriginal table name:", model_class._meta.db_table)
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel2', 'RenamedModel2')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app2', new_state)
++    
++    # Get the new model
++    new_model_class = new_state.apps.get_model('test_app2', 'RenamedModel2')
++    print("New model table name:", new_model_class._meta.db_table)
++    
++    # Apply database changes
++    print("Applying database_forwards...")
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app2', schema_editor, project_state, new_state)
++    
++    if alter_db_table_called:
++        print("SUCCESS: alter_db_table was called - operation worked normally!")
++    else:
++        print("FAIL: alter_db_table was not called - operation should have renamed the table!")
++
++if __name__ == '__main__':
++    print("=== Test 1: RenameModel with custom db_table (should be noop) ===")
++    test_rename_model_with_custom_db_table()
++    
++    print("\n=== Test 2: RenameModel without custom db_table (should rename table) ===")
++    test_rename_model_without_custom_db_table()
+diff --git a/test_pr_fix_comprehensive.py b/test_pr_fix_comprehensive.py
+new file mode 100644
+index 0000000000..1e25001eaf
+--- /dev/null
++++ b/test_pr_fix_comprehensive.py
+@@ -0,0 +1,226 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test demonstrating the fix for the PR issue:
++"RenameModel with db_table should be a noop."
++
++This test shows that:
++1. Before the fix: RenameModel would unnecessarily try to rename tables and update foreign keys
++2. After the fix: RenameModel with custom db_table is a noop (no database operations)
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++from django.db.backends.base.schema import BaseDatabaseSchemaEditor
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Track database operations to verify noop behavior
++operations_log = []
++
++original_alter_db_table = BaseDatabaseSchemaEditor.alter_db_table
++original_alter_field = BaseDatabaseSchemaEditor.alter_field
++
++def logged_alter_db_table(self, model, old_db_table, new_db_table):
++    operations_log.append(f"alter_db_table: {old_db_table} -> {new_db_table}")
++    return original_alter_db_table(self, model, old_db_table, new_db_table)
++
++def logged_alter_field(self, model, old_field, new_field):
++    operations_log.append(f"alter_field: {model._meta.db_table}.{old_field.name} -> {new_field.name}")
++    return original_alter_field(self, model, old_field, new_field)
++
++BaseDatabaseSchemaEditor.alter_db_table = logged_alter_db_table
++BaseDatabaseSchemaEditor.alter_field = logged_alter_field
++
++def test_pr_issue_fixed():
++    """
++    Test that demonstrates the PR issue is fixed.
++    
++    The issue: RenameModel with db_table should be a noop.
++    In Postgres, it drops and recreates foreign key constraints. 
++    In sqlite it recreates the table (as expected for a table renaming).
++    
++    The fix: When old and new models have the same db_table, 
++    database_forwards should return early without doing any operations.
++    """
++    global operations_log
++    operations_log = []
++    
++    print("=== Testing PR Fix: RenameModel with db_table should be a noop ===")
++    
++    # Create a complex scenario with custom db_table and relationships
++    project_state = ProjectState()
++    
++    # Model with custom db_table
++    project_state.add_model(ModelState(
++        app_label='myapp',
++        name='Product',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++            ('price', models.DecimalField(max_digits=10, decimal_places=2)),
++        ],
++        options={'db_table': 'products_table'}  # Custom table name
++    ))
++    
++    # Related model with foreign key
++    project_state.add_model(ModelState(
++        app_label='myapp',
++        name='Order',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('product', models.ForeignKey('myapp.Product', on_delete=models.CASCADE)),
++            ('quantity', models.IntegerField()),
++        ],
++    ))
++    
++    # Model with M2M relationship
++    project_state.add_model(ModelState(
++        app_label='myapp',
++        name='Category',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=50)),
++            ('products', models.ManyToManyField('myapp.Product')),
++        ],
++    ))
++    
++    # Create tables in database
++    product_model = project_state.apps.get_model('myapp', 'Product')
++    order_model = project_state.apps.get_model('myapp', 'Order')
++    category_model = project_state.apps.get_model('myapp', 'Category')
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(product_model)
++        schema_editor.create_model(order_model)
++        schema_editor.create_model(category_model)
++    
++    print(f"Original Product table name: {product_model._meta.db_table}")
++    print(f"Tables created: {sorted(connection.introspection.table_names())}")
++    
++    # Create RenameModel operation
++    operation = RenameModel('Product', 'Item')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('myapp', new_state)
++    
++    # Get the renamed model
++    item_model = new_state.apps.get_model('myapp', 'Item')
++    print(f"Renamed Item table name: {item_model._meta.db_table}")
++    
++    # Verify both models have the same db_table (this is the key insight)
++    assert product_model._meta.db_table == item_model._meta.db_table == 'products_table'
++    print(f"✓ Both models use the same db_table: {product_model._meta.db_table}")
++    
++    # Clear operations log
++    operations_log = []
++    
++    # Apply database changes - this should be a noop with our fix
++    print("\nApplying database_forwards (should be noop)...")
++    tables_before = set(connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('myapp', schema_editor, project_state, new_state)
++    
++    tables_after = set(connection.introspection.table_names())
++    
++    # Verify it was a noop
++    print(f"Database operations performed: {operations_log}")
++    print(f"Tables before: {sorted(tables_before)}")
++    print(f"Tables after: {sorted(tables_after)}")
++    
++    # Assertions
++    assert len(operations_log) == 0, f"Expected no operations, but got: {operations_log}"
++    assert tables_before == tables_after, "Tables should be unchanged"
++    assert 'products_table' in tables_after, "Original table should still exist"
++    
++    print("✓ SUCCESS: RenameModel with custom db_table was a noop!")
++    print("✓ No unnecessary database operations were performed")
++    print("✓ Foreign key constraints were not dropped/recreated")
++    print("✓ M2M tables were not affected")
++
++def test_normal_rename_still_works():
++    """Test that normal RenameModel (without custom db_table) still works"""
++    global operations_log
++    operations_log = []
++    
++    print("\n=== Testing Normal RenameModel Still Works ===")
++    
++    # Create model without custom db_table
++    project_state = ProjectState()
++    project_state.add_model(ModelState(
++        app_label='testapp',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++    ))
++    
++    # Create table
++    test_model = project_state.apps.get_model('testapp', 'TestModel')
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(test_model)
++    
++    print(f"Original table name: {test_model._meta.db_table}")
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedTestModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('testapp', new_state)
++    
++    renamed_model = new_state.apps.get_model('testapp', 'RenamedTestModel')
++    print(f"New table name: {renamed_model._meta.db_table}")
++    
++    # Verify models have different db_table names
++    assert test_model._meta.db_table != renamed_model._meta.db_table
++    
++    # Clear operations log
++    operations_log = []
++    
++    # Apply database changes - this should perform operations
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('testapp', schema_editor, project_state, new_state)
++    
++    print(f"Database operations performed: {operations_log}")
++    
++    # Verify operations were performed
++    assert len(operations_log) > 0, "Expected database operations for normal rename"
++    assert any('alter_db_table' in op for op in operations_log), "Expected table rename operation"
++    
++    print("✓ SUCCESS: Normal RenameModel still performs database operations")
++
++if __name__ == '__main__':
++    test_pr_issue_fixed()
++    test_normal_rename_still_works()
++    print("\n" + "="*60)
++    print("🎉 ALL TESTS PASSED!")
++    print("The PR issue has been successfully fixed:")
++    print("- RenameModel with custom db_table is now a noop")
++    print("- Normal RenameModel operations still work correctly")
++    print("- No unnecessary database operations are performed")
++    print("="*60)
+diff --git a/test_rename_model_db_table.py b/test_rename_model_db_table.py
+new file mode 100644
+index 0000000000..ff6c4210e9
+--- /dev/null
++++ b/test_rename_model_db_table.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++from django.test.utils import override_settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_rename_model_with_db_table():
++    """Test that RenameModel with db_table should be a noop"""
++    
++    # Create a model state with custom db_table
++    project_state = ProjectState()
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Create the table in the database
++    model_class = project_state.apps.get_model('test_app', 'TestModel')
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(model_class)
++    
++    print("Original table name:", model_class._meta.db_table)
++    print("Table exists:", connection.introspection.table_names())
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app', new_state)
++    
++    # Get the new model
++    new_model_class = new_state.apps.get_model('test_app', 'RenamedModel')
++    print("New model table name:", new_model_class._meta.db_table)
++    
++    # Apply database changes
++    print("Before database_forwards - tables:", connection.introspection.table_names())
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app', schema_editor, project_state, new_state)
++    
++    print("After database_forwards - tables:", connection.introspection.table_names())
++    
++    # The issue: even though both models have the same db_table (custom_table_name),
++    # the operation still tries to rename the table, which is unnecessary
++
++if __name__ == '__main__':
++    test_rename_model_with_db_table()
+diff --git a/test_rename_model_detailed.py b/test_rename_model_detailed.py
+new file mode 100644
+index 0000000000..5116c9d3d0
+--- /dev/null
++++ b/test_rename_model_detailed.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++from django.db.backends.base.schema import BaseDatabaseSchemaEditor
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Monkey patch to track schema editor calls
++original_alter_db_table = BaseDatabaseSchemaEditor.alter_db_table
++original_alter_field = BaseDatabaseSchemaEditor.alter_field
++
++def tracked_alter_db_table(self, model, old_db_table, new_db_table):
++    print(f"alter_db_table called: {old_db_table} -> {new_db_table}")
++    if old_db_table != new_db_table:
++        return original_alter_db_table(self, model, old_db_table, new_db_table)
++    else:
++        print("  -> Skipping because table names are the same")
++
++def tracked_alter_field(self, model, old_field, new_field):
++    print(f"alter_field called on {model._meta.db_table}: {old_field.name} -> {new_field.name}")
++    return original_alter_field(self, model, old_field, new_field)
++
++BaseDatabaseSchemaEditor.alter_db_table = tracked_alter_db_table
++BaseDatabaseSchemaEditor.alter_field = tracked_alter_field
++
++def test_rename_model_with_db_table():
++    """Test that RenameModel with db_table should be a noop"""
++    
++    # Create models with relationships to see foreign key handling
++    project_state = ProjectState()
++    
++    # Add a model with custom db_table
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Add a related model that references the first one
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='RelatedModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('test_model', models.ForeignKey('test_app.TestModel', on_delete=models.CASCADE)),
++        ],
++    ))
++    
++    # Create the tables in the database
++    test_model = project_state.apps.get_model('test_app', 'TestModel')
++    related_model = project_state.apps.get_model('test_app', 'RelatedModel')
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(test_model)
++        schema_editor.create_model(related_model)
++    
++    print("Original TestModel table name:", test_model._meta.db_table)
++    print("Original RelatedModel table name:", related_model._meta.db_table)
++    print("Tables exist:", connection.introspection.table_names())
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app', new_state)
++    
++    # Get the new model
++    new_model = new_state.apps.get_model('test_app', 'RenamedModel')
++    print("New model table name:", new_model._meta.db_table)
++    
++    # Apply database changes and track what operations are called
++    print("\n=== Applying database_forwards ===")
++    
++    with connection.schema_editor() as schema_editor:
++        operation.database_forwards('test_app', schema_editor, project_state, new_state)
++    
++    print("=== Done ===")
++
++if __name__ == '__main__':
++    test_rename_model_with_db_table()
+diff --git a/test_simple_rename.py b/test_simple_rename.py
+new file mode 100644
+index 0000000000..f0e8b554b0
+--- /dev/null
++++ b/test_simple_rename.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_should_be_noop():
++    """Test case showing RenameModel should be noop when db_table is custom"""
++    
++    # Create a model state with custom db_table
++    project_state = ProjectState()
++    project_state.add_model(ModelState(
++        app_label='test_app',
++        name='TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'}
++    ))
++    
++    # Create RenameModel operation
++    operation = RenameModel('TestModel', 'RenamedModel')
++    
++    # Apply state changes
++    new_state = project_state.clone()
++    operation.state_forwards('test_app', new_state)
++    
++    # Check if table names are the same
++    old_model = project_state.apps.get_model('test_app', 'TestModel')
++    new_model = new_state.apps.get_model('test_app', 'RenamedModel')
++    
++    print(f"Old model db_table: {old_model._meta.db_table}")
++    print(f"New model db_table: {new_model._meta.db_table}")
++    print(f"Table names are same: {old_model._meta.db_table == new_model._meta.db_table}")
++    
++    # This is the key insight: when db_table is the same, 
++    # database_forwards should be a noop
++    if old_model._meta.db_table == new_model._meta.db_table:
++        print("ISSUE: RenameModel should be a noop but currently isn't!")
++        print("The operation will still try to rename tables and update foreign keys unnecessarily.")
++
++if __name__ == '__main__':
++    test_should_be_noop()

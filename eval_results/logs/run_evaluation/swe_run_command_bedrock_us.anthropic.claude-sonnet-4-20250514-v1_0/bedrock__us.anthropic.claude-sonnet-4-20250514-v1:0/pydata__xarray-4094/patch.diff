@@ -1,0 +1,534 @@
+diff --git a/debug_coords.py b/debug_coords.py
+new file mode 100644
+index 00000000..1727a2f0
+--- /dev/null
++++ b/debug_coords.py
+@@ -0,0 +1,39 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++
++print("Stacked array:")
++print(stacked)
++print()
++
++# Test the fix - manually implement to_unstacked_dataset with proper coordinate dropping
++idx = stacked.indexes['y']
++level_number = idx._get_level_number(0)
++variables = idx.levels[level_number]
++variable_dim = idx.names[level_number]
++
++print(f"variable_dim: {variable_dim}")
++print(f"stacked coordinate name: y")
++print()
++
++# pull variables out of datarray
++for k in variables:
++    selected = stacked.sel({variable_dim: k})
++    print(f"Selected for {k}:")
++    print(selected)
++    print(f"Coordinates: {list(selected.coords.keys())}")
++    print(f"Dims: {selected.dims}")
++    
++    squeezed = selected.squeeze(drop=True)
++    print(f"After squeeze:")
++    print(squeezed)
++    print(f"Coordinates: {list(squeezed.coords.keys())}")
++    print(f"Dims: {squeezed.dims}")
++    print()
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 00000000..cbe35408
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,57 @@
++import numpy as np
++import xarray as xr
++import pandas as pd
++
++# Reproduce the issue from the PR description
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++print("Original dataset:")
++print(data)
++print()
++
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++print("Stacked array:")
++print(stacked)
++print()
++
++print("MultiIndex details:")
++idx = stacked.indexes['y']
++print(f"Index type: {type(idx)}")
++print(f"Index: {idx}")
++print(f"Levels: {idx.levels}")
++print(f"Names: {idx.names}")
++print()
++
++# Let's see what happens in the to_unstacked_dataset method step by step
++print("Debugging to_unstacked_dataset:")
++level_number = idx._get_level_number(0)  # level=0 is default
++variables = idx.levels[level_number]
++variable_dim = idx.names[level_number]
++
++print(f"level_number: {level_number}")
++print(f"variables: {variables}")
++print(f"variable_dim: {variable_dim}")
++print()
++
++# pull variables out of datarray
++data_dict = {}
++for k in variables:
++    print(f"Processing variable: {k}")
++    selected = stacked.sel({variable_dim: k})
++    print(f"Selected: {selected}")
++    squeezed = selected.squeeze(drop=True)
++    print(f"Squeezed: {squeezed}")
++    data_dict[k] = squeezed
++    print()
++
++print("data_dict keys:", list(data_dict.keys()))
++print("Trying to create Dataset...")
++try:
++    result = xr.Dataset(data_dict)
++    print("SUCCESS!")
++    print(result)
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..40d63243
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,25 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++print("Original dataset:")
++print(data)
++print()
++
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++print("Stacked array:")
++print(stacked)
++print()
++
++try:
++    unstacked = stacked.to_unstacked_dataset('y')
++    print("Unstacked dataset:")
++    print(unstacked)
++    print("SUCCESS: Roundtrip worked!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..65626a4d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,54 @@
++import numpy as np
++import xarray as xr
++
++print("=== Test 1: Original issue (single-dim variables) ===")
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++unstacked = stacked.to_unstacked_dataset('y')
++print("SUCCESS: Single-dim variables work!")
++print("Identical?", data.identical(unstacked))
++print()
++
++print("=== Test 2: Multi-dimensional variables ===")
++arr2d = xr.DataArray(
++    np.arange(6).reshape(2, 3),
++    coords=[("x", ["a", "b"]), ("y", [0, 1, 2])],
++)
++arr1d = xr.DataArray(
++    np.arange(2),
++    coords=[("x", ["a", "b"])],
++)
++data2 = xr.Dataset({"a": arr2d, "b": arr1d})
++stacked2 = data2.to_stacked_array("z", sample_dims=["x"])
++unstacked2 = stacked2.to_unstacked_dataset("z")
++print("SUCCESS: Multi-dim variables work!")
++print("Identical?", data2.identical(unstacked2))
++print()
++
++print("=== Test 3: Different level parameter ===")
++# Test with level parameter (should still work)
++try:
++    unstacked3 = stacked2.to_unstacked_dataset("z", level=0)
++    print("SUCCESS: Level parameter works!")
++    print("Identical?", data2.identical(unstacked3))
++except Exception as e:
++    print(f"ERROR with level parameter: {e}")
++print()
++
++print("=== Test 4: Variables with no common dimensions ===")
++arr_x = xr.DataArray([1, 2], coords=[("x", [0, 1])])
++arr_y = xr.DataArray([3, 4, 5], coords=[("y", [0, 1, 2])])
++try:
++    data3 = xr.Dataset({"a": arr_x, "b": arr_y})
++    # This should fail at stacking stage, not unstacking
++    stacked3 = data3.to_stacked_array("z", sample_dims=[])
++    unstacked3 = stacked3.to_unstacked_dataset("z")
++    print("SUCCESS: No common dims case works!")
++except Exception as e:
++    print(f"Expected error for no common dims: {type(e).__name__}: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_edge_case.py b/test_edge_case.py
+new file mode 100644
+index 00000000..aa344fd9
+--- /dev/null
++++ b/test_edge_case.py
+@@ -0,0 +1,41 @@
++import numpy as np
++import xarray as xr
++
++print("=== Test: Variables with additional coordinates ===")
++# Create arrays with additional coordinates
++arr1 = xr.DataArray(
++    np.arange(6).reshape(2, 3),
++    coords=[("x", [0, 1]), ("y", [10, 20, 30])],
++    attrs={"units": "meters"}
++)
++arr2 = xr.DataArray(
++    np.arange(2) * 10,
++    coords=[("x", [0, 1])],
++    attrs={"units": "seconds"}
++)
++
++# Add some additional coordinates
++arr1 = arr1.assign_coords(time=("x", [1, 2]))
++arr2 = arr2.assign_coords(time=("x", [1, 2]))
++
++data = xr.Dataset({"temperature": arr1, "pressure": arr2})
++print("Original dataset:")
++print(data)
++print()
++
++stacked = data.to_stacked_array('z', sample_dims=['x'])
++print("Stacked array:")
++print(stacked)
++print()
++
++unstacked = stacked.to_unstacked_dataset('z')
++print("Unstacked dataset:")
++print(unstacked)
++print()
++
++print("Are they identical?", data.identical(unstacked))
++print("Are they equal?", data.equals(unstacked))
++
++# Check if attributes are preserved
++print("Original temperature attrs:", data.temperature.attrs)
++print("Unstacked temperature attrs:", unstacked.temperature.attrs)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..7c9bcd82
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,34 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++
++# Test the fix - manually implement to_unstacked_dataset with proper coordinate dropping
++idx = stacked.indexes['y']
++level_number = idx._get_level_number(0)
++variables = idx.levels[level_number]
++variable_dim = idx.names[level_number]
++
++# pull variables out of datarray
++data_dict = {}
++for k in variables:
++    selected = stacked.sel({variable_dim: k})
++    # Drop the variable_dim coordinate explicitly
++    squeezed = selected.squeeze(drop=True).drop_vars(variable_dim)
++    data_dict[k] = squeezed
++
++# unstacked dataset
++result = xr.Dataset(data_dict)
++print("SUCCESS with fix!")
++print(result)
++print()
++print("Original data:")
++print(data)
++print()
++print("Are they identical?", data.identical(result))
+diff --git a/test_fix2.py b/test_fix2.py
+new file mode 100644
+index 00000000..ffd9f228
+--- /dev/null
++++ b/test_fix2.py
+@@ -0,0 +1,58 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++
++# Test the fix - manually implement to_unstacked_dataset with proper coordinate dropping
++idx = stacked.indexes['y']
++level_number = idx._get_level_number(0)
++variables = idx.levels[level_number]
++variable_dim = idx.names[level_number]
++
++print("Debug info:")
++print(f"variable_dim: {variable_dim}")
++
++# pull variables out of datarray
++data_dict = {}
++for k in variables:
++    selected = stacked.sel({variable_dim: k})
++    print(f"Selected for {k}:")
++    print(f"  coords: {list(selected.coords.keys())}")
++    print(f"  dims: {selected.dims}")
++    
++    # Try different approaches to drop the coordinate
++    try:
++        # Method 1: Use drop method
++        squeezed = selected.squeeze(drop=True).drop(variable_dim)
++        print(f"  Method 1 (drop) worked for {k}")
++    except:
++        try:
++            # Method 2: Use reset_coords and then drop
++            squeezed = selected.squeeze().reset_coords(variable_dim, drop=True)
++            print(f"  Method 2 (reset_coords) worked for {k}")
++        except:
++            # Method 3: Manual coordinate removal
++            squeezed = selected.squeeze(drop=True)
++            # Remove the coordinate manually
++            squeezed = squeezed.copy()
++            if variable_dim in squeezed.coords:
++                del squeezed.coords[variable_dim]
++            print(f"  Method 3 (manual) worked for {k}")
++    
++    data_dict[k] = squeezed
++
++# unstacked dataset
++result = xr.Dataset(data_dict)
++print("SUCCESS with fix!")
++print(result)
++print()
++print("Original data:")
++print(data)
++print()
++print("Are they identical?", data.identical(result))
+diff --git a/test_fix3.py b/test_fix3.py
+new file mode 100644
+index 00000000..a472d041
+--- /dev/null
++++ b/test_fix3.py
+@@ -0,0 +1,52 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++
++# Test the fix - manually implement to_unstacked_dataset with proper coordinate dropping
++idx = stacked.indexes['y']
++level_number = idx._get_level_number(0)
++variables = idx.levels[level_number]
++variable_dim = idx.names[level_number]
++
++# pull variables out of datarray
++data_dict = {}
++for k in variables:
++    selected = stacked.sel({variable_dim: k})
++    squeezed = selected.squeeze(drop=True)
++    
++    print(f"After squeeze for {k}:")
++    print(f"  coords: {list(squeezed.coords.keys())}")
++    print(f"  coord values: {dict(squeezed.coords)}")
++    
++    # Create a new DataArray with only the necessary coordinates
++    new_coords = {coord_name: coord_val for coord_name, coord_val in squeezed.coords.items() 
++                  if coord_name != variable_dim}
++    
++    new_da = xr.DataArray(
++        squeezed.values,
++        coords=new_coords,
++        dims=squeezed.dims,
++        name=k
++    )
++    
++    print(f"New DataArray for {k}:")
++    print(f"  coords: {list(new_da.coords.keys())}")
++    
++    data_dict[k] = new_da
++
++# unstacked dataset
++result = xr.Dataset(data_dict)
++print("SUCCESS with fix!")
++print(result)
++print()
++print("Original data:")
++print(data)
++print()
++print("Are they identical?", data.identical(result))
+diff --git a/test_fix4.py b/test_fix4.py
+new file mode 100644
+index 00000000..3a24c3e8
+--- /dev/null
++++ b/test_fix4.py
+@@ -0,0 +1,54 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++
++# Test the fix - manually implement to_unstacked_dataset with proper coordinate dropping
++idx = stacked.indexes['y']
++level_number = idx._get_level_number(0)
++variables = idx.levels[level_number]
++variable_dim = idx.names[level_number]
++
++# pull variables out of datarray
++data_dict = {}
++for k in variables:
++    selected = stacked.sel({variable_dim: k})
++    squeezed = selected.squeeze(drop=True)
++    
++    print(f"Processing {k}:")
++    print(f"  Before filtering - coords: {list(squeezed.coords.keys())}")
++    
++    # Create a new DataArray with only coordinates that are not the variable_dim
++    filtered_coords = {}
++    for coord_name, coord_val in squeezed.coords.items():
++        if coord_name != variable_dim:
++            filtered_coords[coord_name] = coord_val
++    
++    print(f"  Filtered coords: {list(filtered_coords.keys())}")
++    
++    new_da = xr.DataArray(
++        squeezed.values,
++        coords=filtered_coords,
++        dims=squeezed.dims,
++        name=k
++    )
++    
++    print(f"  Final coords: {list(new_da.coords.keys())}")
++    data_dict[k] = new_da
++
++print("\nTrying to create Dataset...")
++# unstacked dataset
++result = xr.Dataset(data_dict)
++print("SUCCESS with fix!")
++print(result)
++print()
++print("Original data:")
++print(data)
++print()
++print("Are they identical?", data.identical(result))
+diff --git a/test_fix5.py b/test_fix5.py
+new file mode 100644
+index 00000000..3438d02c
+--- /dev/null
++++ b/test_fix5.py
+@@ -0,0 +1,46 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++arr = xr.DataArray(
++    np.arange(3),
++    coords=[("x", [0, 1, 2])],
++)
++data = xr.Dataset({"a": arr, "b": arr})
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++
++# Test the fix - manually implement to_unstacked_dataset with proper coordinate dropping
++idx = stacked.indexes['y']
++level_number = idx._get_level_number(0)
++variables = idx.levels[level_number]
++variable_dim = idx.names[level_number]
++stacked_dim = 'y'  # This is the dimension we're unstacking
++
++print(f"variable_dim: {variable_dim}")
++print(f"stacked_dim: {stacked_dim}")
++
++# pull variables out of datarray
++data_dict = {}
++for k in variables:
++    selected = stacked.sel({variable_dim: k})
++    squeezed = selected.squeeze(drop=True)
++    
++    # Drop the stacked coordinate (not the variable_dim)
++    if stacked_dim in squeezed.coords:
++        squeezed = squeezed.drop(stacked_dim)
++    
++    print(f"Final DataArray for {k}:")
++    print(f"  coords: {list(squeezed.coords.keys())}")
++    
++    data_dict[k] = squeezed
++
++print("\nTrying to create Dataset...")
++# unstacked dataset
++result = xr.Dataset(data_dict)
++print("SUCCESS with fix!")
++print(result)
++print()
++print("Original data:")
++print(data)
++print()
++print("Are they identical?", data.identical(result))
+diff --git a/xarray/core/dataarray.py b/xarray/core/dataarray.py
+index b0df8749..8d61a3a1 100644
+--- a/xarray/core/dataarray.py
++++ b/xarray/core/dataarray.py
+@@ -1961,7 +1961,8 @@ class DataArray(AbstractArray, DataWithCoords):
+         # pull variables out of datarray
+         data_dict = {}
+         for k in variables:
+-            data_dict[k] = self.sel({variable_dim: k}).squeeze(drop=True)
++            selected = self.sel({variable_dim: k}).squeeze(drop=True)
++            data_dict[k] = selected.drop(dim) if dim in selected.coords else selected
+ 
+         # unstacked dataset
+         return Dataset(data_dict)

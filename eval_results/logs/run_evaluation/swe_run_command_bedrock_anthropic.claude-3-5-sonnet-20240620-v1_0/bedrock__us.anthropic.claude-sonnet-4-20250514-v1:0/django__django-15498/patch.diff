@@ -1,0 +1,208 @@
+diff --git a/django/utils/cache.py b/django/utils/cache.py
+index 90292ce4da..f6390a5a46 100644
+--- a/django/utils/cache.py
++++ b/django/utils/cache.py
+@@ -170,12 +170,10 @@ def get_conditional_response(request, etag=None, last_modified=None, response=No
+     # Get HTTP request headers.
+     if_match_etags = parse_etags(request.META.get("HTTP_IF_MATCH", ""))
+     if_unmodified_since = request.META.get("HTTP_IF_UNMODIFIED_SINCE")
+-    if_unmodified_since = if_unmodified_since and parse_http_date_safe(
+-        if_unmodified_since
+-    )
++    if_unmodified_since = parse_http_date_safe(if_unmodified_since) if if_unmodified_since else None
+     if_none_match_etags = parse_etags(request.META.get("HTTP_IF_NONE_MATCH", ""))
+     if_modified_since = request.META.get("HTTP_IF_MODIFIED_SINCE")
+-    if_modified_since = if_modified_since and parse_http_date_safe(if_modified_since)
++    if_modified_since = parse_http_date_safe(if_modified_since) if if_modified_since else None
+ 
+     # Step 1 of section 6 of RFC 7232: Test the If-Match precondition.
+     if if_match_etags and not _if_match_passes(etag, if_match_etags):
+diff --git a/test_all_conditional_headers.py b/test_all_conditional_headers.py
+new file mode 100644
+index 0000000000..64f6694106
+--- /dev/null
++++ b/test_all_conditional_headers.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.http import HttpRequest, HttpResponse
++from django.utils.cache import get_conditional_response
++
++def test_conditional_headers():
++    """Test various conditional header cases"""
++    
++    test_cases = [
++        ('HTTP_IF_MODIFIED_SINCE', 'If-Modified-Since'),
++        ('HTTP_IF_UNMODIFIED_SINCE', 'If-Unmodified-Since'),
++    ]
++    
++    header_values = [
++        ('', 'Empty string'),
++        ('   ', 'Whitespace only'),
++        ('Wed, 21 Oct 2015 07:28:00 GMT', 'Valid date'),
++        ('invalid-date', 'Invalid date'),
++    ]
++    
++    all_passed = True
++    
++    for header_key, header_name in test_cases:
++        print(f"\nTesting {header_name}:")
++        
++        for header_value, description in header_values:
++            # Create a mock request
++            request = HttpRequest()
++            request.META[header_key] = header_value
++            request.method = 'GET'
++            
++            # Create a mock response
++            response = HttpResponse("Test content")
++            response['Last-Modified'] = 'Wed, 21 Oct 2015 07:28:00 GMT'
++            
++            try:
++                # This should not raise an exception
++                result = get_conditional_response(request, response=response)
++                print(f"  SUCCESS: {description} handled correctly")
++            except Exception as e:
++                print(f"  ERROR: {description} raised exception: {e}")
++                all_passed = False
++    
++    return all_passed
++
++if __name__ == '__main__':
++    success = test_conditional_headers()
++    if success:
++        print("\nAll tests passed!")
++    else:
++        print("\nSome tests failed!")
++        sys.exit(1)
+diff --git a/test_comprehensive_if_modified_since.py b/test_comprehensive_if_modified_since.py
+new file mode 100644
+index 0000000000..0bf223d7bc
+--- /dev/null
++++ b/test_comprehensive_if_modified_since.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.http import HttpRequest, HttpResponse
++from django.utils.cache import get_conditional_response
++
++def test_if_modified_since_cases():
++    """Test various If-Modified-Since header cases"""
++    
++    test_cases = [
++        ('', 'Empty string'),
++        (None, 'None value'),
++        ('Wed, 21 Oct 2015 07:28:00 GMT', 'Valid date'),
++        ('invalid-date', 'Invalid date'),
++        ('   ', 'Whitespace only'),
++    ]
++    
++    all_passed = True
++    
++    for header_value, description in test_cases:
++        # Create a mock request
++        request = HttpRequest()
++        if header_value is not None:
++            request.META['HTTP_IF_MODIFIED_SINCE'] = header_value
++        request.method = 'GET'
++        
++        # Create a mock response
++        response = HttpResponse("Test content")
++        response['Last-Modified'] = 'Wed, 21 Oct 2015 07:28:00 GMT'
++        
++        try:
++            # This should not raise an exception
++            result = get_conditional_response(request, response=response)
++            print(f"SUCCESS: {description} handled correctly")
++        except Exception as e:
++            print(f"ERROR: {description} raised exception: {e}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == '__main__':
++    success = test_if_modified_since_cases()
++    if success:
++        print("\nAll tests passed!")
++    else:
++        print("\nSome tests failed!")
++        sys.exit(1)
+diff --git a/test_if_modified_since.py b/test_if_modified_since.py
+new file mode 100644
+index 0000000000..47ca49c9c7
+--- /dev/null
++++ b/test_if_modified_since.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.http import HttpRequest, HttpResponse
++from django.utils.cache import get_conditional_response
++
++def test_empty_if_modified_since():
++    """Test that empty If-Modified-Since header doesn't raise an exception"""
++    
++    # Create a mock request with empty If-Modified-Since header
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = ''  # Empty string
++    request.method = 'GET'
++    
++    # Create a mock response
++    response = HttpResponse("Test content")
++    response['Last-Modified'] = 'Wed, 21 Oct 2015 07:28:00 GMT'
++    
++    try:
++        # This should not raise an exception
++        result = get_conditional_response(request, response=response)
++        print("SUCCESS: Empty If-Modified-Since header handled correctly")
++        return True
++    except Exception as e:
++        print(f"ERROR: Exception raised with empty If-Modified-Since header: {e}")
++        return False
++
++if __name__ == '__main__':
++    test_empty_if_modified_since()

@@ -1,0 +1,186 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..60047a715f
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,57 @@
++import sympy as sm
++
++def test_pr_issue():
++    """Test the exact issue described in the PR"""
++    print("Testing the exact issue from the PR description...")
++    
++    # Reproduce the exact example from the PR
++    M = sm.eye(6)
++    V = 2 * sm.ones(6, 2)
++    result = M.col_insert(3, V)
++    
++    print("Original matrix M (6x6 identity):")
++    print(M)
++    print("\nMatrix V to insert (6x2 of twos):")
++    print(V)
++    print("\nResult of M.col_insert(3, V):")
++    print(result)
++    
++    # The issue was that the 3x3 identity matrix to the right of the columns of twos
++    # was shifted from the bottom three rows to the top three rows.
++    # Let's verify this is now fixed.
++    
++    # Check the structure of the result:
++    # - Should be 6x8 matrix
++    # - Columns 0-2: identity columns 0-2 from M
++    # - Columns 3-4: the inserted V (all 2s)
++    # - Columns 5-7: identity columns 3-5 from M
++    
++    assert result.shape == (6, 8), f"Expected shape (6, 8), got {result.shape}"
++    
++    # Check columns 0-2 (should be identity columns 0-2)
++    for i in range(6):
++        for j in range(3):
++            expected = 1 if i == j else 0
++            actual = result[i, j]
++            assert actual == expected, f"Column {j}: expected {expected} at row {i}, got {actual}"
++    
++    # Check columns 3-4 (should be all 2s)
++    for i in range(6):
++        for j in range(3, 5):
++            assert result[i, j] == 2, f"Inserted columns: expected 2 at [{i}, {j}], got {result[i, j]}"
++    
++    # Check columns 5-7 (should be identity columns 3-5 from original M)
++    # This is the key part that was broken before the fix
++    for i in range(6):
++        for j in range(5, 8):
++            original_col_index = j - 2  # j=5->3, j=6->4, j=7->5
++            expected = 1 if i == original_col_index else 0
++            actual = result[i, j]
++            assert actual == expected, f"Remaining columns: expected {expected} at [{i}, {j}], got {actual}"
++    
++    print("\n✓ The PR issue has been completely fixed!")
++    print("✓ The 3x3 identity matrix is now correctly positioned in the bottom-right")
++    print("✓ All matrix elements are in their expected positions")
++
++if __name__ == "__main__":
++    test_pr_issue()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ab325a927f
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,32 @@
++import sympy as sm
++
++print("SymPy version:", sm.__version__)
++print()
++
++# Create a 6x6 identity matrix
++M = sm.eye(6)
++print("Original matrix M:")
++print(M)
++print()
++
++# Create a 6x2 matrix of twos
++V = 2 * sm.ones(6, 2)
++print("Matrix V to insert:")
++print(V)
++print()
++
++# Insert V at column 3
++result = M.col_insert(3, V)
++print("Result of M.col_insert(3, V):")
++print(result)
++print()
++
++# Let's also check what the expected result should be
++# The expected result should have:
++# - First 3 columns from M (columns 0, 1, 2)
++# - Then the 2 columns from V
++# - Then the remaining 3 columns from M (columns 3, 4, 5)
++print("Expected result should be an 8-column matrix with:")
++print("- Columns 0-2: identity columns from M")
++print("- Columns 3-4: the two columns of 2s from V")
++print("- Columns 5-7: identity columns 3-5 from M")
+diff --git a/sympy/matrices/common.py b/sympy/matrices/common.py
+index 056d9bc497..4aa75e4d77 100644
+--- a/sympy/matrices/common.py
++++ b/sympy/matrices/common.py
+@@ -86,7 +86,7 @@ def entry(i, j):
+                 return self[i, j]
+             elif pos <= j < pos + other.cols:
+                 return other[i, j - pos]
+-            return self[i, j - pos - other.cols]
++            return self[i, j - other.cols]
+ 
+         return self._new(self.rows, self.cols + other.cols,
+                          lambda i, j: entry(i, j))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..6e3a3798d8
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,66 @@
++import sympy as sm
++
++def test_col_insert():
++    print("Testing col_insert fix...")
++    
++    # Test 1: Original issue case
++    print("\nTest 1: Original issue (6x6 identity, insert 6x2 at pos 3)")
++    M = sm.eye(6)
++    V = 2 * sm.ones(6, 2)
++    result = M.col_insert(3, V)
++    print("Result shape:", result.shape)
++    
++    # Check that the identity pattern is preserved correctly
++    # Columns 0-2 should be identity columns 0-2
++    for i in range(3):
++        for j in range(3):
++            expected = 1 if i == j else 0
++            actual = result[i, j]
++            assert actual == expected, f"Failed at [{i},{j}]: expected {expected}, got {actual}"
++    
++    # Columns 3-4 should be all 2s
++    for i in range(6):
++        for j in range(3, 5):
++            assert result[i, j] == 2, f"Failed at [{i},{j}]: expected 2, got {result[i, j]}"
++    
++    # Columns 5-7 should be identity columns 3-5 from original matrix
++    for i in range(6):
++        for j in range(5, 8):
++            original_col = j - 2  # j=5->3, j=6->4, j=7->5
++            expected = 1 if i == original_col else 0
++            actual = result[i, j]
++            assert actual == expected, f"Failed at [{i},{j}]: expected {expected}, got {actual}"
++    
++    print("✓ Test 1 passed")
++    
++    # Test 2: Insert at beginning
++    print("\nTest 2: Insert at beginning (3x3 identity, insert 3x1 at pos 0)")
++    M = sm.eye(3)
++    V = sm.ones(3, 1) * 5
++    result = M.col_insert(0, V)
++    expected = sm.Matrix([[5, 1, 0, 0], [5, 0, 1, 0], [5, 0, 0, 1]])
++    assert result == expected, f"Test 2 failed: {result} != {expected}"
++    print("✓ Test 2 passed")
++    
++    # Test 3: Insert at end
++    print("\nTest 3: Insert at end (3x3 identity, insert 3x1 at pos 3)")
++    M = sm.eye(3)
++    V = sm.ones(3, 1) * 7
++    result = M.col_insert(3, V)
++    expected = sm.Matrix([[1, 0, 0, 7], [0, 1, 0, 7], [0, 0, 1, 7]])
++    assert result == expected, f"Test 3 failed: {result} != {expected}"
++    print("✓ Test 3 passed")
++    
++    # Test 4: Insert multiple columns
++    print("\nTest 4: Insert multiple columns (2x2 identity, insert 2x3 at pos 1)")
++    M = sm.eye(2)
++    V = sm.ones(2, 3) * 9
++    result = M.col_insert(1, V)
++    expected = sm.Matrix([[1, 9, 9, 9, 0], [0, 9, 9, 9, 1]])
++    assert result == expected, f"Test 4 failed: {result} != {expected}"
++    print("✓ Test 4 passed")
++    
++    print("\n✓ All tests passed! The fix is working correctly.")
++
++if __name__ == "__main__":
++    test_col_insert()

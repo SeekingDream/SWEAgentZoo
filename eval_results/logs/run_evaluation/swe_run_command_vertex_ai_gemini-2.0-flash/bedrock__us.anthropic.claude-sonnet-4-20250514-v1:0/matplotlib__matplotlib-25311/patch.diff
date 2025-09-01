@@ -1,0 +1,329 @@
+diff --git a/debug_pickle.py b/debug_pickle.py
+new file mode 100644
+index 0000000000..2144ac9cc0
+--- /dev/null
++++ b/debug_pickle.py
+@@ -0,0 +1,31 @@
++import matplotlib
++matplotlib.use('agg')
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++ax.plot([1, 2, 3], [1, 2, 3], label="test")
++leg = ax.legend()
++leg.set_draggable(True)
++
++print("Before pickling:")
++print(f"Legend figure: {leg.figure}")
++print(f"Draggable object: {leg._draggable}")
++print(f"Draggable ref_artist: {leg._draggable.ref_artist}")
++print(f"Draggable ref_artist.figure: {leg._draggable.ref_artist.figure}")
++
++# Pickle and unpickle
++pickled_data = pickle.dumps(fig)
++unpickled_fig = pickle.loads(pickled_data)
++
++print("\nAfter unpickling:")
++unpickled_leg = unpickled_fig.axes[0].get_legend()
++print(f"Unpickled legend figure: {unpickled_leg.figure}")
++print(f"Unpickled draggable object: {unpickled_leg._draggable}")
++if unpickled_leg._draggable:
++    print(f"Unpickled draggable ref_artist: {unpickled_leg._draggable.ref_artist}")
++    print(f"Unpickled draggable ref_artist.figure: {getattr(unpickled_leg._draggable.ref_artist, 'figure', 'NO FIGURE ATTR')}")
++
++plt.close(fig)
++plt.close(unpickled_fig)
+diff --git a/lib/matplotlib/offsetbox.py b/lib/matplotlib/offsetbox.py
+index 1dee8a23d9..bf9893a758 100644
+--- a/lib/matplotlib/offsetbox.py
++++ b/lib/matplotlib/offsetbox.py
+@@ -1514,6 +1514,35 @@ class DraggableBase:
+                 'button_release_event', self.on_release),
+         ]
+ 
++
++    def __getstate__(self):
++        """Exclude canvas and callback-related attributes from pickling."""
++        state = self.__dict__.copy()
++        # Remove unpicklable canvas and callback references
++        state.pop("canvas", None)
++        state.pop("cids", None)
++        state.pop("_c1", None)
++        state.pop("background", None)
++        return state
++
++    def __setstate__(self, state):
++        """Restore the object state and reconnect to canvas."""
++        self.__dict__.update(state)
++        # Reconnect to canvas if ref_artist still has a figure
++        if hasattr(self, "ref_artist") and hasattr(self.ref_artist, "figure") and self.ref_artist.figure is not None:
++            self.canvas = self.ref_artist.figure.canvas
++            self._use_blit = getattr(self, "_use_blit", False) and self.canvas.supports_blit
++            self.cids = [
++                self.canvas.callbacks._connect_picklable(
++                    "pick_event", self.on_pick),
++                self.canvas.callbacks._connect_picklable(
++                    "button_release_event", self.on_release),
++            ]
++        else:
++            # If no figure, set defaults
++            self.canvas = None
++            self.cids = []
++            self._use_blit = False
+     def on_motion(self, evt):
+         if self._check_still_parented() and self.got_artist:
+             dx = evt.x - self.mouse_x
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1b2175ff4c
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++import matplotlib
++matplotlib.use('Qt5Agg')  # Force Qt backend
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) #pickling works after removing this line 
++
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Pickling worked!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++plt.close(fig)
+diff --git a/test_draggable_annotation.py b/test_draggable_annotation.py
+new file mode 100644
+index 0000000000..f41f851721
+--- /dev/null
++++ b/test_draggable_annotation.py
+@@ -0,0 +1,45 @@
++import matplotlib
++matplotlib.use('agg')
++import matplotlib.pyplot as plt
++import pickle
++
++def test_draggable_annotation_pickle():
++    """Test that figures with draggable annotations can be pickled."""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++
++    ax.plot([1, 2, 3], [1, 2, 3])
++    
++    # Create a draggable annotation
++    ann = ax.annotate('Test annotation', xy=(2, 2), xytext=(1, 3),
++                     arrowprops=dict(arrowstyle='->'))
++    ann.set_picker(True)
++    ann.draggable(True)  # Make it draggable
++
++    try:
++        # Test pickling
++        pickled_data = pickle.dumps(fig)
++        print("SUCCESS: Figure with draggable annotation pickled successfully!")
++        
++        # Test unpickling
++        unpickled_fig = pickle.loads(pickled_data)
++        print("SUCCESS: Figure with draggable annotation unpickled successfully!")
++        
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++    finally:
++        plt.close(fig)
++        if 'unpickled_fig' in locals():
++            plt.close(unpickled_fig)
++
++if __name__ == "__main__":
++    print("Testing draggable annotation pickling...")
++    result = test_draggable_annotation_pickle()
++    
++    if result:
++        print("Draggable annotation test passed!")
++    else:
++        print("Draggable annotation test failed!")
+diff --git a/test_pickle_draggable.py b/test_pickle_draggable.py
+new file mode 100644
+index 0000000000..f24a9e3ba4
+--- /dev/null
++++ b/test_pickle_draggable.py
+@@ -0,0 +1,51 @@
++import pickle
++import pytest
++import matplotlib.pyplot as plt
++
++
++def test_pickle_draggable_legend():
++    """Test that figures with draggable legends can be pickled and unpickled."""
++    fig, ax = plt.subplots()
++    ax.plot([1, 2, 3], [1, 2, 3], label='test')
++    
++    leg = ax.legend()
++    leg.set_draggable(True)
++    
++    # Test pickling
++    pickled_data = pickle.dumps(fig)
++    
++    # Test unpickling
++    unpickled_fig = pickle.loads(pickled_data)
++    
++    # Verify the legend is still draggable after unpickling
++    unpickled_legend = unpickled_fig.axes[0].get_legend()
++    assert unpickled_legend.get_draggable() is True
++    
++    plt.close(fig)
++    plt.close(unpickled_fig)
++
++
++def test_pickle_draggable_annotation():
++    """Test that figures with draggable annotations can be pickled and unpickled."""
++    fig, ax = plt.subplots()
++    ax.plot([1, 2, 3], [1, 2, 3])
++    
++    ann = ax.annotate('Test', xy=(2, 2), xytext=(1, 3),
++                     arrowprops=dict(arrowstyle='->'))
++    ann.set_picker(True)
++    ann.draggable(True)
++    
++    # Test pickling
++    pickled_data = pickle.dumps(fig)
++    
++    # Test unpickling  
++    unpickled_fig = pickle.loads(pickled_data)
++    
++    plt.close(fig)
++    plt.close(unpickled_fig)
++
++
++if __name__ == "__main__":
++    test_pickle_draggable_legend()
++    test_pickle_draggable_annotation()
++    print("All pickle tests passed!")
+diff --git a/test_pickle_fix.py b/test_pickle_fix.py
+new file mode 100644
+index 0000000000..4aed41409c
+--- /dev/null
++++ b/test_pickle_fix.py
+@@ -0,0 +1,79 @@
++import matplotlib
++matplotlib.use('agg')  # Use non-GUI backend
++import matplotlib.pyplot as plt
++import pickle
++
++def test_draggable_legend_pickle():
++    """Test that figures with draggable legends can be pickled."""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++
++    time = [0, 1, 2, 3, 4]
++    speed = [40, 43, 45, 47, 48]
++
++    ax.plot(time, speed, label="speed")
++
++    leg = ax.legend()
++    leg.set_draggable(True)  # This should not prevent pickling
++
++    try:
++        # Test pickling
++        pickled_data = pickle.dumps(fig)
++        print("SUCCESS: Figure with draggable legend pickled successfully!")
++        
++        # Test unpickling
++        unpickled_fig = pickle.loads(pickled_data)
++        print("SUCCESS: Figure with draggable legend unpickled successfully!")
++        
++        # Verify the legend is still draggable after unpickling
++        unpickled_legend = unpickled_fig.axes[0].get_legend()
++        is_draggable = unpickled_legend.get_draggable()
++        print(f"Legend draggable after unpickling: {is_draggable}")
++        
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++    finally:
++        plt.close(fig)
++        if 'unpickled_fig' in locals():
++            plt.close(unpickled_fig)
++
++def test_non_draggable_legend_pickle():
++    """Test that regular legends still work (regression test)."""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++
++    time = [0, 1, 2, 3, 4]
++    speed = [40, 43, 45, 47, 48]
++
++    ax.plot(time, speed, label="speed")
++
++    leg = ax.legend()
++    # Don't make it draggable
++
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        print("SUCCESS: Regular legend pickling still works!")
++        return True
++    except Exception as e:
++        print(f"ERROR in regular legend test: {type(e).__name__}: {e}")
++        return False
++    finally:
++        plt.close(fig)
++        if 'unpickled_fig' in locals():
++            plt.close(unpickled_fig)
++
++if __name__ == "__main__":
++    print("Testing draggable legend pickling...")
++    test1_result = test_draggable_legend_pickle()
++    
++    print("\nTesting regular legend pickling (regression test)...")
++    test2_result = test_non_draggable_legend_pickle()
++    
++    if test1_result and test2_result:
++        print("\nAll tests passed!")
++    else:
++        print("\nSome tests failed!")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..7ce881fcce
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,24 @@
++import matplotlib
++matplotlib.use('agg')  # Use agg backend to avoid GUI issues in testing
++import matplotlib.pyplot as plt
++import pickle
++
++# Exact code from the PR description
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) #pickling works after removing this line 
++
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: The exact PR scenario now works! Pickling successful.")
++except Exception as e:
++    print(f"FAILED: {type(e).__name__}: {e}")
++
++plt.close(fig)

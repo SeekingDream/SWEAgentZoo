@@ -1,0 +1,323 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 5ac2407ea3..e3ac711c9e 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -812,7 +812,7 @@ class QuerySet(AltersData):
+                 connection = connections[self.db]
+                 if (
+                     connection.features.can_return_rows_from_bulk_insert
+-                    and on_conflict is None
++                    and (on_conflict is None or on_conflict == OnConflict.UPDATE)
+                 ):
+                     assert len(returned_columns) == len(objs_without_pk)
+                 for obj_without_pk, results in zip(objs_without_pk, returned_columns):
+@@ -1837,13 +1837,16 @@ class QuerySet(AltersData):
+         inserted_rows = []
+         bulk_return = connection.features.can_return_rows_from_bulk_insert
+         for item in [objs[i : i + batch_size] for i in range(0, len(objs), batch_size)]:
+-            if bulk_return and on_conflict is None:
++            if bulk_return and (on_conflict is None or on_conflict == OnConflict.UPDATE):
+                 inserted_rows.extend(
+                     self._insert(
+                         item,
+                         fields=fields,
+                         using=self.db,
+                         returning_fields=self.model._meta.db_returning_fields,
++                        on_conflict=on_conflict,
++                        update_fields=update_fields,
++                        unique_fields=unique_fields,
+                     )
+                 )
+             else:
+diff --git a/test_bulk_create_issue.py b/test_bulk_create_issue.py
+new file mode 100644
+index 0000000000..c1185dca02
+--- /dev/null
++++ b/test_bulk_create_issue.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_bulk_create_with_update_conflicts():
++    print("Testing bulk_create with update_conflicts...")
++    
++    # Check database features
++    print(f"Database: {connection.vendor}")
++    print(f"Supports update conflicts: {connection.features.supports_update_conflicts}")
++    print(f"Supports update conflicts with target: {connection.features.supports_update_conflicts_with_target}")
++    print(f"Can return rows from bulk insert: {connection.features.can_return_rows_from_bulk_insert}")
++    
++    if not connection.features.supports_update_conflicts:
++        print("Database doesn't support update_conflicts, skipping test")
++        return
++    
++    # First, create some initial data
++    TestModel.objects.bulk_create([
++        TestModel(name='item1', value=10),
++        TestModel(name='item2', value=20),
++    ])
++    
++    print("\nInitial objects:")
++    for obj in TestModel.objects.all():
++        print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++    
++    # Now try bulk_create with update_conflicts
++    new_objects = [
++        TestModel(name='item1', value=15),  # This should update existing
++        TestModel(name='item3', value=30),  # This should be inserted
++    ]
++    
++    print("\nCalling bulk_create with update_conflicts=True...")
++    try:
++        result = TestModel.objects.bulk_create(
++            new_objects,
++            update_conflicts=True,
++            update_fields=['value'],
++            unique_fields=['name']
++        )
++        
++        print("Returned objects from bulk_create:")
++        for obj in result:
++            print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++        
++        print("\nAll objects in database after bulk_create:")
++        for obj in TestModel.objects.all():
++            print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++            
++    except Exception as e:
++        print(f"Error: {e}")
++        import sqlite3
++        print(f"SQLite version: {sqlite3.sqlite_version}")
++
++if __name__ == '__main__':
++    test_bulk_create_with_update_conflicts()
+diff --git a/test_bulk_create_with_pk.py b/test_bulk_create_with_pk.py
+new file mode 100644
+index 0000000000..e431bf86d6
+--- /dev/null
++++ b/test_bulk_create_with_pk.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_bulk_create_with_existing_pk():
++    print("=== Testing bulk_create with objects that have existing PKs ===")
++    TestModel.objects.all().delete()
++    
++    # Create initial data
++    initial = TestModel.objects.bulk_create([TestModel(name='item1', value=10)])
++    existing_obj = TestModel.objects.get(name='item1')
++    print(f"Existing object: ID: {existing_obj.id}, Name: {existing_obj.name}, Value: {existing_obj.value}")
++    
++    # Create objects with existing PKs
++    objects = [
++        TestModel(id=existing_obj.id, name='item1', value=15),  # Should update
++        TestModel(name='item2', value=20),  # Should be inserted (no PK)
++    ]
++    
++    if connection.features.supports_update_conflicts:
++        result = TestModel.objects.bulk_create(
++            objects,
++            update_conflicts=True,
++            update_fields=['value'],
++            unique_fields=['name']
++        )
++        print("Returned objects:")
++        for obj in result:
++            print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++        
++        print("All objects in database:")
++        for obj in TestModel.objects.all():
++            print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++    else:
++        print("Database doesn't support update_conflicts")
++
++if __name__ == '__main__':
++    test_bulk_create_with_existing_pk()
+diff --git a/test_comprehensive_bulk_create.py b/test_comprehensive_bulk_create.py
+new file mode 100644
+index 0000000000..a9a4d98255
+--- /dev/null
++++ b/test_comprehensive_bulk_create.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, unique=True)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def test_normal_bulk_create():
++    print("=== Testing normal bulk_create (no conflicts) ===")
++    TestModel.objects.all().delete()
++    
++    objects = [TestModel(name=f'item{i}', value=i*10) for i in range(1, 4)]
++    result = TestModel.objects.bulk_create(objects)
++    
++    print("Returned objects:")
++    for obj in result:
++        print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++
++def test_ignore_conflicts():
++    print("\n=== Testing bulk_create with ignore_conflicts ===")
++    TestModel.objects.all().delete()
++    
++    # Create initial data
++    TestModel.objects.bulk_create([TestModel(name='item1', value=10)])
++    
++    # Try to create with conflicts
++    objects = [
++        TestModel(name='item1', value=15),  # Should be ignored
++        TestModel(name='item2', value=20),  # Should be inserted
++    ]
++    
++    if connection.features.supports_ignore_conflicts:
++        result = TestModel.objects.bulk_create(objects, ignore_conflicts=True)
++        print("Returned objects:")
++        for obj in result:
++            print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++        
++        print("All objects in database:")
++        for obj in TestModel.objects.all():
++            print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++    else:
++        print("Database doesn't support ignore_conflicts")
++
++def test_update_conflicts():
++    print("\n=== Testing bulk_create with update_conflicts ===")
++    TestModel.objects.all().delete()
++    
++    # Create initial data
++    TestModel.objects.bulk_create([TestModel(name='item1', value=10)])
++    
++    # Try to create with conflicts
++    objects = [
++        TestModel(name='item1', value=15),  # Should update existing
++        TestModel(name='item2', value=20),  # Should be inserted
++    ]
++    
++    if connection.features.supports_update_conflicts:
++        result = TestModel.objects.bulk_create(
++            objects,
++            update_conflicts=True,
++            update_fields=['value'],
++            unique_fields=['name']
++        )
++        print("Returned objects:")
++        for obj in result:
++            print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++        
++        print("All objects in database:")
++        for obj in TestModel.objects.all():
++            print(f"  ID: {obj.id}, Name: {obj.name}, Value: {obj.value}")
++    else:
++        print("Database doesn't support update_conflicts")
++
++if __name__ == '__main__':
++    test_normal_bulk_create()
++    test_ignore_conflicts()
++    test_update_conflicts()

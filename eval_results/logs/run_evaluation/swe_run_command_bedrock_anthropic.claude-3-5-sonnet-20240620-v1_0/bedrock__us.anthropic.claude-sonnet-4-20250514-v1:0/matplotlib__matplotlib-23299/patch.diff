@@ -1,0 +1,188 @@
+diff --git a/debug_backend_name.py b/debug_backend_name.py
+new file mode 100644
+index 0000000000..2bcd31e0a7
+--- /dev/null
++++ b/debug_backend_name.py
+@@ -0,0 +1,16 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++print("Debugging backend name:")
++
++with rc_context():
++    fig = plt.figure()
++
++print("plt._backend_mod:", getattr(plt, '_backend_mod', 'Not set'))
++if hasattr(plt, '_backend_mod') and plt._backend_mod is not None:
++    print("Backend module name:", plt._backend_mod.__name__)
++    print("Split result:", plt._backend_mod.__name__.split('.')[-1])
++
++backend = get_backend()
++print("get_backend() returned:", backend)
++plt.close('all')
+diff --git a/lib/matplotlib/__init__.py b/lib/matplotlib/__init__.py
+index c268a56724..748750d878 100644
+--- a/lib/matplotlib/__init__.py
++++ b/lib/matplotlib/__init__.py
+@@ -1175,8 +1175,22 @@ def get_backend():
+     --------
+     matplotlib.use
+     """
+-    return rcParams['backend']
+-
++    backend = rcParams._get_backend_or_none()
++    if backend is None:
++        # Backend is auto sentinel, try to get the resolved backend name
++        # without triggering switch_backend which closes figures
++        from matplotlib import pyplot as plt
++        if hasattr(plt, "_backend_mod") and plt._backend_mod is not None:
++            # Try to get the backend name from the module
++            mod_name = plt._backend_mod.__module__
++            if mod_name.startswith("matplotlib.backends.backend_"):
++                return mod_name.split("backend_")[-1]
++            # Fallback: return a generic name indicating auto-resolution
++            return "auto"
++        # No backend loaded yet
++        return "auto"
++    return backend
++    return backend
+ 
+ def interactive(b):
+     """
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..d6d596a68d
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,16 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++# fig1 = plt.figure()  # <- UNCOMMENT THIS LINE AND IT WILL WORK
++# plt.ion()            # <- ALTERNATIVELY, UNCOMMENT THIS LINE AND IT WILL ALSO WORK
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++
++print("Before:", before)
++print("After:", after)
++print("Are they equal?", before == after)
++
++assert before == after, '\n' + before + '\n' + after
+diff --git a/test_backend_names.py b/test_backend_names.py
+new file mode 100644
+index 0000000000..c8eff6dbe2
+--- /dev/null
++++ b/test_backend_names.py
+@@ -0,0 +1,23 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, use, rc_context
++
++print("Test backend name functionality:")
++
++# Test 1: Default backend
++print("1. Default backend:", get_backend())
++
++# Test 2: After explicitly setting a backend
++use('Agg')
++print("2. After use('Agg'):", get_backend())
++
++# Test 3: Within rc_context
++with rc_context():
++    print("3. Within rc_context:", get_backend())
++
++# Test 4: After creating a figure in rc_context
++with rc_context():
++    fig = plt.figure()
++    print("4. After creating figure in rc_context:", get_backend())
++    plt.close(fig)
++
++print("Backend name tests completed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..98b080500f
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,49 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++print("Test 1: Original bug case (should work now)")
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print("Before:", before)
++print("After:", after)
++print("Test 1 passed:", before == after)
++plt.close('all')
++
++print("\nTest 2: With fig1 created first (should still work)")
++fig1 = plt.figure()
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print("Before:", before)
++print("After:", after)
++print("Test 2 passed:", before == after)
++plt.close('all')
++
++print("\nTest 3: With plt.ion() (should still work)")
++plt.ion()
++with rc_context():
++    fig2 = plt.figure()
++before = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++get_backend()
++after = f'{id(plt._pylab_helpers.Gcf)} {plt._pylab_helpers.Gcf.figs!r}'
++print("Before:", before)
++print("After:", after)
++print("Test 3 passed:", before == after)
++plt.close('all')
++
++print("\nTest 4: Test that plt.close(fig) works after get_backend()")
++with rc_context():
++    fig = plt.figure()
++get_backend()
++try:
++    plt.close(fig)  # This should work now
++    print("Test 4 passed: plt.close(fig) works after get_backend()")
++except:
++    print("Test 4 failed: plt.close(fig) doesn't work")
++
++print("\nAll tests completed!")
+diff --git a/test_specific_scenario.py b/test_specific_scenario.py
+new file mode 100644
+index 0000000000..b098da90d5
+--- /dev/null
++++ b/test_specific_scenario.py
+@@ -0,0 +1,25 @@
++import matplotlib.pyplot as plt
++from matplotlib import get_backend, rc_context
++
++print("Testing the specific scenario from the PR:")
++
++# This is the exact scenario from the PR description
++with rc_context():
++    fig2 = plt.figure()
++
++print("Figure created in rc_context")
++print("Figures before get_backend():", len(plt._pylab_helpers.Gcf.figs))
++
++backend = get_backend()
++print("Backend returned:", backend)
++print("Figures after get_backend():", len(plt._pylab_helpers.Gcf.figs))
++
++# Test that plt.close(fig2) works
++try:
++    plt.close(fig2)
++    print("SUCCESS: plt.close(fig2) worked!")
++    print("Figures after close:", len(plt._pylab_helpers.Gcf.figs))
++except Exception as e:
++    print("FAILED: plt.close(fig2) failed with:", e)
++
++print("Specific scenario test completed!")

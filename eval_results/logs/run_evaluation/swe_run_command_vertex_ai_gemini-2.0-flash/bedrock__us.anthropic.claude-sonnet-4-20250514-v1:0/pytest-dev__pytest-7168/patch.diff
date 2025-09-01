@@ -1,0 +1,165 @@
+diff --git a/src/_pytest/_io/saferepr.py b/src/_pytest/_io/saferepr.py
+index 23af4d0bb..bc734a865 100644
+--- a/src/_pytest/_io/saferepr.py
++++ b/src/_pytest/_io/saferepr.py
+@@ -9,7 +9,13 @@ def _try_repr_or_str(obj):
+     except (KeyboardInterrupt, SystemExit):
+         raise
+     except BaseException:
+-        return '{}("{}")'.format(type(obj).__name__, obj)
++        try:
++            obj_name = type(obj).__name__
++        except (KeyboardInterrupt, SystemExit):
++            raise
++        except BaseException:
++            obj_name = "object"
++        return '{}("{}")'.format(obj_name, obj)
+ 
+ 
+ def _format_repr_exception(exc: BaseException, obj: Any) -> str:
+@@ -19,8 +25,16 @@ def _format_repr_exception(exc: BaseException, obj: Any) -> str:
+         raise
+     except BaseException as exc:
+         exc_info = "unpresentable exception ({})".format(_try_repr_or_str(exc))
++    
++    try:
++        obj_name = type(obj).__name__
++    except (KeyboardInterrupt, SystemExit):
++        raise
++    except BaseException:
++        obj_name = "object"
++    
+     return "<[{} raised in repr()] {} object at 0x{:x}>".format(
+-        exc_info, obj.__class__.__name__, id(obj)
++        exc_info, obj_name, id(obj)
+     )
+ 
+ 
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..a5239006c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,33 @@
++class TestReprException:
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++class TestGetAttributeException:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++
++class TestBothExceptions:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++class TestTypeException:
++    def __getattribute__(self, attr):
++        if attr == '__class__':
++            raise RuntimeError("Error getting __class__")
++        return super().__getattribute__(attr)
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++def test_repr_exception():
++    TestReprException().some_attr
++
++def test_getattribute_exception():
++    TestGetAttributeException().some_attr
++
++def test_both_exceptions():
++    TestBothExceptions().some_attr
++
++def test_type_exception():
++    TestTypeException().some_attr
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..d516fd018
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,39 @@
++import pytest
++from _pytest._io.saferepr import saferepr
++
++def test_repr_and_getattribute_exceptions():
++    """Test that objects with both __repr__ and __getattribute__ exceptions are handled safely."""
++    
++    class ProblematicClass:
++        def __getattribute__(self, attr):
++            raise RuntimeError("Error in __getattribute__")
++        def __repr__(self):
++            raise RuntimeError("Error in __repr__")
++    
++    obj = ProblematicClass()
++    
++    # This should not raise an exception, but return a safe representation
++    result = saferepr(obj)
++    
++    # The result should contain information about the repr exception
++    assert "raised in repr()" in result
++    assert "ProblematicClass" in result or "object" in result
++    assert "0x" in result  # Should contain the object id
++
++def test_original_issue_reproduction():
++    """Test the exact scenario from the original issue."""
++    
++    class SomeClass:
++        def __getattribute__(self, attr):
++            raise RuntimeError("Error in __getattribute__")
++        def __repr__(self):
++            raise RuntimeError("Error in __repr__")
++    
++    # This should not cause an INTERNALERROR when pytest tries to format the exception
++    with pytest.raises(RuntimeError, match="Error in __getattribute__"):
++        SomeClass().attr
++
++if __name__ == "__main__":
++    test_repr_and_getattribute_exceptions()
++    test_original_issue_reproduction()
++    print("All tests passed!")
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 000000000..1f48208ef
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,11 @@
++class SomeClass:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++def test():
++    SomeClass().attr
++
++if __name__ == "__main__":
++    test()
+diff --git a/test_simple_edge_cases.py b/test_simple_edge_cases.py
+new file mode 100644
+index 000000000..21d2e1f0f
+--- /dev/null
++++ b/test_simple_edge_cases.py
+@@ -0,0 +1,21 @@
++def test_repr_exception():
++    class TestReprException:
++        def __repr__(self):
++            raise RuntimeError("Error in __repr__")
++    
++    try:
++        TestReprException().some_attr
++    except AttributeError:
++        pass
++
++def test_both_exceptions():
++    class TestBothExceptions:
++        def __getattribute__(self, attr):
++            raise RuntimeError("Error in __getattribute__")
++        def __repr__(self):
++            raise RuntimeError("Error in __repr__")
++    
++    try:
++        TestBothExceptions().some_attr
++    except RuntimeError:
++        pass

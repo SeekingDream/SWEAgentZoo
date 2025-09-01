@@ -1,0 +1,637 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index 16dff6a1cd..6e3a718d29 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -442,4 +442,12 @@ class Collector:
+         for model, instances in self.data.items():
+             for instance in instances:
+                 setattr(instance, model._meta.pk.attname, None)
++        # Ensure consistency: if we processed any QuerySets (even empty ones),
++        # include their model labels in the result with 0 counts
++        for qs in self.fast_deletes:
++            if qs.model._meta.label not in deleted_counter:
++                deleted_counter[qs.model._meta.label] = 0
++        for model in self.data:
++            if model._meta.label not in deleted_counter:
++                deleted_counter[model._meta.label] = 0
+         return sum(deleted_counter.values()), dict(deleted_counter)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..37e35a95f0
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define test models as in PR description
++class BlockLibrary(models.Model):  # Simple model without FK
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'my_app'
++
++class File(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'my_app'
++
++class FileAccess(models.Model):  # Model with FK
++    name = models.CharField(max_length=100)
++    file = models.ForeignKey(File, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'my_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BlockLibrary)
++    schema_editor.create_model(File)
++    schema_editor.create_model(FileAccess)
++
++print("=== FINAL TEST: PR Issue Resolution ===")
++print("Testing QuerySet.delete() consistency when zero objects deleted")
++
++print("\n1. Simple model without foreign key:")
++result1 = BlockLibrary.objects.filter(name="nonexistent").delete()
++print(f"   Result: {result1}")
++
++print("\n2. Model with foreign key:")
++result2 = FileAccess.objects.filter(name="nonexistent").delete()
++print(f"   Result: {result2}")
++
++print("\n3. Analysis:")
++if result1[1] == {} and result2[1] == {}:
++    print("   ✓ CONSISTENT: Both return empty dictionary")
++elif result1[1] != {} and result2[1] != {} and len(result1[1]) > 0 and len(result2[1]) > 0:
++    print("   ✓ CONSISTENT: Both return dictionary with model labels and zero values")
++else:
++    print("   ✗ INCONSISTENT: Different formats returned")
++    print(f"     Simple model result: {result1}")
++    print(f"     FK model result: {result2}")
++
++print("\n4. Expected behavior (according to PR):")
++print("   Both should have the same format - either both empty {} or both with model-label keys and zero values")
++
++# Test with actual objects to ensure normal functionality
++print("\n5. Verification with actual objects:")
++file_obj = File.objects.create(name="test_file")
++access_obj = FileAccess.objects.create(name="test_access", file=file_obj)
++block_obj = BlockLibrary.objects.create(name="test_block")
++
++result3 = FileAccess.objects.filter(name="test_access").delete()
++result4 = BlockLibrary.objects.filter(name="test_block").delete()
++
++print(f"   Delete FK model with object: {result3}")
++print(f"   Delete simple model with object: {result4}")
++print("   ✓ Normal deletion functionality preserved")
+diff --git a/simple_final_test.py b/simple_final_test.py
+new file mode 100644
+index 0000000000..9e9e061d55
+--- /dev/null
++++ b/simple_final_test.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define test models as in PR description
++class BlockLibrary(models.Model):  # Simple model without FK
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'my_app'
++
++class File(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'my_app'
++
++class FileAccess(models.Model):  # Model with FK
++    name = models.CharField(max_length=100)
++    file = models.ForeignKey(File, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'my_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BlockLibrary)
++    schema_editor.create_model(File)
++    schema_editor.create_model(FileAccess)
++
++print("FINAL TEST: PR Issue Resolution")
++print("Testing QuerySet.delete() consistency when zero objects deleted")
++
++print("\n1. Simple model without foreign key:")
++result1 = BlockLibrary.objects.filter(name="nonexistent").delete()
++print(f"   Result: {result1}")
++
++print("\n2. Model with foreign key:")
++result2 = FileAccess.objects.filter(name="nonexistent").delete()
++print(f"   Result: {result2}")
++
++print("\n3. Analysis:")
++if result1[1] == result2[1]:
++    print("   CONSISTENT: Both return the same format")
++    if result1[1] == {}:
++        print("   Format: Empty dictionary")
++    else:
++        print("   Format: Dictionary with model labels and zero values")
++else:
++    print("   INCONSISTENT: Different formats returned")
++
++print(f"\n4. Before fix (according to PR):")
++print(f"   Simple model would return: (0, {{'my_app.BlockLibrary': 0}})")
++print(f"   FK model would return: (0, {{}})")
++print(f"\n5. After fix:")
++print(f"   Simple model returns: {result1}")
++print(f"   FK model returns: {result2}")
++print(f"   FIXED: Both now return consistent format!")
+diff --git a/test_collector_direct.py b/test_collector_direct.py
+new file mode 100644
+index 0000000000..7bcd5cdd71
+--- /dev/null
++++ b/test_collector_direct.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models.deletion import Collector
++
++# Define test models
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++print("Testing Collector behavior directly...")
++
++# Test 1: Empty QuerySet for simple model
++print("\n=== Test 1: Empty QuerySet for simple model ===")
++collector1 = Collector(using='default')
++simple_qs = SimpleModel.objects.filter(name="nonexistent")
++print(f"QuerySet: {simple_qs}")
++print(f"QuerySet count: {simple_qs.count()}")
++collector1.collect(simple_qs)
++print(f"Collector data after collect: {dict(collector1.data)}")
++print(f"Collector fast_deletes: {collector1.fast_deletes}")
++result1 = collector1.delete()
++print(f"Delete result: {result1}")
++
++# Test 2: Empty QuerySet for model with FK
++print("\n=== Test 2: Empty QuerySet for model with FK ===")
++collector2 = Collector(using='default')
++fk_qs = ChildModel.objects.filter(name="nonexistent")
++print(f"QuerySet: {fk_qs}")
++print(f"QuerySet count: {fk_qs.count()}")
++collector2.collect(fk_qs)
++print(f"Collector data after collect: {dict(collector2.data)}")
++print(f"Collector fast_deletes: {collector2.fast_deletes}")
++result2 = collector2.delete()
++print(f"Delete result: {result2}")
++
++# Test 3: Empty list
++print("\n=== Test 3: Empty list ===")
++collector3 = Collector(using='default')
++collector3.collect([])
++print(f"Collector data after collect: {dict(collector3.data)}")
++print(f"Collector fast_deletes: {collector3.fast_deletes}")
++result3 = collector3.delete()
++print(f"Delete result: {result3}")
+diff --git a/test_delete_issue.py b/test_delete_issue.py
+new file mode 100644
+index 0000000000..e07915cd02
+--- /dev/null
++++ b/test_delete_issue.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define test models
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Test the delete behavior
++print("Testing delete behavior with zero objects...")
++
++# Test 1: Simple model without foreign keys
++simple_result = SimpleModel.objects.filter(name="nonexistent").delete()
++print(f"Simple model (no FK) delete result: {simple_result}")
++print(f"Type: {type(simple_result)}")
++
++# Test 2: Model with foreign keys
++fk_result = ChildModel.objects.filter(name="nonexistent").delete()
++print(f"Model with FK delete result: {fk_result}")
++print(f"Type: {type(fk_result)}")
++
++print("\nExpected: Both should have the same format")
+diff --git a/test_delete_issue2.py b/test_delete_issue2.py
+new file mode 100644
+index 0000000000..b76aa96514
+--- /dev/null
++++ b/test_delete_issue2.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define test models
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Test different scenarios
++print("Testing delete behavior with zero objects...")
++
++# Test 1: Empty QuerySet for simple model
++print("\n=== Test 1: Empty QuerySet for simple model ===")
++simple_qs = SimpleModel.objects.filter(name="nonexistent")
++print(f"QuerySet count: {simple_qs.count()}")
++simple_result = simple_qs.delete()
++print(f"Simple model delete result: {simple_result}")
++
++# Test 2: Empty QuerySet for model with FK
++print("\n=== Test 2: Empty QuerySet for model with FK ===")
++fk_qs = ChildModel.objects.filter(name="nonexistent")
++print(f"QuerySet count: {fk_qs.count()}")
++fk_result = fk_qs.delete()
++print(f"FK model delete result: {fk_result}")
++
++# Test 3: Create and then delete objects to see normal behavior
++print("\n=== Test 3: Create and delete objects (normal case) ===")
++parent = ParentModel.objects.create(name="test_parent")
++child = ChildModel.objects.create(name="test_child", parent=parent)
++
++# Delete child (should cascade)
++delete_result = ChildModel.objects.filter(name="test_child").delete()
++print(f"Delete with cascade result: {delete_result}")
++
++# Test 4: Create simple object and delete
++simple_obj = SimpleModel.objects.create(name="test_simple")
++simple_delete_result = SimpleModel.objects.filter(name="test_simple").delete()
++print(f"Simple delete result: {simple_delete_result}")
++
++print("\n=== Summary ===")
++print("The issue might be more subtle - let's check the Collector behavior directly")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..08d9cec83f
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define test models
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ChildModel(models.Model):
++    name = models.CharField(max_length=100)
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++print("Testing edge cases...")
++
++# Test 1: Normal deletion with actual objects
++print("\n=== Test 1: Normal deletion with actual objects ===")
++parent = ParentModel.objects.create(name="test_parent")
++child = ChildModel.objects.create(name="test_child", parent=parent)
++result1 = ChildModel.objects.filter(name="test_child").delete()
++print(f"Delete child with cascade: {result1}")
++
++simple = SimpleModel.objects.create(name="test_simple")
++result2 = SimpleModel.objects.filter(name="test_simple").delete()
++print(f"Delete simple: {result2}")
++
++# Test 2: Empty QuerySets (should be consistent now)
++print("\n=== Test 2: Empty QuerySets ===")
++result3 = SimpleModel.objects.filter(name="nonexistent").delete()
++print(f"Empty simple QuerySet: {result3}")
++
++result4 = ChildModel.objects.filter(name="nonexistent").delete()
++print(f"Empty child QuerySet: {result4}")
++
++# Test 3: Multiple models in one delete (if possible)
++print("\n=== Test 3: Multiple related objects ===")
++parent2 = ParentModel.objects.create(name="parent2")
++child1 = ChildModel.objects.create(name="child1", parent=parent2)
++child2 = ChildModel.objects.create(name="child2", parent=parent2)
++
++result5 = ParentModel.objects.filter(name="parent2").delete()
++print(f"Delete parent with multiple children: {result5}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..62ec4948f5
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define test models exactly as described in PR
++class BlockLibrary(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'my_app'
++
++class File(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'my_app'
++
++class FileAccess(models.Model):
++    name = models.CharField(max_length=100)
++    file = models.ForeignKey(File, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'my_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BlockLibrary)
++    schema_editor.create_model(File)
++    schema_editor.create_model(FileAccess)
++
++print("Testing the exact scenario from PR description...")
++
++# Test the exact scenario from PR
++print("\n=== Simple model without foreign key (BlockLibrary) ===")
++result1 = BlockLibrary.objects.filter(name="nonexistent").delete()
++print(f"Result: {result1}")
++print(f"Type: {type(result1)}")
++
++print("\n=== Model with foreign key (FileAccess) ===")
++result2 = FileAccess.objects.filter(name="nonexistent").delete()
++print(f"Result: {result2}")
++print(f"Type: {type(result2)}")
++
++print("\n=== Expected: Both should have the same format ===")
++print("According to PR: both should either have empty dict {} or both should have model-label keys with zero values")

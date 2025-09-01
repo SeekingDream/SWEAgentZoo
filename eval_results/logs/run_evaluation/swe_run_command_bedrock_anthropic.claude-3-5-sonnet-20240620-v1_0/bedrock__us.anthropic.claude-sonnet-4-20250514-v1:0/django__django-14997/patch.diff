@@ -1,0 +1,77 @@
+diff --git a/django/db/backends/sqlite3/schema.py b/django/db/backends/sqlite3/schema.py
+index f0c81c123b..9b70200c16 100644
+--- a/django/db/backends/sqlite3/schema.py
++++ b/django/db/backends/sqlite3/schema.py
+@@ -440,5 +440,72 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
+         else:
+             self._remake_table(model)
+ 
++
++    def _create_unique_sql(
++        self, model, fields, name=None, condition=None, deferrable=None,
++        include=None, opclasses=None, expressions=None,
++    ):
++        if expressions:
++            # SQLite does not support table aliases in index expressions
++            # Override the base implementation to handle this case
++            if (
++                (deferrable and not self.connection.features.supports_deferrable_unique_constraints) or
++                (condition and not self.connection.features.supports_partial_indexes) or
++                (include and not self.connection.features.supports_covering_indexes) or
++                (expressions and not self.connection.features.supports_expression_indexes)
++            ):
++                return None
++
++            def create_unique_name(*args, **kwargs):
++                return self.quote_name(self._create_index_name(*args, **kwargs))
++
++            from django.db.models.sql import Query
++            from django.db.backends.ddl_references import Statement, Table, IndexName
++            compiler = Query(model, alias_cols=False).get_compiler(connection=self.connection)
++            table = model._meta.db_table
++            columns = [field.column for field in fields]
++            if name is None:
++                name = IndexName(table, columns, "_uniq", create_unique_name)
++            else:
++                name = self.quote_name(name)
++            if condition or include or opclasses or expressions:
++                sql = self.sql_create_unique_index
++            else:
++                sql = self.sql_create_unique
++            if columns:
++                columns = self._index_columns(table, columns, col_suffixes=(), opclasses=opclasses)
++            else:
++                # For SQLite, compile expressions without table aliases
++                sql_parts = []
++                for expression in expressions.source_expressions:
++                    # Use a simple compiler that does not add table aliases
++                    if hasattr(expression, "target") and hasattr(expression.target, "column"):
++                        sql_parts.append(self.quote_name(expression.target.column))
++                    else:
++                        # Fallback to regular compilation but strip table references
++                        expr_sql, params = compiler.compile(expression)
++                        # Remove table aliases by replacing "table"."column" with just "column"
++                        import re
++                        expr_sql = re.sub(r'"[^"]+"\\.', "", expr_sql)
++                        if params:
++                            expr_sql = expr_sql % tuple(self.quote_value(p) for p in params)
++                        sql_parts.append(expr_sql)
++                columns = ", ".join(sql_parts)
++            return Statement(
++                sql,
++                table=Table(table, self.quote_name),
++                name=name,
++                columns=columns,
++                condition=self._index_condition_sql(condition),
++                deferrable=self._deferrable_constraint_sql(deferrable),
++                include=self._index_include_sql(model, include),
++            )
++        else:
++            # Use the base implementation for non-expression constraints
++            return super()._create_unique_sql(
++                model, fields, name=name, condition=condition, deferrable=deferrable,
++                include=include, opclasses=opclasses, expressions=expressions,
++            )
++
+     def _collate_sql(self, collation):
+         return 'COLLATE ' + collation

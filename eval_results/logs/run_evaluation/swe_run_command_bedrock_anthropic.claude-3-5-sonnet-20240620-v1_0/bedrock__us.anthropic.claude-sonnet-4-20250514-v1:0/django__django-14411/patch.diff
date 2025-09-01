@@ -1,0 +1,243 @@
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index 20d8922799..6594efd44a 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -34,6 +34,13 @@ class ReadOnlyPasswordHashWidget(forms.Widget):
+     template_name = 'auth/widgets/read_only_password_hash.html'
+     read_only = True
+ 
++    def id_for_label(self, id_):
++        """
++        Return None to prevent the label from having a "for" attribute,
++        since this widget renders as a non-labelable element.
++        """
++        return None
++
+     def get_context(self, name, value, attrs):
+         context = super().get_context(name, value, attrs)
+         summary = []
+diff --git a/test_label_behavior.py b/test_label_behavior.py
+new file mode 100644
+index 0000000000..5213bcc1d1
+--- /dev/null
++++ b/test_label_behavior.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django import forms
++from django.contrib.auth.forms import ReadOnlyPasswordHashWidget
++from django.template import Template, Context
++
++# Create a form with the ReadOnlyPasswordHashWidget
++class TestForm(forms.Form):
++    password = forms.CharField(
++        label="Password",
++        widget=ReadOnlyPasswordHashWidget(),
++        required=False
++    )
++
++# Test form rendering
++form = TestForm()
++
++# Test the label rendering using Django's form rendering
++template = Template("""
++<form>
++    {{ form.password.label_tag }}
++    {{ form.password }}
++</form>
++""")
++
++rendered = template.render(Context({'form': form}))
++print("=== Form Rendering Test ===")
++print("Rendered HTML:")
++print(rendered)
++
++# Check if the label has a 'for' attribute
++if 'for=' in rendered:
++    print("\nISSUE: Label still has 'for' attribute!")
++    # Extract the for attribute value
++    import re
++    for_match = re.search(r'for="([^"]*)"', rendered)
++    if for_match:
++        print(f"Label 'for' attribute value: {for_match.group(1)}")
++else:
++    print("\nSUCCESS: Label does not have 'for' attribute!")
++
++print("\n=== Widget Analysis ===")
++widget = form.fields['password'].widget
++print(f"Widget id_for_label(None): {widget.id_for_label(None)}")
++print(f"Widget id_for_label('test'): {widget.id_for_label('test')}")
+diff --git a/test_readonly_widget.py b/test_readonly_widget.py
+new file mode 100644
+index 0000000000..d75e9e1244
+--- /dev/null
++++ b/test_readonly_widget.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.contrib.auth.forms import ReadOnlyPasswordHashWidget
++
++# Create a simple form with the ReadOnlyPasswordHashWidget
++class TestForm(forms.Form):
++    password = forms.CharField(widget=ReadOnlyPasswordHashWidget())
++
++# Test the widget rendering
++form = TestForm()
++field = form['password']
++
++print("=== Testing ReadOnlyPasswordHashWidget ===")
++print(f"Widget class: {field.field.widget.__class__.__name__}")
++print(f"Widget id_for_label method exists: {hasattr(field.field.widget, 'id_for_label')}")
++
++# Test id_for_label behavior
++widget = field.field.widget
++widget_id = widget.id_for_label('test_id')
++print(f"id_for_label('test_id') returns: {repr(widget_id)}")
++
++# Render the widget with a proper hash or None
++widget_html = widget.render('password', None)
++print(f"Widget HTML: {widget_html}")
++
++# Render the field with label
++field_html = str(field)
++print(f"Field HTML with label: {field_html}")
++
++print("\n=== Analysis ===")
++if widget_id is not None:
++    print("ISSUE: Widget returns an ID for labels, but renders as non-labelable <div>")
++    print("SOLUTION: Override id_for_label to return None")
++else:
++    print("OK: Widget correctly returns None for id_for_label")
+diff --git a/test_with_hash.py b/test_with_hash.py
+new file mode 100644
+index 0000000000..f63dd66c93
+--- /dev/null
++++ b/test_with_hash.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.debug',
++                    'django.template.context_processors.request',
++                    'django.contrib.auth.context_processors.auth',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++from django import forms
++from django.contrib.auth.forms import ReadOnlyPasswordHashWidget
++from django.contrib.auth.hashers import make_password
++from django.template import Template, Context
++
++# Create a form with the ReadOnlyPasswordHashWidget
++class TestForm(forms.Form):
++    password = forms.CharField(
++        label="Password",
++        widget=ReadOnlyPasswordHashWidget(),
++        required=False
++    )
++
++# Test with a real password hash
++password_hash = make_password('testpassword')
++form = TestForm(data={'password': password_hash})
++
++# Test the label rendering using Django's form rendering
++template = Template("""
++<form>
++    {{ form.password.label_tag }}
++    {{ form.password }}
++</form>
++""")
++
++rendered = template.render(Context({'form': form}))
++print("=== Form Rendering Test with Real Hash ===")
++print("Rendered HTML:")
++print(rendered)
++
++# Check if the label has a 'for' attribute
++if 'for=' in rendered:
++    print("\nISSUE: Label still has 'for' attribute!")
++else:
++    print("\nSUCCESS: Label does not have 'for' attribute!")
++
++# Test widget directly
++widget = ReadOnlyPasswordHashWidget()
++widget_html = widget.render('password', password_hash)
++print(f"\n=== Direct Widget Rendering ===")
++print("Widget HTML:")
++print(widget_html)
++print(f"\nWidget id_for_label test: {widget.id_for_label('test_id')}")

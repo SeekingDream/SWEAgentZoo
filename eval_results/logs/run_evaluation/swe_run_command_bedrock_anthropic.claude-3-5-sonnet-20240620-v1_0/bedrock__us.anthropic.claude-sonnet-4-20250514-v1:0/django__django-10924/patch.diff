@@ -1,0 +1,489 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 0c64748ccd..a967c5d720 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1687,7 +1687,7 @@ class FilePathField(Field):
+ 
+     def deconstruct(self):
+         name, path, args, kwargs = super().deconstruct()
+-        if self.path != '':
++        if self.path != '' or callable(self.path):
+             kwargs['path'] = self.path
+         if self.match is not None:
+             kwargs['match'] = self.match
+@@ -1708,8 +1708,10 @@ class FilePathField(Field):
+         return str(value)
+ 
+     def formfield(self, **kwargs):
++        # Resolve callable path for form field
++        path = self.path() if callable(self.path) else self.path
+         return super().formfield(**{
+-            'path': self.path,
++            'path': path,
+             'match': self.match,
+             'recursive': self.recursive,
+             'form_class': forms.FilePathField,
+diff --git a/test_backward_compatibility.py b/test_backward_compatibility.py
+new file mode 100644
+index 0000000000..dac45fdaab
+--- /dev/null
++++ b/test_backward_compatibility.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++
++import os
++import tempfile
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++print("=== Testing Backward Compatibility ===")
++
++# Test 1: Regular string path (existing behavior)
++class TestModel1(models.Model):
++    file_path = models.FilePathField(path='/tmp/test')
++    class Meta:
++        app_label = 'test'
++
++field1 = TestModel1._meta.get_field('file_path')
++name1, path1, args1, kwargs1 = field1.deconstruct()
++print(f"String path deconstruct: {kwargs1}")
++
++# Test 2: Empty string path (default)
++class TestModel2(models.Model):
++    file_path = models.FilePathField()
++    class Meta:
++        app_label = 'test'
++
++field2 = TestModel2._meta.get_field('file_path')
++name2, path2, args2, kwargs2 = field2.deconstruct()
++print(f"Empty path deconstruct: {kwargs2}")
++
++# Test 3: All parameters
++class TestModel3(models.Model):
++    file_path = models.FilePathField(
++        path='/tmp/test',
++        match='*.txt',
++        recursive=True,
++        allow_files=False,
++        allow_folders=True
++    )
++    class Meta:
++        app_label = 'test'
++
++field3 = TestModel3._meta.get_field('file_path')
++name3, path3, args3, kwargs3 = field3.deconstruct()
++print(f"Full params deconstruct: {kwargs3}")
++
++print("SUCCESS: All existing functionality preserved!")
+diff --git a/test_filepath_callable.py b/test_filepath_callable.py
+new file mode 100644
+index 0000000000..53d14b3990
+--- /dev/null
++++ b/test_filepath_callable.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++
++import os
++import tempfile
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++def get_dynamic_path():
++    """A callable that returns a path based on current environment"""
++    return os.path.join(tempfile.gettempdir(), 'test_files')
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=255)
++    # This should work with a callable path
++    file_path = models.FilePathField(path=get_dynamic_path)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the deconstruct method
++field = TestModel._meta.get_field('file_path')
++name, path, args, kwargs = field.deconstruct()
++
++print("Current deconstruct output:")
++print(f"Name: {name}")
++print(f"Path: {path}")
++print(f"Args: {args}")
++print(f"Kwargs: {kwargs}")
++
++print(f"\nPath value type: {type(kwargs.get('path'))}")
++print(f"Path value: {kwargs.get('path')}")
++
++# Test if the path is callable
++if callable(kwargs.get('path')):
++    print("Path is callable (good for migrations)")
++    print(f"Path resolves to: {kwargs.get('path')()}")
++else:
++    print("Path is not callable (will be hardcoded in migrations)")
++
++# Test what happens when we try to serialize this for migrations
++try:
++    from django.db.migrations.serializer import serializer_factory
++    serializer = serializer_factory.get_serializer(kwargs.get('path'))
++    print(f"Serialization result: {serializer(kwargs.get('path'))}")
++except Exception as e:
++    print(f"Serialization error: {e}")
+diff --git a/test_migration_serialization.py b/test_migration_serialization.py
+new file mode 100644
+index 0000000000..4736c4abe3
+--- /dev/null
++++ b/test_migration_serialization.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import os
++import tempfile
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++def get_dynamic_path():
++    """A callable that returns a path based on current environment"""
++    path = os.path.join(tempfile.gettempdir(), 'test_files')
++    # Create the directory if it doesn't exist
++    os.makedirs(path, exist_ok=True)
++    return path
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=255)
++    # This should work with a callable path
++    file_path = models.FilePathField(path=get_dynamic_path)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the deconstruct method
++field = TestModel._meta.get_field('file_path')
++name, path, args, kwargs = field.deconstruct()
++
++print("Deconstruct output:")
++print(f"Name: {name}")
++print(f"Path: {path}")
++print(f"Args: {args}")
++print(f"Kwargs: {kwargs}")
++
++# Test migration serialization
++try:
++    from django.db.migrations.serializer import serializer_factory
++    
++    # Test serializing the path parameter
++    path_value = kwargs.get('path')
++    print(f"\nPath value: {path_value}")
++    print(f"Path is callable: {callable(path_value)}")
++    
++    if callable(path_value):
++        print(f"Path function name: {path_value.__name__}")
++        print(f"Path function module: {path_value.__module__}")
++        print(f"Path resolves to: {path_value()}")
++        
++        # Try to serialize the function using the correct API
++        serializer_class = serializer_factory.get_serializer(path_value)
++        serializer = serializer_class(path_value)
++        serialized_path, imports = serializer.serialize()
++        print(f"Serialized path: {serialized_path}")
++        print(f"Required imports: {imports}")
++        
++except Exception as e:
++    print(f"Serialization error: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test formfield method
++print("\nTesting formfield method:")
++try:
++    form_field = field.formfield()
++    print(f"Form field path: {form_field.path}")
++    print(f"Form field path type: {type(form_field.path)}")
++    print("SUCCESS: Formfield method works with callable path!")
++except Exception as e:
++    print(f"Formfield error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..da1cc22e5e
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++
++import os
++import tempfile
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        # Simulate the LOCAL_FILE_DIR setting from the PR
++        LOCAL_FILE_DIR='/home/user/server_files'
++    )
++
++import django
++django.setup()
++
++# Simulate the scenario from the PR description
++def get_local_file_path():
++    """Simulate os.path.join(settings.LOCAL_FILE_DIR, 'example_dir')"""
++    return os.path.join(settings.LOCAL_FILE_DIR, 'example_dir')
++
++class LocalFiles(models.Model):
++    name = models.CharField(max_length=255)
++    # Using callable instead of hardcoded path
++    file = models.FilePathField(path=get_local_file_path)
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Testing PR Scenario: FilePathField with callable path ===")
++
++# Test the deconstruct method (this is what makemigrations uses)
++field = LocalFiles._meta.get_field('file')
++name, path, args, kwargs = field.deconstruct()
++
++print(f"Field deconstruct output:")
++print(f"  Name: {name}")
++print(f"  Path: {path}")
++print(f"  Args: {args}")
++print(f"  Kwargs: {kwargs}")
++
++# Test migration serialization
++from django.db.migrations.serializer import serializer_factory
++
++path_value = kwargs.get('path')
++if callable(path_value):
++    print(f"\nSUCCESS: Path is callable: {path_value}")
++    print(f"  Function: {path_value.__name__}")
++    print(f"  Module: {path_value.__module__}")
++    print(f"  Current resolution: {path_value()}")
++    
++    # Test serialization for migrations
++    serializer = serializer_factory(path_value)
++    serialized_path, imports = serializer.serialize()
++    print(f"  Migration serialization: {serialized_path}")
++    print(f"  Required imports: {imports}")
++    
++    print(f"\nSUCCESS: SUCCESS: The path will be dynamic in migrations!")
++    print(f"  Instead of hardcoding '{path_value()}' in the migration,")
++    print(f"  it will use '{serialized_path}' which resolves at runtime.")
++else:
++    print(f"\nFAILED: FAILED: Path is not callable: {path_value}")
++
++# Simulate different environments
++print(f"\n=== Simulating different environments ===")
++
++# Environment 1: Development machine
++original_setting = settings.LOCAL_FILE_DIR
++settings.LOCAL_FILE_DIR = '/home/dev/files'
++print(f"Dev environment: {get_local_file_path()}")
++
++# Environment 2: Production machine  
++settings.LOCAL_FILE_DIR = '/var/app/files'
++print(f"Production environment: {get_local_file_path()}")
++
++# Restore original
++settings.LOCAL_FILE_DIR = original_setting
++print(f"Original environment: {get_local_file_path()}")
++
++print(f"\nSUCCESS: The callable path adapts to different environments!")
+diff --git a/test_proper_serialization.py b/test_proper_serialization.py
+new file mode 100644
+index 0000000000..3ca34efff0
+--- /dev/null
++++ b/test_proper_serialization.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python3
++
++import os
++import tempfile
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++# Import the function from a proper module
++from test_utils import get_dynamic_path
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=255)
++    # This should work with a callable path
++    file_path = models.FilePathField(path=get_dynamic_path)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the deconstruct method
++field = TestModel._meta.get_field('file_path')
++name, path, args, kwargs = field.deconstruct()
++
++print("Deconstruct output:")
++print(f"Name: {name}")
++print(f"Path: {path}")
++print(f"Args: {args}")
++print(f"Kwargs: {kwargs}")
++
++# Test migration serialization
++try:
++    from django.db.migrations.serializer import serializer_factory
++    
++    # Test serializing the path parameter
++    path_value = kwargs.get('path')
++    print(f"\nPath value: {path_value}")
++    print(f"Path is callable: {callable(path_value)}")
++    
++    if callable(path_value):
++        print(f"Path function name: {path_value.__name__}")
++        print(f"Path function module: {path_value.__module__}")
++        print(f"Path resolves to: {path_value()}")
++        
++        # Try to serialize the function using the correct API
++        serializer = serializer_factory(path_value)
++        serialized_path, imports = serializer.serialize()
++        print(f"Serialized path: {serialized_path}")
++        print(f"Required imports: {imports}")
++        print("SUCCESS: Function can be serialized for migrations!")
++        
++except Exception as e:
++    print(f"Serialization error: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test formfield method
++print("\nTesting formfield method:")
++try:
++    form_field = field.formfield()
++    print(f"Form field path: {form_field.path}")
++    print(f"Form field path type: {type(form_field.path)}")
++    print("SUCCESS: Formfield method works with callable path!")
++except Exception as e:
++    print(f"Formfield error: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test with string path for comparison
++print("\nTesting with string path for comparison:")
++string_field = models.FilePathField(path='/tmp/test_files')
++name2, path2, args2, kwargs2 = string_field.deconstruct()
++print(f"String path kwargs: {kwargs2}")
++
++print("\nTesting edge cases:")
++# Test with empty string path (default)
++empty_field = models.FilePathField()
++name3, path3, args3, kwargs3 = empty_field.deconstruct()
++print(f"Empty path kwargs: {kwargs3}")
++
++# Test with callable that returns empty string
++def empty_path():
++    return ''
++
++empty_callable_field = models.FilePathField(path=empty_path)
++name4, path4, args4, kwargs4 = empty_callable_field.deconstruct()
++print(f"Empty callable path kwargs: {kwargs4}")
+diff --git a/test_utils.py b/test_utils.py
+new file mode 100644
+index 0000000000..6c6c6a6a03
+--- /dev/null
++++ b/test_utils.py
+@@ -0,0 +1,9 @@
++import os
++import tempfile
++
++def get_dynamic_path():
++    """A callable that returns a path based on current environment"""
++    path = os.path.join(tempfile.gettempdir(), 'test_files')
++    # Create the directory if it doesn't exist
++    os.makedirs(path, exist_ok=True)
++    return path

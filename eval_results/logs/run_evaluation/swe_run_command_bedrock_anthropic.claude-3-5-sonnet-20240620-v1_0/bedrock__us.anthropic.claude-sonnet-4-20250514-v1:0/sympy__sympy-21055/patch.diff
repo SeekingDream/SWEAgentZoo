@@ -1,0 +1,170 @@
+diff --git a/sympy/assumptions/refine.py b/sympy/assumptions/refine.py
+index e1f97190c0..b33c22547f 100644
+--- a/sympy/assumptions/refine.py
++++ b/sympy/assumptions/refine.py
+@@ -350,6 +350,38 @@ def refine_sign(expr, assumptions):
+     return expr
+ 
+ 
++def refine_arg(expr, assumptions):
++    """
++    Handler for the argument function.
++
++    Examples
++    ========
++
++    >>> from sympy import Q, arg
++    >>> from sympy.assumptions.refine import refine_arg
++    >>> from sympy.abc import x
++    >>> refine_arg(arg(x), Q.positive(x))
++    0
++    >>> refine_arg(arg(x), Q.negative(x))
++    pi
++    """
++    from sympy import S
++    arg_expr = expr.args[0]
++    if ask(Q.positive(arg_expr), assumptions):
++        return S.Zero
++    if ask(Q.negative(arg_expr), assumptions):
++        return S.Pi
++    # For purely imaginary numbers
++    if ask(Q.imaginary(arg_expr), assumptions):
++        # Get the imaginary part
++        im_part = arg_expr / S.ImaginaryUnit
++        if ask(Q.positive(im_part), assumptions):
++            return S.Pi / 2
++        if ask(Q.negative(im_part), assumptions):
++            return -S.Pi / 2
++    return expr
++
++
+ def refine_matrixelement(expr, assumptions):
+     """
+     Handler for symmetric part.
+@@ -380,5 +412,6 @@ def refine_matrixelement(expr, assumptions):
+     're': refine_re,
+     'im': refine_im,
+     'sign': refine_sign,
++    'arg': refine_arg,
+     'MatrixElement': refine_matrixelement
+ }  # type: Dict[str, Callable[[Expr, Boolean], Expr]]
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..0716c34432
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,23 @@
++from sympy import *
++
++print("Testing edge cases:")
++
++# Test with zero
++var('x, y')
++print(f"arg(x) with Q.zero(x): {refine(arg(x), Q.zero(x))}")
++
++# Test with complex expressions
++print(f"arg(x + I*y) with Q.positive(x) & Q.positive(y): {refine(arg(x + I*y), Q.positive(x) & Q.positive(y))}")
++
++# Test with real assumption (should not change)
++print(f"arg(x) with Q.real(x): {refine(arg(x), Q.real(x))}")
++
++# Test with multiple variables
++var('a, b')
++print(f"arg(a*b) with Q.positive(a) & Q.positive(b): {refine(arg(a*b), Q.positive(a) & Q.positive(b))}")
++
++# Test with constants
++print(f"arg(2): {refine(arg(2))}")
++print(f"arg(-3): {refine(arg(-3))}")
++print(f"arg(I): {refine(arg(I))}")
++print(f"arg(-I): {refine(arg(-I))}")
+diff --git a/test_original_problem.py b/test_original_problem.py
+new file mode 100644
+index 0000000000..d6343680ef
+--- /dev/null
++++ b/test_original_problem.py
+@@ -0,0 +1,20 @@
++from sympy import *
++
++# Reproduce the exact example from the PR description
++var('a,x')
++J = Integral(sin(x)*exp(-a*x),(x,0,oo))
++print("J =", J)
++
++result = J.doit()
++print("J.doit() =", result)
++
++refined = refine(J.doit(), Q.positive(a))
++print("refine(J.doit(), Q.positive(a)) =", refined)
++
++print("refine(abs(a), Q.positive(a)) =", refine(abs(a), Q.positive(a)))
++print("refine(arg(a), Q.positive(a)) =", refine(arg(a), Q.positive(a)))
++
++# Verify that the condition is now satisfied
++condition = 2*Abs(arg(a)) < pi
++print(f"2*Abs(arg(a)) < pi = {condition}")
++print(f"refine(2*Abs(arg(a)) < pi, Q.positive(a)) = {refine(condition, Q.positive(a))}")
+diff --git a/test_refine_comprehensive.py b/test_refine_comprehensive.py
+new file mode 100644
+index 0000000000..6a54004910
+--- /dev/null
++++ b/test_refine_comprehensive.py
+@@ -0,0 +1,33 @@
++from sympy import *
++
++# Test various cases for arg refinement
++var('x, y')
++
++print("Testing arg refinement with various assumptions:")
++
++# Test positive real
++print(f"arg(x) with Q.positive(x): {refine(arg(x), Q.positive(x))}")
++
++# Test negative real  
++print(f"arg(x) with Q.negative(x): {refine(arg(x), Q.negative(x))}")
++
++# Test positive imaginary
++print(f"arg(I*x) with Q.positive(x): {refine(arg(I*x), Q.positive(x))}")
++
++# Test negative imaginary
++print(f"arg(I*x) with Q.negative(x): {refine(arg(I*x), Q.negative(x))}")
++
++# Test with no assumptions (should return unchanged)
++print(f"arg(x) with no assumptions: {refine(arg(x))}")
++
++# Test the original problem case
++print("\nTesting original problem:")
++var('a')
++J = Integral(sin(x)*exp(-a*x),(x,0,oo))
++result = J.doit()
++print(f"Original: {result}")
++refined = refine(result, Q.positive(a))
++print(f"Refined with Q.positive(a): {refined}")
++
++# Test that the condition 2*Abs(arg(a)) < pi is satisfied when a is positive
++print(f"\n2*Abs(arg(a)) < pi when a is positive: {refine(2*Abs(arg(a)) < pi, Q.positive(a))}")
+diff --git a/test_refine_issue.py b/test_refine_issue.py
+new file mode 100644
+index 0000000000..fee98ad432
+--- /dev/null
++++ b/test_refine_issue.py
+@@ -0,0 +1,20 @@
++from sympy import *
++
++# Test the issue described in the PR
++var('a,x')
++J = Integral(sin(x)*exp(-a*x),(x,0,oo))
++result = J.doit()
++print("Original integral result:")
++print(result)
++
++print("\nRefining with Q.positive(a):")
++refined = refine(result, Q.positive(a))
++print(refined)
++
++print("\nTesting refine on abs(a) with Q.positive(a):")
++print(refine(abs(a), Q.positive(a)))
++
++print("\nTesting refine on arg(a) with Q.positive(a):")
++print(refine(arg(a), Q.positive(a)))
++
++print("\nExpected result for arg(a) with Q.positive(a): 0")

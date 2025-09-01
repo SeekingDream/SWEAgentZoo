@@ -1,0 +1,835 @@
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..3e09b5c7fd
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.messages',
++        'django.contrib.sessions',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.core import checks
++
++# Define test models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Define admin with problematic list_display
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]
++
++def debug_hasattr():
++    print("Debugging hasattr behavior...")
++    
++    question_admin = QuestionAdmin(Question, admin.site)
++    item = "choice"
++    
++    print(f"hasattr(question_admin, '{item}'): {hasattr(question_admin, item)}")
++    
++    if hasattr(question_admin, item):
++        attr = getattr(question_admin, item)
++        print(f"Type of attribute: {type(attr)}")
++        print(f"Attribute value: {attr}")
++        print(f"Is callable: {callable(attr)}")
++    
++    # Check if it's a field on the model
++    try:
++        field = question_admin.model._meta.get_field(item)
++        print(f"Found field on model: {field}")
++    except Exception as e:
++        print(f"No field on model: {e}")
++    
++    # Check if it's an attribute on the model
++    try:
++        model_attr = getattr(question_admin.model, item)
++        print(f"Found attribute on model: {model_attr}")
++    except AttributeError as e:
++        print(f"No attribute on model: {e}")
++
++if __name__ == "__main__":
++    debug_hasattr()
+diff --git a/debug_reverse_relation.py b/debug_reverse_relation.py
+new file mode 100644
+index 0000000000..73fdc80520
+--- /dev/null
++++ b/debug_reverse_relation.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.messages',
++        'django.contrib.sessions',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.utils import _get_non_gfk_field
++from django.core.exceptions import FieldDoesNotExist
++
++# Test models
++class Tag(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Article(models.Model):
++    title = models.CharField(max_length=200)
++    tags = models.ManyToManyField(Tag)
++    
++    class Meta:
++        app_label = '__main__'
++
++def debug_reverse_relation():
++    print("Debugging reverse relation 'article' on Tag model...")
++    
++    # Check what happens when we try to get 'article' field on Tag
++    try:
++        field = Tag._meta.get_field('article')
++        print(f"Tag._meta.get_field('article') found: {field}")
++        print(f"Field type: {type(field)}")
++        print(f"Is relation: {field.is_relation}")
++        if hasattr(field, 'many_to_one'):
++            print(f"Many to one: {field.many_to_one}")
++        if hasattr(field, 'one_to_many'):
++            print(f"One to many: {field.one_to_many}")
++        if hasattr(field, 'many_to_many'):
++            print(f"Many to many: {field.many_to_many}")
++    except FieldDoesNotExist as e:
++        print(f"Tag._meta.get_field('article') failed: {e}")
++    
++    # Check what _get_non_gfk_field does
++    try:
++        field = _get_non_gfk_field(Tag._meta, 'article')
++        print(f"_get_non_gfk_field(Tag._meta, 'article') found: {field}")
++    except FieldDoesNotExist as e:
++        print(f"_get_non_gfk_field(Tag._meta, 'article') failed: {e}")
++    except Exception as e:
++        print(f"_get_non_gfk_field(Tag._meta, 'article') error: {e}")
++    
++    # Check if Tag has 'article' as an attribute
++    print(f"hasattr(Tag, 'article'): {hasattr(Tag, 'article')}")
++    
++    # Check admin validation
++    class TagAdmin(admin.ModelAdmin):
++        list_display = ["name", "article"]
++    
++    admin_instance = TagAdmin(Tag, admin.site)
++    errors = admin_instance.check()
++    print(f"Admin check errors: {len(errors)}")
++    for error in errors:
++        print(f"  {error.id}: {error.msg}")
++
++if __name__ == "__main__":
++    debug_reverse_relation()
+diff --git a/django/contrib/admin/checks.py b/django/contrib/admin/checks.py
+index 0fefe65e48..ae4ae43ded 100644
+--- a/django/contrib/admin/checks.py
++++ b/django/contrib/admin/checks.py
+@@ -3,7 +3,7 @@ from itertools import chain
+ 
+ from django.apps import apps
+ from django.conf import settings
+-from django.contrib.admin.utils import NotRelationField, flatten, get_fields_from_path
++from django.contrib.admin.utils import NotRelationField, flatten, get_fields_from_path, _get_non_gfk_field
+ from django.core import checks
+ from django.core.exceptions import FieldDoesNotExist
+ from django.db import models
+@@ -896,7 +896,7 @@ class ModelAdminChecks(BaseModelAdminChecks):
+         elif hasattr(obj, item):
+             return []
+         try:
+-            field = obj.model._meta.get_field(item)
++            field = _get_non_gfk_field(obj.model._meta, item)
+         except FieldDoesNotExist:
+             try:
+                 field = getattr(obj.model, item)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4aadbd5c9a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.messages',
++        'django.contrib.sessions',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.core import checks
++
++# Define test models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Define admin with problematic list_display
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]  # This should trigger E108 but doesn't
++
++# Test the current validation
++def test_current_validation():
++    print("Testing current validation...")
++    
++    # Create admin instance
++    question_admin = QuestionAdmin(Question, admin.site)
++    
++    # Run checks
++    errors = question_admin.check()
++    
++    print(f"Number of errors found: {len(errors)}")
++    for error in errors:
++        print(f"Error {error.id}: {error.msg}")
++    
++    if not errors:
++        print("No errors found - this is the bug! E108 should have been triggered.")
++    
++    return errors
++
++if __name__ == "__main__":
++    test_current_validation()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..272386856d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.messages',
++        'django.contrib.sessions',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.core import checks
++
++# Define test models
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    def custom_method(self):
++        return "custom"
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test cases
++class ValidQuestionAdmin(admin.ModelAdmin):
++    list_display = ["question_text", "pub_date", "custom_method"]  # Valid fields and method
++
++class InvalidQuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]  # Invalid - reverse relation
++
++class AnotherInvalidQuestionAdmin(admin.ModelAdmin):
++    list_display = ["nonexistent_field"]  # Invalid - doesn't exist
++
++class AdminWithCustomMethod(admin.ModelAdmin):
++    list_display = ["question_text", "admin_custom_method"]
++    
++    def admin_custom_method(self, obj):
++        return "admin method"
++
++def test_all_cases():
++    print("Testing various list_display cases...")
++    
++    test_cases = [
++        ("ValidQuestionAdmin", ValidQuestionAdmin),
++        ("InvalidQuestionAdmin", InvalidQuestionAdmin),
++        ("AnotherInvalidQuestionAdmin", AnotherInvalidQuestionAdmin),
++        ("AdminWithCustomMethod", AdminWithCustomMethod),
++    ]
++    
++    for name, admin_class in test_cases:
++        print(f"\n--- Testing {name} ---")
++        admin_instance = admin_class(Question, admin.site)
++        errors = admin_instance.check()
++        
++        print(f"Number of errors: {len(errors)}")
++        for error in errors:
++            print(f"  Error {error.id}: {error.msg}")
++        
++        if not errors:
++            print("  No errors - this admin configuration is valid")
++
++if __name__ == "__main__":
++    test_all_cases()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..7a633dee64
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,112 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.messages',
++        'django.contrib.sessions',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++
++# Test models with various relationship types
++class Tag(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Article(models.Model):
++    title = models.CharField(max_length=200)
++    tags = models.ManyToManyField(Tag)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Comment(models.Model):
++    article = models.ForeignKey(Article, on_delete=models.CASCADE)
++    text = models.TextField()
++    
++    class Meta:
++        app_label = '__main__'
++
++def test_edge_cases():
++    """Test edge cases with different relationship types"""
++    print("Testing edge cases...")
++    
++    # Test 1: ManyToMany field should be valid in list_display
++    class ArticleAdmin1(admin.ModelAdmin):
++        list_display = ["title", "tags"]  # M2M field - should be valid
++    
++    admin_instance = ArticleAdmin1(Article, admin.site)
++    errors = admin_instance.check()
++    
++    # Note: M2M fields might trigger E109, not E108
++    e108_errors = [e for e in errors if e.id == "admin.E108"]
++    if e108_errors:
++        print("❌ FAILURE: M2M field 'tags' should not trigger E108")
++        for error in e108_errors:
++            print(f"  {error.msg}")
++        return False
++    else:
++        print("✅ M2M field 'tags' correctly handled (no E108)")
++    
++    # Test 2: Reverse relation should trigger E108
++    class TagAdmin1(admin.ModelAdmin):
++        list_display = ["name", "article"]  # Reverse relation - should trigger E108
++    
++    admin_instance = TagAdmin1(Tag, admin.site)
++    errors = admin_instance.check()
++    e108_errors = [e for e in errors if e.id == "admin.E108"]
++    
++    if not e108_errors:
++        print("❌ FAILURE: Reverse relation 'article' should trigger E108")
++        return False
++    else:
++        print("✅ Reverse relation 'article' correctly triggers E108")
++    
++    # Test 3: Valid FK field should work
++    class CommentAdmin1(admin.ModelAdmin):
++        list_display = ["text", "article"]  # FK field - should be valid
++    
++    admin_instance = CommentAdmin1(Comment, admin.site)
++    errors = admin_instance.check()
++    e108_errors = [e for e in errors if e.id == "admin.E108"]
++    
++    if e108_errors:
++        print("❌ FAILURE: FK field 'article' should not trigger E108")
++        for error in e108_errors:
++            print(f"  {error.msg}")
++        return False
++    else:
++        print("✅ FK field 'article' correctly handled (no E108)")
++    
++    return True
++
++if __name__ == "__main__":
++    if test_edge_cases():
++        print("\n🎉 All edge case tests passed!")
++    else:
++        print("\n💥 Some edge case tests failed!")
++        sys.exit(1)
+diff --git a/test_fix_validation.py b/test_fix_validation.py
+new file mode 100644
+index 0000000000..39e8bcae9b
+--- /dev/null
++++ b/test_fix_validation.py
+@@ -0,0 +1,133 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.messages',
++        'django.contrib.sessions',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.core import checks
++
++# Test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=200)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    def custom_method(self):
++        return "custom"
++    
++    class Meta:
++        app_label = '__main__'
++
++def test_existing_functionality():
++    """Test that existing valid configurations still work"""
++    print("Testing existing functionality...")
++    
++    # Valid configurations that should pass
++    class ValidBookAdmin1(admin.ModelAdmin):
++        list_display = ["title"]  # Real field
++    
++    class ValidBookAdmin2(admin.ModelAdmin):
++        list_display = ["title", "author"]  # Real fields including FK
++    
++    class ValidBookAdmin3(admin.ModelAdmin):
++        list_display = ["title", "custom_method"]  # Field + model method
++    
++    class ValidBookAdmin4(admin.ModelAdmin):
++        list_display = ["title", "admin_method"]
++        
++        def admin_method(self, obj):
++            return "admin"
++    
++    valid_configs = [
++        ("ValidBookAdmin1", ValidBookAdmin1),
++        ("ValidBookAdmin2", ValidBookAdmin2), 
++        ("ValidBookAdmin3", ValidBookAdmin3),
++        ("ValidBookAdmin4", ValidBookAdmin4),
++    ]
++    
++    for name, admin_class in valid_configs:
++        admin_instance = admin_class(Book, admin.site)
++        errors = admin_instance.check()
++        if errors:
++            print(f"❌ REGRESSION: {name} should be valid but has errors:")
++            for error in errors:
++                print(f"  {error.id}: {error.msg}")
++            return False
++        else:
++            print(f"✅ {name}: Valid (no errors)")
++    
++    return True
++
++def test_new_validation():
++    """Test that the new validation catches reverse relations"""
++    print("\nTesting new validation...")
++    
++    # Invalid configurations that should now be caught
++    class InvalidBookAdmin1(admin.ModelAdmin):
++        list_display = ["book"]  # Reverse relation from Author
++    
++    class InvalidBookAdmin2(admin.ModelAdmin):
++        list_display = ["nonexistent"]  # Doesn't exist
++    
++    invalid_configs = [
++        ("InvalidBookAdmin1", InvalidBookAdmin1, "reverse relation"),
++        ("InvalidBookAdmin2", InvalidBookAdmin2, "nonexistent field"),
++    ]
++    
++    for name, admin_class, description in invalid_configs:
++        admin_instance = admin_class(Author, admin.site)  # Note: using Author model
++        errors = admin_instance.check()
++        if not errors:
++            print(f"❌ FAILURE: {name} ({description}) should have errors but doesn't")
++            return False
++        else:
++            e108_found = any(error.id == "admin.E108" for error in errors)
++            if e108_found:
++                print(f"✅ {name}: Correctly caught E108 for {description}")
++            else:
++                print(f"❌ FAILURE: {name} has errors but not E108:")
++                for error in errors:
++                    print(f"  {error.id}: {error.msg}")
++                return False
++    
++    return True
++
++if __name__ == "__main__":
++    success1 = test_existing_functionality()
++    success2 = test_new_validation()
++    
++    if success1 and success2:
++        print("\n🎉 All tests passed! The fix works correctly.")
++    else:
++        print("\n💥 Some tests failed!")
++        sys.exit(1)
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..2268fae012
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.messages',
++        'django.contrib.sessions',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.utils import _get_non_gfk_field
++from django.core.exceptions import FieldDoesNotExist
++
++# Exact models from PR
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++def test_original_issue():
++    print("Testing original PR issue: Question.choice reverse relation...")
++    
++    # Check what happens when we try to get 'choice' field on Question
++    try:
++        field = Question._meta.get_field('choice')
++        print(f"Question._meta.get_field('choice') found: {field}")
++        print(f"Field type: {type(field)}")
++        print(f"Is relation: {field.is_relation}")
++        if hasattr(field, 'many_to_one'):
++            print(f"Many to one: {field.many_to_one}")
++        if hasattr(field, 'one_to_many'):
++            print(f"One to many: {field.one_to_many}")
++        if hasattr(field, 'many_to_many'):
++            print(f"Many to many: {field.many_to_many}")
++    except FieldDoesNotExist as e:
++        print(f"Question._meta.get_field('choice') failed: {e}")
++    
++    # Check what _get_non_gfk_field does
++    try:
++        field = _get_non_gfk_field(Question._meta, 'choice')
++        print(f"_get_non_gfk_field(Question._meta, 'choice') found: {field}")
++    except FieldDoesNotExist as e:
++        print(f"_get_non_gfk_field(Question._meta, 'choice') failed: {e} ✅")
++    except Exception as e:
++        print(f"_get_non_gfk_field(Question._meta, 'choice') error: {e}")
++    
++    # Check admin validation
++    class QuestionAdmin(admin.ModelAdmin):
++        list_display = ["choice"]
++    
++    admin_instance = QuestionAdmin(Question, admin.site)
++    errors = admin_instance.check()
++    print(f"Admin check errors: {len(errors)}")
++    for error in errors:
++        print(f"  {error.id}: {error.msg}")
++    
++    return len(errors) > 0
++
++if __name__ == "__main__":
++    success = test_original_issue()
++    if success:
++        print("\n✅ Original issue is now properly caught!")
++    else:
++        print("\n❌ Original issue is still not caught!")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..fa7310ec03
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings exactly like the PR scenario
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.messages',
++        'django.contrib.sessions',
++        'polls',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++# Create a polls app structure
++class PollsConfig:
++    name = 'polls'
++    verbose_name = 'Polls'
++
++sys.modules['polls'] = type('polls', (), {
++    '__file__': __file__,
++    'default_app_config': 'polls.PollsConfig',
++})
++sys.modules['polls.apps'] = type('apps', (), {'PollsConfig': PollsConfig})
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++
++# Define models exactly like in PR
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = 'polls'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'polls'
++
++# Define admin exactly like in PR
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]
++
++def test_pr_scenario():
++    print("Testing exact PR scenario...")
++    print("Models: Question and Choice")
++    print("QuestionAdmin.list_display = ['choice']")
++    print()
++    
++    admin_instance = QuestionAdmin(Question, admin.site)
++    errors = admin_instance.check()
++    
++    print(f"Validation results:")
++    print(f"Number of errors: {len(errors)}")
++    
++    if errors:
++        print("✅ SUCCESS: E108 error properly caught during validation!")
++        for error in errors:
++            print(f"  {error.id}: {error.msg}")
++        print()
++        print("This prevents the runtime error that would occur when visiting /admin/polls/question/")
++    else:
++        print("❌ FAILURE: No errors found - the bug still exists!")
++
++if __name__ == "__main__":
++    test_pr_scenario()

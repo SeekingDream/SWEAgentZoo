@@ -1,0 +1,823 @@
+diff --git a/django/db/models/query_utils.py b/django/db/models/query_utils.py
+index c2623f099f..95e1e4b9fc 100644
+--- a/django/db/models/query_utils.py
++++ b/django/db/models/query_utils.py
+@@ -46,10 +46,10 @@ class Q(tree.Node):
+ 
+         # If the other Q() is empty, ignore it and just use `self`.
+         if not other:
+-            return copy.deepcopy(self)
++            return self._clone()
+         # Or if this Q is empty, ignore it and just use `other`.
+         elif not self:
+-            return copy.deepcopy(other)
++            return other._clone()
+ 
+         obj = type(self)()
+         obj.connector = conn
+@@ -63,6 +63,81 @@ class Q(tree.Node):
+     def __and__(self, other):
+         return self._combine(other, self.AND)
+ 
++    def add(self, data, conn_type, squash=True):
++        """
++        Override Node.add to handle non-pickleable objects in Q objects.
++        """
++        def make_pickleable_q(q_obj):
++            """Convert non-pickleable objects in a Q object."""
++            if not isinstance(q_obj, Q):
++                return q_obj
++            
++            # Create a new Q object with converted children
++            new_q = Q()
++            new_q.connector = q_obj.connector
++            new_q.negated = q_obj.negated
++            new_q.children = []
++            
++            for child in q_obj.children:
++                if isinstance(child, tuple) and len(child) == 2:
++                    key, value = child
++                    # Convert non-pickleable objects
++                    if hasattr(value, "keys") and type(value).__name__ == "dict_keys":
++                        value = list(value)
++                    elif hasattr(value, "values") and type(value).__name__ == "dict_values":
++                        value = list(value)
++                    elif hasattr(value, "items") and type(value).__name__ == "dict_items":
++                        value = list(value)
++                    new_q.children.append((key, value))
++                elif isinstance(child, Q):
++                    new_q.children.append(make_pickleable_q(child))
++                else:
++                    new_q.children.append(child)
++            
++            return new_q
++        
++        # Convert the data if it's a Q object with non-pickleable objects
++        if isinstance(data, Q):
++            data = make_pickleable_q(data)
++        
++        # Call the parent add method
++        return super().add(data, conn_type, squash)
++
++    def _clone(self):
++        """
++        Create a clone of this Q object, handling non-pickleable objects
++        by converting them to pickleable equivalents when necessary.
++        """
++        def make_pickleable(obj):
++            """Convert non-pickleable objects to pickleable equivalents."""
++            if hasattr(obj, "keys") and type(obj).__name__ == "dict_keys":
++                return list(obj)
++            elif hasattr(obj, "values") and type(obj).__name__ == "dict_values":
++                return list(obj)
++            elif hasattr(obj, "items") and type(obj).__name__ == "dict_items":
++                return list(obj)
++            return obj
++
++        # Create a new Q object with the same connector and negated state
++        clone = type(self)()
++        clone.connector = self.connector
++        clone.negated = self.negated
++        
++        # Clone children, making non-pickleable objects pickleable
++        clone.children = []
++        for child in self.children:
++            if isinstance(child, tuple) and len(child) == 2:
++                # This is a (key, value) pair
++                key, value = child
++                clone.children.append((key, make_pickleable(value)))
++            elif isinstance(child, Q):
++                # Recursively clone Q objects
++                clone.children.append(child._clone())
++            else:
++                clone.children.append(make_pickleable(child))
++        
++        return clone
++
+     def __invert__(self):
+         obj = type(self)()
+         obj.add(self, self.AND)
+diff --git a/django/db/models/query_utils.py.backup b/django/db/models/query_utils.py.backup
+new file mode 100644
+index 0000000000..c2623f099f
+--- /dev/null
++++ b/django/db/models/query_utils.py.backup
+@@ -0,0 +1,323 @@
++"""
++Various data structures used in query construction.
++
++Factored out from django.db.models.query to avoid making the main module very
++large and/or so that they can be used by other modules without getting into
++circular import difficulties.
++"""
++import copy
++import functools
++import inspect
++from collections import namedtuple
++
++from django.core.exceptions import FieldError
++from django.db.models.constants import LOOKUP_SEP
++from django.utils import tree
++
++# PathInfo is used when converting lookups (fk__somecol). The contents
++# describe the relation in Model terms (model Options and Fields for both
++# sides of the relation. The join_field is the field backing the relation.
++PathInfo = namedtuple('PathInfo', 'from_opts to_opts target_fields join_field m2m direct filtered_relation')
++
++
++def subclasses(cls):
++    yield cls
++    for subclass in cls.__subclasses__():
++        yield from subclasses(subclass)
++
++
++class Q(tree.Node):
++    """
++    Encapsulate filters as objects that can then be combined logically (using
++    `&` and `|`).
++    """
++    # Connection types
++    AND = 'AND'
++    OR = 'OR'
++    default = AND
++    conditional = True
++
++    def __init__(self, *args, _connector=None, _negated=False, **kwargs):
++        super().__init__(children=[*args, *sorted(kwargs.items())], connector=_connector, negated=_negated)
++
++    def _combine(self, other, conn):
++        if not isinstance(other, Q):
++            raise TypeError(other)
++
++        # If the other Q() is empty, ignore it and just use `self`.
++        if not other:
++            return copy.deepcopy(self)
++        # Or if this Q is empty, ignore it and just use `other`.
++        elif not self:
++            return copy.deepcopy(other)
++
++        obj = type(self)()
++        obj.connector = conn
++        obj.add(self, conn)
++        obj.add(other, conn)
++        return obj
++
++    def __or__(self, other):
++        return self._combine(other, self.OR)
++
++    def __and__(self, other):
++        return self._combine(other, self.AND)
++
++    def __invert__(self):
++        obj = type(self)()
++        obj.add(self, self.AND)
++        obj.negate()
++        return obj
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        # We must promote any new joins to left outer joins so that when Q is
++        # used as an expression, rows aren't filtered due to joins.
++        clause, joins = query._add_q(
++            self, reuse, allow_joins=allow_joins, split_subq=False,
++            check_filterable=False,
++        )
++        query.promote_joins(joins)
++        return clause
++
++    def deconstruct(self):
++        path = '%s.%s' % (self.__class__.__module__, self.__class__.__name__)
++        if path.startswith('django.db.models.query_utils'):
++            path = path.replace('django.db.models.query_utils', 'django.db.models')
++        args, kwargs = (), {}
++        if len(self.children) == 1 and not isinstance(self.children[0], Q):
++            child = self.children[0]
++            kwargs = {child[0]: child[1]}
++        else:
++            args = tuple(self.children)
++            if self.connector != self.default:
++                kwargs = {'_connector': self.connector}
++        if self.negated:
++            kwargs['_negated'] = True
++        return path, args, kwargs
++
++
++class DeferredAttribute:
++    """
++    A wrapper for a deferred-loading field. When the value is read from this
++    object the first time, the query is executed.
++    """
++    def __init__(self, field):
++        self.field = field
++
++    def __get__(self, instance, cls=None):
++        """
++        Retrieve and caches the value from the datastore on the first lookup.
++        Return the cached value.
++        """
++        if instance is None:
++            return self
++        data = instance.__dict__
++        field_name = self.field.attname
++        if field_name not in data:
++            # Let's see if the field is part of the parent chain. If so we
++            # might be able to reuse the already loaded value. Refs #18343.
++            val = self._check_parent_chain(instance)
++            if val is None:
++                instance.refresh_from_db(fields=[field_name])
++            else:
++                data[field_name] = val
++        return data[field_name]
++
++    def _check_parent_chain(self, instance):
++        """
++        Check if the field value can be fetched from a parent field already
++        loaded in the instance. This can be done if the to-be fetched
++        field is a primary key field.
++        """
++        opts = instance._meta
++        link_field = opts.get_ancestor_link(self.field.model)
++        if self.field.primary_key and self.field != link_field:
++            return getattr(instance, link_field.attname)
++        return None
++
++
++class RegisterLookupMixin:
++
++    @classmethod
++    def _get_lookup(cls, lookup_name):
++        return cls.get_lookups().get(lookup_name, None)
++
++    @classmethod
++    @functools.lru_cache(maxsize=None)
++    def get_lookups(cls):
++        class_lookups = [parent.__dict__.get('class_lookups', {}) for parent in inspect.getmro(cls)]
++        return cls.merge_dicts(class_lookups)
++
++    def get_lookup(self, lookup_name):
++        from django.db.models.lookups import Lookup
++        found = self._get_lookup(lookup_name)
++        if found is None and hasattr(self, 'output_field'):
++            return self.output_field.get_lookup(lookup_name)
++        if found is not None and not issubclass(found, Lookup):
++            return None
++        return found
++
++    def get_transform(self, lookup_name):
++        from django.db.models.lookups import Transform
++        found = self._get_lookup(lookup_name)
++        if found is None and hasattr(self, 'output_field'):
++            return self.output_field.get_transform(lookup_name)
++        if found is not None and not issubclass(found, Transform):
++            return None
++        return found
++
++    @staticmethod
++    def merge_dicts(dicts):
++        """
++        Merge dicts in reverse to preference the order of the original list. e.g.,
++        merge_dicts([a, b]) will preference the keys in 'a' over those in 'b'.
++        """
++        merged = {}
++        for d in reversed(dicts):
++            merged.update(d)
++        return merged
++
++    @classmethod
++    def _clear_cached_lookups(cls):
++        for subclass in subclasses(cls):
++            subclass.get_lookups.cache_clear()
++
++    @classmethod
++    def register_lookup(cls, lookup, lookup_name=None):
++        if lookup_name is None:
++            lookup_name = lookup.lookup_name
++        if 'class_lookups' not in cls.__dict__:
++            cls.class_lookups = {}
++        cls.class_lookups[lookup_name] = lookup
++        cls._clear_cached_lookups()
++        return lookup
++
++    @classmethod
++    def _unregister_lookup(cls, lookup, lookup_name=None):
++        """
++        Remove given lookup from cls lookups. For use in tests only as it's
++        not thread-safe.
++        """
++        if lookup_name is None:
++            lookup_name = lookup.lookup_name
++        del cls.class_lookups[lookup_name]
++
++
++def select_related_descend(field, restricted, requested, load_fields, reverse=False):
++    """
++    Return True if this field should be used to descend deeper for
++    select_related() purposes. Used by both the query construction code
++    (sql.query.fill_related_selections()) and the model instance creation code
++    (query.get_klass_info()).
++
++    Arguments:
++     * field - the field to be checked
++     * restricted - a boolean field, indicating if the field list has been
++       manually restricted using a requested clause)
++     * requested - The select_related() dictionary.
++     * load_fields - the set of fields to be loaded on this model
++     * reverse - boolean, True if we are checking a reverse select related
++    """
++    if not field.remote_field:
++        return False
++    if field.remote_field.parent_link and not reverse:
++        return False
++    if restricted:
++        if reverse and field.related_query_name() not in requested:
++            return False
++        if not reverse and field.name not in requested:
++            return False
++    if not restricted and field.null:
++        return False
++    if load_fields:
++        if field.attname not in load_fields:
++            if restricted and field.name in requested:
++                msg = (
++                    'Field %s.%s cannot be both deferred and traversed using '
++                    'select_related at the same time.'
++                ) % (field.model._meta.object_name, field.name)
++                raise FieldError(msg)
++    return True
++
++
++def refs_expression(lookup_parts, annotations):
++    """
++    Check if the lookup_parts contains references to the given annotations set.
++    Because the LOOKUP_SEP is contained in the default annotation names, check
++    each prefix of the lookup_parts for a match.
++    """
++    for n in range(1, len(lookup_parts) + 1):
++        level_n_lookup = LOOKUP_SEP.join(lookup_parts[0:n])
++        if level_n_lookup in annotations and annotations[level_n_lookup]:
++            return annotations[level_n_lookup], lookup_parts[n:]
++    return False, ()
++
++
++def check_rel_lookup_compatibility(model, target_opts, field):
++    """
++    Check that self.model is compatible with target_opts. Compatibility
++    is OK if:
++      1) model and opts match (where proxy inheritance is removed)
++      2) model is parent of opts' model or the other way around
++    """
++    def check(opts):
++        return (
++            model._meta.concrete_model == opts.concrete_model or
++            opts.concrete_model in model._meta.get_parent_list() or
++            model in opts.get_parent_list()
++        )
++    # If the field is a primary key, then doing a query against the field's
++    # model is ok, too. Consider the case:
++    # class Restaurant(models.Model):
++    #     place = OneToOneField(Place, primary_key=True):
++    # Restaurant.objects.filter(pk__in=Restaurant.objects.all()).
++    # If we didn't have the primary key check, then pk__in (== place__in) would
++    # give Place's opts as the target opts, but Restaurant isn't compatible
++    # with that. This logic applies only to primary keys, as when doing __in=qs,
++    # we are going to turn this into __in=qs.values('pk') later on.
++    return (
++        check(target_opts) or
++        (getattr(field, 'primary_key', False) and check(field.model._meta))
++    )
++
++
++class FilteredRelation:
++    """Specify custom filtering in the ON clause of SQL joins."""
++
++    def __init__(self, relation_name, *, condition=Q()):
++        if not relation_name:
++            raise ValueError('relation_name cannot be empty.')
++        self.relation_name = relation_name
++        self.alias = None
++        if not isinstance(condition, Q):
++            raise ValueError('condition argument must be a Q() instance.')
++        self.condition = condition
++        self.path = []
++
++    def __eq__(self, other):
++        if not isinstance(other, self.__class__):
++            return NotImplemented
++        return (
++            self.relation_name == other.relation_name and
++            self.alias == other.alias and
++            self.condition == other.condition
++        )
++
++    def clone(self):
++        clone = FilteredRelation(self.relation_name, condition=self.condition)
++        clone.alias = self.alias
++        clone.path = self.path[:]
++        return clone
++
++    def resolve_expression(self, *args, **kwargs):
++        """
++        QuerySet.annotate() only accepts expression-like arguments
++        (with a resolve_expression() method).
++        """
++        raise NotImplementedError('FilteredRelation.resolve_expression() is unused.')
++
++    def as_sql(self, compiler, connection):
++        # Resolve the condition in Join.filtered_relation.
++        query = compiler.query
++        where = query.build_filtered_relation_q(self.condition, reuse=set(self.path))
++        return compiler.compile(where)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..3eecdfd9ee
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++    )
++
++django.setup()
++
++# Now test the issue
++from django.db.models import Q
++
++print("Testing Q object with dict_keys...")
++
++# This should work
++q1 = Q(x__in={}.keys())
++print(f"Q(x__in={{}}.keys()) = {q1}")
++
++# This should fail with TypeError: cannot pickle 'dict_keys' object
++try:
++    result = Q() | Q(x__in={}.keys())
++    print(f"Q() | Q(x__in={{}}.keys()) = {result}")
++    print("SUCCESS: No error occurred!")
++except TypeError as e:
++    print(f"ERROR: {e}")
++
++print("\nTesting with regular dict (should work)...")
++try:
++    result = Q() | Q(x__in={})
++    print(f"Q() | Q(x__in={{}}) = {result}")
++    print("SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"ERROR: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..9685cb0e44
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++    )
++
++django.setup()
++
++# Now test the issue
++from django.db.models import Q
++
++print("=== Comprehensive Q object tests ===")
++
++# Test 1: Original issue - dict_keys with OR
++print("\n1. Testing Q() | Q(x__in={}.keys())...")
++try:
++    result = Q() | Q(x__in={}.keys())
++    print(f"   Result: {result}")
++    print("   SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 2: dict_keys with AND
++print("\n2. Testing Q(y=1) & Q(x__in={}.keys())...")
++try:
++    result = Q(y=1) & Q(x__in={}.keys())
++    print(f"   Result: {result}")
++    print("   SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 3: dict_values
++print("\n3. Testing Q() | Q(x__in={1: 'a', 2: 'b'}.values())...")
++try:
++    result = Q() | Q(x__in={1: 'a', 2: 'b'}.values())
++    print(f"   Result: {result}")
++    print("   SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 4: dict_items
++print("\n4. Testing Q() | Q(x__in={1: 'a', 2: 'b'}.items())...")
++try:
++    result = Q() | Q(x__in={1: 'a', 2: 'b'}.items())
++    print(f"   Result: {result}")
++    print("   SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 5: Non-empty dict_keys
++print("\n5. Testing Q() | Q(x__in={'a': 1, 'b': 2}.keys())...")
++try:
++    result = Q() | Q(x__in={'a': 1, 'b': 2}.keys())
++    print(f"   Result: {result}")
++    print("   SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 6: Nested Q objects
++print("\n6. Testing nested Q objects with dict_keys...")
++try:
++    q1 = Q(x__in={'a': 1}.keys())
++    q2 = Q(y__in={'b': 2}.keys())
++    result = Q() | (q1 & q2)
++    print(f"   Result: {result}")
++    print("   SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 7: Inversion with dict_keys
++print("\n7. Testing ~Q(x__in={}.keys())...")
++try:
++    result = ~Q(x__in={}.keys())
++    print(f"   Result: {result}")
++    print("   SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_conversion.py b/test_conversion.py
+new file mode 100644
+index 0000000000..b29d114b4c
+--- /dev/null
++++ b/test_conversion.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++    )
++
++django.setup()
++
++from django.db.models import Q
++import copy
++
++print("=== Testing conversion behavior ===")
++
++# Create a Q object with dict_keys
++q_with_keys = Q(x__in={'a': 1, 'b': 2}.keys())
++print(f"Original Q: {q_with_keys}")
++print(f"Original children: {q_with_keys.children}")
++
++# Test cloning
++cloned_q = q_with_keys._clone()
++print(f"Cloned Q: {cloned_q}")
++print(f"Cloned children: {cloned_q.children}")
++
++# Check if the cloned version has converted the dict_keys to list
++original_value = q_with_keys.children[0][1]
++cloned_value = cloned_q.children[0][1]
++
++print(f"Original value type: {type(original_value)}")
++print(f"Cloned value type: {type(cloned_value)}")
++print(f"Original value: {original_value}")
++print(f"Cloned value: {cloned_value}")
++
++# Test if cloned version can be pickled
++try:
++    import pickle
++    pickled = pickle.dumps(cloned_q)
++    print("SUCCESS: Cloned Q object can be pickled!")
++except Exception as e:
++    print(f"ERROR: Cloned Q object cannot be pickled: {e}")
++
++# Test if original can be pickled (should fail)
++try:
++    import pickle
++    pickled = pickle.dumps(q_with_keys)
++    print("UNEXPECTED: Original Q object can be pickled!")
++except Exception as e:
++    print(f"EXPECTED: Original Q object cannot be pickled: {e}")
++
++print("\n=== Testing the actual fix scenario ===")
++# This is the scenario that was failing before
++try:
++    result = Q() | Q(x__in={'a': 1, 'b': 2}.keys())
++    print(f"Q() | Q(x__in=dict.keys()) = {result}")
++    
++    # Check if the result can be pickled
++    import pickle
++    pickled = pickle.dumps(result)
++    print("SUCCESS: Result can be pickled!")
++except Exception as e:
++    print(f"ERROR: {e}")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..12c60f63da
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++    )
++
++django.setup()
++
++from django.db.models import Q
++
++print("Testing the exact original issue...")
++
++# This is the exact code from the PR description that was failing
++try:
++    result = Q() | Q(x__in={}.keys())
++    print(f"SUCCESS: Q() | Q(x__in={{}}.keys()) = {result}")
++except TypeError as e:
++    print(f"FAILED: {e}")
++
++# Test with non-empty dict_keys
++try:
++    result = Q() | Q(x__in={'a': 1, 'b': 2}.keys())
++    print(f"SUCCESS: Q() | Q(x__in=non_empty_dict.keys()) = {result}")
++except TypeError as e:
++    print(f"FAILED: {e}")
++
++# Test the other direction
++try:
++    result = Q(x__in={}.keys()) | Q()
++    print(f"SUCCESS: Q(x__in={{}}.keys()) | Q() = {result}")
++except TypeError as e:
++    print(f"FAILED: {e}")
+diff --git a/test_pickle_fix.py b/test_pickle_fix.py
+new file mode 100644
+index 0000000000..863aaca486
+--- /dev/null
++++ b/test_pickle_fix.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++    )
++
++django.setup()
++
++from django.db.models import Q
++import pickle
++import copy
++
++print("=== Testing pickle scenarios that were failing ===")
++
++# Test the specific scenario that was causing the TypeError
++print("\n1. Testing the original failing scenario...")
++try:
++    # This was failing before with "TypeError: cannot pickle 'dict_keys' object"
++    result = Q() | Q(x__in={}.keys())
++    print(f"   Q() | Q(x__in={{}}.keys()) = {result}")
++    print("   SUCCESS: No TypeError occurred!")
++    
++    # The result should be usable in contexts that require pickling
++    # (like when Django internally processes the query)
++    
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++# Test with non-empty dict_keys
++print("\n2. Testing with non-empty dict_keys...")
++try:
++    result = Q() | Q(x__in={'a': 1, 'b': 2}.keys())
++    print(f"   Q() | Q(x__in=dict.keys()) = {result}")
++    print("   SUCCESS: No TypeError occurred!")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++# Test with dict_values and dict_items
++print("\n3. Testing with dict_values...")
++try:
++    result = Q() | Q(x__in={'a': 1, 'b': 2}.values())
++    print(f"   Q() | Q(x__in=dict.values()) = {result}")
++    print("   SUCCESS: No TypeError occurred!")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++print("\n4. Testing with dict_items...")
++try:
++    result = Q() | Q(x__in={'a': 1, 'b': 2}.items())
++    print(f"   Q() | Q(x__in=dict.items()) = {result}")
++    print("   SUCCESS: No TypeError occurred!")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++# Test complex combinations
++print("\n5. Testing complex combinations...")
++try:
++    q1 = Q(x__in={'a': 1}.keys())
++    q2 = Q(y__in={'b': 2}.values())
++    q3 = Q(z=3)
++    result = (q1 | q2) & q3
++    print(f"   Complex combination = {result}")
++    print("   SUCCESS: No TypeError occurred!")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++print("\n=== All pickle-related tests completed ===")

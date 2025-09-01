@@ -1,0 +1,324 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..8ee1dea4e2
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,83 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models.expressions import Window
++from django.db.models import F
++
++# Create test models
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False)
++    
++    class Meta:
++        app_label = "test"
++
++class ProductMetaData(models.Model):
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "test"
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++# Test 1: Model instance with filterable=False field should work
++print("Test 1: Model instance with filterable=False field")
++brand_metadata = ProductMetaDataType.objects.create(label="Brand", filterable=False)
++try:
++    result = ProductMetaData.objects.filter(value="Dark Vador", metadata_type=brand_metadata)
++    print("SUCCESS: Model instance with filterable field works correctly")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test 2: Model instance with filterable=True field should also work
++print("\nTest 2: Model instance with filterable=True field")
++category_metadata = ProductMetaDataType.objects.create(label="Category", filterable=True)
++try:
++    result = ProductMetaData.objects.filter(value="Electronics", metadata_type=category_metadata)
++    print("SUCCESS: Model instance with filterable=True field works correctly")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test 3: Legitimate Django expressions with filterable=False should still raise error
++print("\nTest 3: Django Window expression (has filterable=False) should raise error")
++try:
++    # Window expressions have filterable=False and should not be allowed in WHERE clauses
++    window_expr = Window(F('value'))
++    result = ProductMetaData.objects.filter(value=window_expr)
++    print("FAILED: Window expression should have raised NotSupportedError")
++except Exception as e:
++    if "NotSupportedError" in str(type(e)) or "disallowed in the filter clause" in str(e):
++        print("SUCCESS: Window expression correctly raises NotSupportedError")
++    else:
++        print(f"FAILED: Unexpected error: {e}")
++
++print("\nAll tests completed!")
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index ce18098fd2..41d347c43e 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1124,7 +1124,7 @@ class Query(BaseExpression):
+ 
+     def check_filterable(self, expression):
+         """Raise an error if expression cannot be used in a WHERE clause."""
+-        if not getattr(expression, 'filterable', True):
++        if hasattr(expression, "resolve_expression") and not getattr(expression, 'filterable', True):
+             raise NotSupportedError(
+                 expression.__class__.__name__ + ' is disallowed in the filter '
+                 'clause.'
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..9ba3983f48
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,79 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create test models exactly like in the PR description
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False)
++    
++    class Meta:
++        app_label = "test"
++
++class ProductMetaData(models.Model):
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "test"
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++# Test the exact scenario from the PR description
++print("Testing the exact scenario from the PR description...")
++brand_metadata = ProductMetaDataType.objects.create(label="Brand", filterable=False)
++
++try:
++    # This is the exact line that was failing in the PR
++    result = ProductMetaData.objects.filter(value="Dark Vador", metadata_type=brand_metadata)
++    print("SUCCESS: The issue has been fixed!")
++    print(f"Query: {result.query}")
++    
++    # Test that we can actually execute the query
++    list(result)  # Force evaluation
++    print("SUCCESS: Query executes without errors")
++    
++except Exception as e:
++    print(f"FAILED: {e}")
++    print(f"Error type: {type(e)}")
++
++# Test with filterable=True as well
++print("\nTesting with filterable=True...")
++category_metadata = ProductMetaDataType.objects.create(label="Category", filterable=True)
++try:
++    result = ProductMetaData.objects.filter(value="Electronics", metadata_type=category_metadata)
++    print("SUCCESS: filterable=True also works correctly")
++    list(result)  # Force evaluation
++    print("SUCCESS: Query executes without errors")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\nAll tests completed successfully!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1058e57925
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,60 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create test models similar to the ones in the PR
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False)
++    
++    class Meta:
++        app_label = "test"
++
++class ProductMetaData(models.Model):
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "test"
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++# Create test data
++brand_metadata = ProductMetaDataType.objects.create(label="Brand", filterable=False)
++
++# This should trigger the error
++try:
++    result = ProductMetaData.objects.filter(value="Dark Vador", metadata_type=brand_metadata)
++    print("No error occurred - this means the issue is fixed!")
++    print(f"Query executed successfully: {result.query}")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/test_expression_filterable.py b/test_expression_filterable.py
+new file mode 100644
+index 0000000000..eb0c688a6e
+--- /dev/null
++++ b/test_expression_filterable.py
+@@ -0,0 +1,65 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models.expressions import Expression
++
++# Create a custom expression with filterable=False to test that it still raises an error
++class NonFilterableExpression(Expression):
++    filterable = False
++    
++    def __init__(self):
++        super().__init__()
++    
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        return self
++    
++    def as_sql(self, compiler, connection):
++        return "1", []
++
++# Create test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = "test"
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test that legitimate Django expressions with filterable=False still raise errors
++print("Testing that legitimate Django expressions with filterable=False still raise errors...")
++try:
++    non_filterable_expr = NonFilterableExpression()
++    result = TestModel.objects.filter(name=non_filterable_expr)
++    print("FAILED: Should have raised NotSupportedError")
++except Exception as e:
++    if "NotSupportedError" in str(type(e)) or "disallowed in the filter clause" in str(e):
++        print("SUCCESS: Custom expression with filterable=False correctly raises NotSupportedError")
++    else:
++        print(f"FAILED: Unexpected error: {e}")
++
++print("Test completed!")

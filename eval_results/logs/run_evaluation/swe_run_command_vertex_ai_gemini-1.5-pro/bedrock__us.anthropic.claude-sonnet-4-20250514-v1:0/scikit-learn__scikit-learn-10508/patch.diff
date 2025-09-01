@@ -1,0 +1,152 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..742c89772
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,40 @@
++from sklearn.preprocessing import LabelEncoder
++import numpy as np
++
++print("=== Final comprehensive test ===")
++print("Reproducing the exact issue from the PR description:")
++
++print("\n1. Testing with integers (should work before and after fix):")
++le = LabelEncoder()
++le.fit([1,2])
++print("LabelEncoder fitted with [1,2]")
++result = le.transform([])
++print("le.transform([]) =", result)
++print("Type:", type(result), "Dtype:", result.dtype)
++
++print("\n2. Testing with strings (was broken, should now work):")
++le = LabelEncoder()
++le.fit(["a","b"])
++print("LabelEncoder fitted with ['a','b']")
++try:
++    result = le.transform([])
++    print("le.transform([]) =", result)
++    print("Type:", type(result), "Dtype:", result.dtype)
++    print("SUCCESS: No more TypeError!")
++except Exception as e:
++    print("ERROR:", e)
++
++print("\n3. Additional verification - consistency check:")
++le1 = LabelEncoder()
++le1.fit([1, 2, 3])
++result1 = le1.transform([])
++
++le2 = LabelEncoder()
++le2.fit(['x', 'y', 'z'])
++result2 = le2.transform([])
++
++print("Integer-fitted empty result:", result1, "dtype:", result1.dtype)
++print("String-fitted empty result:", result2, "dtype:", result2.dtype)
++print("Results are consistent:", np.array_equal(result1, result2) and result1.dtype == result2.dtype)
++
++print("\n=== Test completed successfully! ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..7500be5e9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,21 @@
++from sklearn.preprocessing import LabelEncoder
++import numpy as np
++
++print("Testing LabelEncoder with numeric data:")
++le = LabelEncoder()
++le.fit([1, 2])
++print("Fitted classes:", le.classes_)
++print("Transform empty list:", le.transform([]))
++print("Success!")
++
++print("\nTesting LabelEncoder with string data:")
++le = LabelEncoder()
++le.fit(["a", "b"])
++print("Fitted classes:", le.classes_)
++try:
++    result = le.transform([])
++    print("Transform empty list:", result)
++    print("Success!")
++except Exception as e:
++    print("Error:", e)
++    print("Error type:", type(e).__name__)
+diff --git a/sklearn/preprocessing/label.py b/sklearn/preprocessing/label.py
+index 61b8d4a21..9ed554164 100644
+--- a/sklearn/preprocessing/label.py
++++ b/sklearn/preprocessing/label.py
+@@ -132,6 +132,10 @@ class LabelEncoder(BaseEstimator, TransformerMixin):
+             diff = np.setdiff1d(classes, self.classes_)
+             raise ValueError(
+                     "y contains previously unseen labels: %s" % str(diff))
++        # Handle empty array case to avoid dtype casting issues
++        if len(y) == 0:
++            return np.array([], dtype=np.intp)
++
+         return np.searchsorted(self.classes_, y)
+ 
+     def inverse_transform(self, y):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..0c7175c98
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,36 @@
++from sklearn.preprocessing import LabelEncoder
++import numpy as np
++
++print("=== Testing edge cases ===")
++
++# Test 1: Normal functionality still works
++print("Test 1: Normal functionality")
++le = LabelEncoder()
++le.fit(['a', 'b', 'c'])
++result = le.transform(['a', 'c', 'b'])
++print("Transform ['a', 'c', 'b']:", result)
++print("Expected: [0, 2, 1]")
++
++# Test 2: Empty list with different data types
++print("\nTest 2: Empty lists with different data types")
++for data in [[1, 2, 3], ['x', 'y', 'z'], [1.0, 2.0], [True, False]]:
++    le = LabelEncoder()
++    le.fit(data)
++    result = le.transform([])
++    print(f"Data type: {type(data[0])}, Empty transform result: {result}, dtype: {result.dtype}")
++
++# Test 3: Empty numpy arrays
++print("\nTest 3: Empty numpy arrays")
++le = LabelEncoder()
++le.fit(['a', 'b'])
++result = le.transform(np.array([]))
++print("Empty numpy array result:", result, "dtype:", result.dtype)
++
++# Test 4: Mixed data types
++print("\nTest 4: Mixed data types (should still work)")
++le = LabelEncoder()
++le.fit([1, 'a', 2.5])
++result = le.transform([])
++print("Mixed types empty result:", result, "dtype:", result.dtype)
++
++print("\n=== All tests completed ===")
+diff --git a/verify_dtype.py b/verify_dtype.py
+new file mode 100644
+index 000000000..cc0a107b0
+--- /dev/null
++++ b/verify_dtype.py
+@@ -0,0 +1,16 @@
++import numpy as np
++from sklearn.preprocessing import LabelEncoder
++
++# Check what dtype searchsorted normally returns
++le = LabelEncoder()
++le.fit(['a', 'b', 'c'])
++normal_result = le.transform(['a', 'b'])
++print("Normal searchsorted result dtype:", normal_result.dtype)
++
++# Check what dtype our fix returns
++empty_result = le.transform([])
++print("Empty array result dtype:", empty_result.dtype)
++
++# Check if np.intp is the right choice
++print("np.intp:", np.intp)
++print("Are they the same?", normal_result.dtype == empty_result.dtype)

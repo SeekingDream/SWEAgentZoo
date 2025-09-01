@@ -1,0 +1,170 @@
+diff --git a/lib/matplotlib/colors.py b/lib/matplotlib/colors.py
+index 2d3072da04..f1025bd836 100644
+--- a/lib/matplotlib/colors.py
++++ b/lib/matplotlib/colors.py
+@@ -727,9 +727,9 @@ class Colormap:
+                 xa = xa.astype(int)
+         # Set the over-range indices before the under-range;
+         # otherwise the under-range values get converted to over-range.
+-        xa[xa > self.N - 1] = self._i_over
+-        xa[xa < 0] = self._i_under
+-        xa[mask_bad] = self._i_bad
++        xa[xa > self.N - 1] = np.array(self._i_over).astype(xa.dtype)
++        xa[xa < 0] = np.array(self._i_under).astype(xa.dtype)
++        xa[mask_bad] = np.array(self._i_bad).astype(xa.dtype)
+ 
+         lut = self._lut
+         if bytes:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..d361217b78
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,9 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("Testing the deprecation warning issue...")
++try:
++    result = plt.get_cmap()(np.empty((0, ), dtype=np.uint8))
++    print("No warnings - issue may be fixed or not reproduced")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/reproduce_issue2.py b/reproduce_issue2.py
+new file mode 100644
+index 0000000000..e203678029
+--- /dev/null
++++ b/reproduce_issue2.py
+@@ -0,0 +1,30 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++# Enable all warnings
++warnings.filterwarnings('always')
++
++print("Testing with uint8 array...")
++# Create a uint8 array that will trigger the issue
++test_array = np.array([0, 1, 2], dtype=np.uint8)
++print(f"Input array: {test_array}, dtype: {test_array.dtype}")
++
++try:
++    cmap = plt.get_cmap('viridis')
++    result = cmap(test_array)
++    print("Result shape:", result.shape)
++    print("No warnings visible, but they might be suppressed")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Try to trigger the specific case
++print("\nTesting edge case that should trigger warnings...")
++try:
++    # Create an array with values that will be out of range
++    edge_case = np.array([300], dtype=np.uint8)  # This will wrap to 44 due to uint8 overflow
++    print(f"Edge case array: {edge_case}, dtype: {edge_case.dtype}")
++    result = cmap(edge_case)
++    print("Edge case result:", result)
++except Exception as e:
++    print(f"Error in edge case: {e}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..7813c927c6
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,61 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++# Enable all warnings to catch any issues
++warnings.filterwarnings('always')
++
++def test_colormap_functionality():
++    print("Testing colormap functionality after fix...")
++    
++    cmap = plt.get_cmap('viridis')
++    
++    # Test 1: Original reproduction case
++    print("Test 1: Original reproduction case")
++    try:
++        result = cmap(np.empty((0,), dtype=np.uint8))
++        print(f"✓ Empty uint8 array: shape={result.shape}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++    
++    # Test 2: Normal uint8 values
++    print("\nTest 2: Normal uint8 values")
++    try:
++        test_vals = np.array([0, 127, 255], dtype=np.uint8)
++        result = cmap(test_vals)
++        print(f"✓ Normal uint8 values: input={test_vals}, output_shape={result.shape}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++    
++    # Test 3: Float values (should work normally)
++    print("\nTest 3: Float values")
++    try:
++        test_vals = np.array([0.0, 0.5, 1.0])
++        result = cmap(test_vals)
++        print(f"✓ Float values: input={test_vals}, output_shape={result.shape}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++    
++    # Test 4: Integer values
++    print("\nTest 4: Integer values")
++    try:
++        test_vals = np.array([0, 128, 255], dtype=int)
++        result = cmap(test_vals)
++        print(f"✓ Integer values: input={test_vals}, output_shape={result.shape}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++    
++    # Test 5: Values that would trigger the special indices
++    print("\nTest 5: Edge case values")
++    try:
++        # Test with masked array (should trigger _i_bad)
++        masked_vals = np.ma.masked_array([0, 1, 2], mask=[False, True, False])
++        result = cmap(masked_vals)
++        print(f"✓ Masked array: input_shape={masked_vals.shape}, output_shape={result.shape}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++    
++    print("\nAll tests completed!")
++
++if __name__ == "__main__":
++    test_colormap_functionality()
+diff --git a/test_overflow_behavior.py b/test_overflow_behavior.py
+new file mode 100644
+index 0000000000..42f882d8da
+--- /dev/null
++++ b/test_overflow_behavior.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def test_overflow_behavior():
++    print("Testing overflow behavior...")
++    
++    cmap = plt.get_cmap('viridis')  # Default has N=256
++    print(f"Colormap N: {cmap.N}")
++    print(f"_i_under: {cmap._i_under}")
++    print(f"_i_over: {cmap._i_over}")  
++    print(f"_i_bad: {cmap._i_bad}")
++    
++    # Test what happens when we assign these values to uint8
++    test_array = np.array([0], dtype=np.uint8)
++    print(f"\nOriginal array: {test_array}, dtype: {test_array.dtype}")
++    
++    # Test the overflow behavior with our fix
++    over_val = np.array(cmap._i_over).astype(test_array.dtype)
++    under_val = np.array(cmap._i_under).astype(test_array.dtype)
++    bad_val = np.array(cmap._i_bad).astype(test_array.dtype)
++    
++    print(f"_i_over ({cmap._i_over}) -> uint8: {over_val}")
++    print(f"_i_under ({cmap._i_under}) -> uint8: {under_val}")
++    print(f"_i_bad ({cmap._i_bad}) -> uint8: {bad_val}")
++    
++    # These should be the wrapped values: 257->1, 256->0, 258->2
++
++if __name__ == "__main__":
++    test_overflow_behavior()

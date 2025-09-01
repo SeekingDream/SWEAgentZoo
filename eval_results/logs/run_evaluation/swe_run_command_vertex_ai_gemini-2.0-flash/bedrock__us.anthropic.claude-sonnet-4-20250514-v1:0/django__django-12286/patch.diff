@@ -1,0 +1,227 @@
+diff --git a/django/core/checks/translation.py b/django/core/checks/translation.py
+index 138ed07ff8..e770c4ace8 100644
+--- a/django/core/checks/translation.py
++++ b/django/core/checks/translation.py
+@@ -1,5 +1,5 @@
+ from django.conf import settings
+-from django.utils.translation.trans_real import language_code_re
++from django.utils.translation.trans_real import language_code_re, get_supported_language_variant
+ 
+ from . import Error, Tags, register
+ 
+@@ -55,7 +55,8 @@ def check_setting_languages_bidi(app_configs, **kwargs):
+ @register(Tags.translation)
+ def check_language_settings_consistent(app_configs, **kwargs):
+     """Error if language settings are not consistent with each other."""
+-    available_tags = {i for i, _ in settings.LANGUAGES} | {'en-us'}
+-    if settings.LANGUAGE_CODE not in available_tags:
++    try:
++        get_supported_language_variant(settings.LANGUAGE_CODE, strict=False)
++    except LookupError:
+         return [E004]
+     return []
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..984ec425a0
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='de-at',  # Austrian German
++    LANGUAGES=[
++        ('de', 'German'),   # Only base German is available
++        ('en', 'English'),
++    ],
++    USE_I18N=True,
++)
++
++django.setup()
++
++from django.core.checks.translation import check_language_settings_consistent
++
++# Test the current behavior
++result = check_language_settings_consistent(None)
++if result:
++    print("ERROR: Current implementation raises E004 error:")
++    for error in result:
++        print(f"  {error.id}: {error.msg}")
++else:
++    print("SUCCESS: No errors raised")
++
++print(f"LANGUAGE_CODE: {settings.LANGUAGE_CODE}")
++print(f"LANGUAGES: {settings.LANGUAGES}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..96bd2a7790
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++def test_case(language_code, languages, expected_pass, description):
++    print(f"\nTesting: {description}")
++    print(f"  LANGUAGE_CODE: {language_code}")
++    print(f"  LANGUAGES: {languages}")
++    
++    # Reconfigure settings for this test
++    settings.configure(
++        DEBUG=True,
++        LANGUAGE_CODE=language_code,
++        LANGUAGES=languages,
++        USE_I18N=True,
++    )
++    
++    django.setup()
++    
++    from django.core.checks.translation import check_language_settings_consistent
++    
++    result = check_language_settings_consistent(None)
++    
++    if expected_pass:
++        if not result:
++            print(f"  PASS PASS: No errors raised (as expected)")
++        else:
++            print(f"  FAIL FAIL: Unexpected error: {result[0].msg}")
++    else:
++        if result:
++            print(f"  PASS PASS: Error raised as expected: {result[0].msg}")
++        else:
++            print(f"  FAIL FAIL: Expected error but none was raised")
++
++# Test cases
++test_cases = [
++    ('de-at', [('de', 'German'), ('en', 'English')], True, "Sublanguage with available base language"),
++    ('fr-ca', [('de', 'German'), ('en', 'English')], False, "Sublanguage without available base language"),
++    ('en', [('de', 'German'), ('en', 'English')], True, "Exact language match"),
++    ('xyz', [('de', 'German'), ('en', 'English')], False, "Completely unsupported language"),
++    ('es-ar', [('es', 'Spanish'), ('en', 'English')], True, "Another sublanguage with base available"),
++]
++
++for language_code, languages, expected_pass, description in test_cases:
++    test_case(language_code, languages, expected_pass, description)
++    # Clear Django setup for next test
++    if hasattr(settings, '_wrapped'):
++        settings._wrapped = None
++
++print("\nAll tests completed!")
+diff --git a/test_pr_case.py b/test_pr_case.py
+new file mode 100644
+index 0000000000..2fb149cbf0
+--- /dev/null
++++ b/test_pr_case.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Test the exact case mentioned in the PR description
++print("Testing PR case: LANGUAGE_CODE='de-at' with German available")
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='de-at',  # Austrian German as mentioned in PR
++    LANGUAGES=[
++        ('de', 'German'),   # Base German is available
++        ('en', 'English'),
++        ('es-ar', 'Spanish (Argentina)'),  # This was mentioned as working
++    ],
++    USE_I18N=True,
++)
++
++django.setup()
++
++from django.core.checks.translation import check_language_settings_consistent
++
++result = check_language_settings_consistent(None)
++if not result:
++    print("SUCCESS: No E004 error raised for 'de-at' with 'de' available")
++    print("This matches the expected Django behavior described in the documentation")
++else:
++    print(f"FAILURE: Unexpected error: {result[0].msg}")
++
++print(f"LANGUAGE_CODE: {settings.LANGUAGE_CODE}")
++print(f"Available languages: {[code for code, name in settings.LANGUAGES]}")
+diff --git a/test_should_fail.py b/test_should_fail.py
+new file mode 100644
+index 0000000000..97af08862b
+--- /dev/null
++++ b/test_should_fail.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Test case: Completely unsupported language (should fail)
++print("Test: Completely unsupported language 'xyz' (should fail)")
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='xyz',
++    LANGUAGES=[('de', 'German'), ('en', 'English')],
++    USE_I18N=True,
++)
++
++django.setup()
++
++from django.core.checks.translation import check_language_settings_consistent
++
++result = check_language_settings_consistent(None)
++if result:
++    print(f"  PASS: Error raised as expected: {result[0].msg}")
++else:
++    print("  FAIL: Expected error but none was raised")
++
++print(f"  LANGUAGE_CODE: {settings.LANGUAGE_CODE}")
++print(f"  LANGUAGES: {settings.LANGUAGES}")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..14dce3fffb
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Test case 1: Sublanguage with available base language (should pass)
++print("Test 1: Sublanguage 'de-at' with base language 'de' available")
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='de-at',
++    LANGUAGES=[('de', 'German'), ('en', 'English')],
++    USE_I18N=True,
++)
++
++django.setup()
++
++from django.core.checks.translation import check_language_settings_consistent
++
++result = check_language_settings_consistent(None)
++if not result:
++    print("  PASS: No errors raised (as expected)")
++else:
++    print(f"  FAIL: Unexpected error: {result[0].msg}")
++
++print(f"  LANGUAGE_CODE: {settings.LANGUAGE_CODE}")
++print(f"  LANGUAGES: {settings.LANGUAGES}")

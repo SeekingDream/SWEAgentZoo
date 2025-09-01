@@ -1,0 +1,569 @@
+diff --git a/debug_field_structure.py b/debug_field_structure.py
+new file mode 100644
+index 0000000000..fffadd9bf4
+--- /dev/null
++++ b/debug_field_structure.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.core import checks
++from django.core.exceptions import FieldDoesNotExist
++
++# Define models similar to the issue description
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++def debug_field_structure():
++    question_admin = admin.ModelAdmin(Question, admin.site)
++    item = "choice"
++    
++    field = question_admin.model._meta.get_field(item)
++    print(f"Field object: {field}")
++    print(f"Field type: {type(field)}")
++    print(f"Field.__class__.__name__: {field.__class__.__name__}")
++    
++    print(f"isinstance(field, models.ManyToManyField): {isinstance(field, models.ManyToManyField)}")
++    
++    print(f"hasattr(field, 'rel'): {hasattr(field, 'rel')}")
++    if hasattr(field, 'rel'):
++        print(f"field.rel: {field.rel}")
++        print(f"field.rel type: {type(field.rel)}")
++        if hasattr(field.rel, 'field'):
++            print(f"field.rel.field: {field.rel.field}")
++            print(f"hasattr(field.rel.field, 'many_to_one'): {hasattr(field.rel.field, 'many_to_one')}")
++            if hasattr(field.rel.field, 'many_to_one'):
++                print(f"field.rel.field.many_to_one: {field.rel.field.many_to_one}")
++    
++    print(f"hasattr(field, 'many_to_one'): {hasattr(field, 'many_to_one')}")
++    if hasattr(field, 'many_to_one'):
++        print(f"field.many_to_one: {field.many_to_one}")
++        
++    print(f"hasattr(field, 'one_to_many'): {hasattr(field, 'one_to_many')}")
++    if hasattr(field, 'one_to_many'):
++        print(f"field.one_to_many: {field.one_to_many}")
++
++if __name__ == '__main__':
++    debug_field_structure()
+diff --git a/debug_reproduce.py b/debug_reproduce.py
+new file mode 100644
+index 0000000000..2f597e8012
+--- /dev/null
++++ b/debug_reproduce.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.core import checks
++from django.core.exceptions import FieldDoesNotExist
++
++# Define models similar to the issue description
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Define admin with the problematic list_display
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]  # This should trigger E108 but doesn't
++
++def debug_check_logic():
++    question_admin = QuestionAdmin(Question, admin.site)
++    item = "choice"
++    
++    print("=== Debugging the check logic ===")
++    print(f"1. callable('{item}'): {callable(item)}")
++    print(f"2. hasattr(question_admin, '{item}'): {hasattr(question_admin, item)}")
++    
++    try:
++        field = question_admin.model._meta.get_field(item)
++        print(f"3. question_admin.model._meta.get_field('{item}') succeeded: {field}")
++    except FieldDoesNotExist as e:
++        print(f"3. question_admin.model._meta.get_field('{item}') failed: {e}")
++        
++        try:
++            field = getattr(question_admin.model, item)
++            print(f"4. getattr(question_admin.model, '{item}') succeeded: {field}")
++        except AttributeError as e:
++            print(f"4. getattr(question_admin.model, '{item}') failed: {e}")
++            print("   -> This should trigger E108!")
++
++if __name__ == '__main__':
++    debug_check_logic()
+diff --git a/django/contrib/admin/checks.py b/django/contrib/admin/checks.py
+index 0fefe65e48..05277424cb 100644
+--- a/django/contrib/admin/checks.py
++++ b/django/contrib/admin/checks.py
+@@ -7,6 +7,7 @@ from django.contrib.admin.utils import NotRelationField, flatten, get_fields_fro
+ from django.core import checks
+ from django.core.exceptions import FieldDoesNotExist
+ from django.db import models
++from django.db.models.fields.reverse_related import ManyToOneRel
+ from django.db.models.constants import LOOKUP_SEP
+ from django.db.models.expressions import Combinable
+ from django.forms.models import BaseModelForm, BaseModelFormSet, _get_foreign_key
+@@ -916,7 +917,7 @@ class ModelAdminChecks(BaseModelAdminChecks):
+                         id="admin.E108",
+                     )
+                 ]
+-        if isinstance(field, models.ManyToManyField) or (
++        if isinstance(field, (models.ManyToManyField, ManyToOneRel)) or (
+             getattr(field, "rel", None) and field.rel.field.many_to_one
+         ):
+             return [
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..aec1c2f15f
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++"""
++Final verification that the fix for E108 not covering reverse foreign keys is working.
++This reproduces the exact scenario from the PR description.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++
++# Models from the PR description
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Admin from the PR description that should now trigger an error
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]
++
++def main():
++    print("=" * 60)
++    print("VERIFICATION: Fix for E108 not covering reverse foreign keys")
++    print("=" * 60)
++    print()
++    print("Issue: QuestionAdmin with list_display = ['choice'] should be caught")
++    print("       by admin checks, but previously wasn't, causing runtime errors.")
++    print()
++    
++    # Test the fix
++    question_admin = QuestionAdmin(Question, admin.site)
++    errors = question_admin.check()
++    
++    if errors:
++        print("✅ SUCCESS: Admin check system now catches the error!")
++        print(f"   Found {len(errors)} error(s):")
++        for error in errors:
++            print(f"   - {error.id}: {error.msg}")
++        print()
++        print("   This prevents the runtime AttributeError that would occur")
++        print("   when visiting /admin/polls/question/ in the browser.")
++    else:
++        print("❌ FAILURE: Error not caught - fix didn't work")
++        return False
++    
++    print()
++    print("=" * 60)
++    print("CONCLUSION: The fix successfully resolves the issue!")
++    print("=" * 60)
++    return True
++
++if __name__ == '__main__':
++    success = main()
++    sys.exit(0 if success else 1)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..0d5c49ca7c
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.core import checks
++
++# Define models similar to the issue description
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Define admin with the problematic list_display
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]  # This should trigger E108 but doesn't
++
++# Test the check system
++def test_admin_checks():
++    print("Testing admin checks...")
++    
++    # Create a temporary admin instance for checking
++    question_admin = QuestionAdmin(Question, admin.site)
++    
++    # Run the checks
++    errors = question_admin.check()
++    
++    print(f"Found {len(errors)} errors:")
++    for error in errors:
++        print(f"  {error.id}: {error.msg}")
++    
++    # Also test if hasattr returns True for non-existent attributes
++    print(f"\nhasattr(QuestionAdmin, 'choice'): {hasattr(QuestionAdmin, 'choice')}")
++    print(f"hasattr(question_admin, 'choice'): {hasattr(question_admin, 'choice')}")
++    
++    try:
++        getattr(question_admin, 'choice')
++        print("getattr(question_admin, 'choice') succeeded")
++    except AttributeError as e:
++        print(f"getattr(question_admin, 'choice') failed: {e}")
++
++if __name__ == '__main__':
++    test_admin_checks()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..4fe331c74b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.core import checks
++
++# Define models for comprehensive testing
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=200)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    categories = models.ManyToManyField('Category', blank=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test cases
++class AuthorAdminGood(admin.ModelAdmin):
++    list_display = ["name"]  # Valid field
++
++class AuthorAdminBadReverseForeignKey(admin.ModelAdmin):
++    list_display = ["book"]  # Should trigger E109 - reverse foreign key
++
++class BookAdminBadManyToMany(admin.ModelAdmin):
++    list_display = ["categories"]  # Should trigger E109 - many-to-many
++
++class BookAdminBadNonExistent(admin.ModelAdmin):
++    list_display = ["nonexistent"]  # Should trigger E108 - doesn't exist
++
++class BookAdminGood(admin.ModelAdmin):
++    list_display = ["title", "author"]  # Valid fields
++
++def test_all_cases():
++    test_cases = [
++        ("AuthorAdminGood", AuthorAdminGood, Author, "Should pass"),
++        ("AuthorAdminBadReverseForeignKey", AuthorAdminBadReverseForeignKey, Author, "Should fail with E109"),
++        ("BookAdminBadManyToMany", BookAdminBadManyToMany, Book, "Should fail with E109"),
++        ("BookAdminBadNonExistent", BookAdminBadNonExistent, Book, "Should fail with E108"),
++        ("BookAdminGood", BookAdminGood, Book, "Should pass"),
++    ]
++    
++    for name, admin_class, model_class, expected in test_cases:
++        print(f"\n=== Testing {name} ===")
++        print(f"Expected: {expected}")
++        
++        admin_instance = admin_class(model_class, admin.site)
++        errors = admin_instance.check()
++        
++        if errors:
++            print(f"Found {len(errors)} error(s):")
++            for error in errors:
++                print(f"  {error.id}: {error.msg}")
++        else:
++            print("No errors found")
++
++if __name__ == '__main__':
++    test_all_cases()
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..502570cd40
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            'polls',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++# Create a fake polls app
++class PollsConfig:
++    name = 'polls'
++    verbose_name = 'Polls'
++
++sys.modules['polls'] = type('polls', (), {
++    '__file__': __file__,
++    'default_app_config': 'polls.PollsConfig',
++})()
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++
++# Define models exactly as in the PR description
++class Question(models.Model):
++    question_text = models.CharField(max_length=200)
++    pub_date = models.DateTimeField('date published')
++    
++    class Meta:
++        app_label = 'polls'
++
++class Choice(models.Model):
++    question = models.ForeignKey(Question, on_delete=models.CASCADE)
++    choice_text = models.CharField(max_length=200)
++    votes = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'polls'
++
++# Define admin exactly as in the PR description
++class QuestionAdmin(admin.ModelAdmin):
++    list_display = ["choice"]  # This should now trigger E109
++
++def test_original_issue():
++    print("=== Testing Original Issue from PR ===")
++    print("QuestionAdmin with list_display = ['choice']")
++    
++    question_admin = QuestionAdmin(Question, admin.site)
++    errors = question_admin.check()
++    
++    if errors:
++        print(f"✅ SUCCESS: Found {len(errors)} error(s) (issue is now caught):")
++        for error in errors:
++            print(f"  {error.id}: {error.msg}")
++    else:
++        print("❌ FAILURE: No errors found (issue still exists)")
++
++if __name__ == '__main__':
++    test_original_issue()

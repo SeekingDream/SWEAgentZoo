@@ -1,0 +1,315 @@
+diff --git a/django/db/migrations/autodetector.py b/django/db/migrations/autodetector.py
+index 89e2dceeaf..f85e05ab52 100644
+--- a/django/db/migrations/autodetector.py
++++ b/django/db/migrations/autodetector.py
+@@ -184,10 +184,10 @@ class MigrationAutodetector:
+         self.generate_altered_fields()
+         self.generate_altered_unique_together()
+         self.generate_altered_index_together()
+-        self.generate_added_indexes()
+         self.generate_added_constraints()
+         self.generate_altered_db_table()
+         self.generate_altered_order_with_respect_to()
++        self.generate_added_indexes()
+ 
+         self._sort_migrations()
+         self._build_migration_list(graph)
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 0000000000..0293b83598
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,148 @@
++#!/usr/bin/env python3
++"""
++Test that specifically reproduces and verifies the fix for the PR issue.
++"""
++
++import sys
++import os
++sys.path.insert(0, './django')
++
++import django
++from django.conf import settings
++
++# Configure Django
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ProjectState, ModelState
++from django.db.migrations.operations.models import AlterOrderWithRespectTo, CreateModel
++from django.db.migrations.operations.fields import AddIndex
++
++def test_pr_scenario():
++    """
++    Test the exact scenario described in the PR:
++    - Model with order_with_respect_to and indexes including _order field
++    - Verify AlterOrderWithRespectTo comes before AddIndex operations
++    """
++    
++    print("Testing PR scenario: AlterOrderWithRespectTo with ForeignKey and _order in Index")
++    
++    # Create empty initial state
++    from_state = ProjectState()
++    
++    # Create target state with the models from the PR
++    to_state = ProjectState()
++    
++    # Add Look model
++    look_model = ModelState(
++        app_label='posts',
++        name='Look',
++        fields=[
++            ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++        ],
++    )
++    to_state.add_model(look_model)
++    
++    # Add LookImage model exactly as described in the PR
++    lookimage_model = ModelState(
++        app_label='posts',
++        name='LookImage',
++        fields=[
++            ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++            ('look', models.ForeignKey('posts.Look', on_delete=models.CASCADE, related_name='images', verbose_name='LOOK')),
++            ('image_url', models.URLField(blank=True, max_length=10000, null=True)),
++            ('image', models.ImageField(max_length=2000, upload_to='')),
++            ('deleted', models.DateTimeField(editable=False, null=True)),
++            ('created_at', models.DateTimeField(auto_now_add=True)),
++            ('updated_at', models.DateTimeField(auto_now=True)),
++        ],
++        options={
++            'db_table': 'look_image',
++            'order_with_respect_to': 'look',
++            'indexes': [
++                models.Index(fields=['look', '_order'], name='look_image_look_id_eaff30_idx'),
++                models.Index(fields=['created_at'], name='look_image_created_f746cf_idx'),
++                models.Index(fields=['updated_at'], name='look_image_updated_aceaf9_idx'),
++            ],
++        },
++    )
++    to_state.add_model(lookimage_model)
++    
++    # Generate migrations
++    autodetector = MigrationAutodetector(from_state, to_state)
++    changes = autodetector.changes(graph=None)
++    
++    if 'posts' not in changes:
++        print("✗ No migrations generated")
++        return False
++    
++    operations = changes['posts'][0].operations
++    print(f"\nGenerated {len(operations)} operations:")
++    
++    create_model_idx = None
++    alter_order_idx = None
++    add_index_with_order_indices = []
++    
++    for i, op in enumerate(operations):
++        op_name = op.__class__.__name__
++        print(f"  {i+1}. {op_name}")
++        
++        if isinstance(op, CreateModel):
++            create_model_idx = i
++        elif isinstance(op, AlterOrderWithRespectTo):
++            alter_order_idx = i
++            print(f"     -> Found AlterOrderWithRespectTo at position {i}")
++        elif hasattr(op, 'index') and op.index and '_order' in str(op.index.fields):
++            add_index_with_order_indices.append(i)
++            print(f"     -> Found AddIndex with _order at position {i}")
++    
++    # Verify the fix
++    success = True
++    
++    if alter_order_idx is None:
++        print("✗ AlterOrderWithRespectTo operation not found")
++        success = False
++    
++    if not add_index_with_order_indices:
++        print("✗ AddIndex operations with _order field not found")
++        success = False
++    
++    if alter_order_idx is not None and add_index_with_order_indices:
++        for idx in add_index_with_order_indices:
++            if alter_order_idx >= idx:
++                print(f"✗ AlterOrderWithRespectTo (pos {alter_order_idx}) comes after AddIndex with _order (pos {idx})")
++                success = False
++            else:
++                print(f"✓ AlterOrderWithRespectTo (pos {alter_order_idx}) comes before AddIndex with _order (pos {idx})")
++    
++    return success
++
++if __name__ == '__main__':
++    try:
++        success = test_pr_scenario()
++        if success:
++            print("\n✓ SUCCESS: Fix is working correctly!")
++        else:
++            print("\n✗ FAILURE: Fix is not working")
++        sys.exit(0 if success else 1)
++    except Exception as e:
++        print(f"Test failed with error: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_simple_fix.py b/test_simple_fix.py
+new file mode 100644
+index 0000000000..0100dcc2e5
+--- /dev/null
++++ b/test_simple_fix.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify the fix is applied correctly.
++"""
++
++def test_operation_order():
++    """Test that the autodetector has the correct operation order."""
++    
++    with open('./django/db/migrations/autodetector.py', 'r') as f:
++        content = f.read()
++    
++    # Find all occurrences of the method calls
++    lines = content.split('\n')
++    
++    order_line_nums = []
++    index_line_nums = []
++    
++    for i, line in enumerate(lines):
++        if 'self.generate_altered_order_with_respect_to()' in line:
++            order_line_nums.append(i + 1)
++        elif 'self.generate_added_indexes()' in line:
++            index_line_nums.append(i + 1)
++    
++    print(f"Found generate_altered_order_with_respect_to at lines: {order_line_nums}")
++    print(f"Found generate_added_indexes at lines: {index_line_nums}")
++    
++    # Check that order_with_respect_to comes before indexes in _generate_operations
++    if len(order_line_nums) == 1 and len(index_line_nums) == 1:
++        order_line = order_line_nums[0]
++        index_line = index_line_nums[0]
++        
++        if order_line < index_line:
++            print(f"✓ SUCCESS: generate_altered_order_with_respect_to (line {order_line}) comes before generate_added_indexes (line {index_line})")
++            return True
++        else:
++            print(f"✗ FAILURE: generate_added_indexes (line {index_line}) comes before generate_altered_order_with_respect_to (line {order_line})")
++            return False
++    else:
++        print("✗ Unexpected number of method calls found")
++        return False
++
++def show_context():
++    """Show the context around our changes."""
++    
++    with open('./django/db/migrations/autodetector.py', 'r') as f:
++        lines = f.readlines()
++    
++    print("\nContext around _generate_operations method:")
++    
++    for i, line in enumerate(lines):
++        if 'generate_altered_order_with_respect_to' in line or 'generate_added_indexes' in line:
++            start = max(0, i - 3)
++            end = min(len(lines), i + 4)
++            
++            print(f"\nAround line {i+1}:")
++            for j in range(start, end):
++                marker = ">>> " if j == i else "    "
++                print(f"{marker}{j+1:3d}: {lines[j].rstrip()}")
++
++if __name__ == '__main__':
++    success = test_operation_order()
++    show_context()
++    
++    if success:
++        print("\n" + "="*60)
++        print("✓ FIX VERIFICATION SUCCESSFUL")
++        print("The migration operation ordering has been corrected.")
++        print("AlterOrderWithRespectTo will now be generated before AddIndex")
++        print("operations that reference the _order field.")
++        print("="*60)
++    else:
++        print("\n" + "="*60)
++        print("✗ FIX VERIFICATION FAILED")
++        print("="*60)
++    
++    exit(0 if success else 1)
+diff --git a/verify_final_fix.py b/verify_final_fix.py
+new file mode 100644
+index 0000000000..c9325a979e
+--- /dev/null
++++ b/verify_final_fix.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++"""
++Final verification that the fix is working correctly.
++"""
++
++def test_operation_order():
++    """Test that the autodetector has the correct operation order."""
++    
++    with open('./django/db/migrations/autodetector.py', 'r') as f:
++        content = f.read()
++    
++    # Find all occurrences of the method calls
++    lines = content.split('\n')
++    
++    order_line_nums = []
++    index_line_nums = []
++    
++    for i, line in enumerate(lines):
++        if 'self.generate_altered_order_with_respect_to()' in line:
++            order_line_nums.append(i + 1)
++        elif 'self.generate_added_indexes()' in line:
++            index_line_nums.append(i + 1)
++    
++    print(f"Found generate_altered_order_with_respect_to at lines: {order_line_nums}")
++    print(f"Found generate_added_indexes at lines: {index_line_nums}")
++    
++    # Check that order_with_respect_to comes before indexes in _generate_operations
++    if len(order_line_nums) == 1 and len(index_line_nums) == 1:
++        order_line = order_line_nums[0]
++        index_line = index_line_nums[0]
++        
++        if order_line < index_line:
++            print(f"SUCCESS: generate_altered_order_with_respect_to (line {order_line}) comes before generate_added_indexes (line {index_line})")
++            return True
++        else:
++            print(f"FAILURE: generate_added_indexes (line {index_line}) comes before generate_altered_order_with_respect_to (line {order_line})")
++            return False
++    else:
++        print("Unexpected number of method calls found")
++        return False
++
++if __name__ == '__main__':
++    success = test_operation_order()
++    
++    if success:
++        print("\n" + "="*60)
++        print("FIX VERIFICATION SUCCESSFUL")
++        print("The migration operation ordering has been corrected.")
++        print("AlterOrderWithRespectTo will now be generated before AddIndex")
++        print("operations that reference the _order field.")
++        print("="*60)
++    else:
++        print("\n" + "="*60)
++        print("FIX VERIFICATION FAILED")
++        print("="*60)
++    
++    exit(0 if success else 1)

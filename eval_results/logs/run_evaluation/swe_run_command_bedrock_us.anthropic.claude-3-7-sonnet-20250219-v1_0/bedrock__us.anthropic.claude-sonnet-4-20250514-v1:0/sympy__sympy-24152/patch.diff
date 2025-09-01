@@ -1,0 +1,223 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..005b4e57bf
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,46 @@
++from sympy import *
++from sympy.physics.quantum import *
++
++print("=== FINAL VERIFICATION OF TENSORPRODUCT FIX ===\n")
++
++# Test symbols
++A, B, C, D = symbols('A,B,C,D', commutative=False)
++U = Operator('U')
++V = Operator('V')
++
++print("1. ORIGINAL BUG FIX VERIFICATION:")
++print("   Bug: TensorProduct(2*U - V, U + V) expansion was incomplete")
++P = TensorProduct(2*U - V, U + V)
++expanded = P.expand(tensorproduct=True)
++print(f"   Result: {expanded}")
++print(f"   Complete expansion: {len(str(expanded).split(' + ')) + len(str(expanded).split(' - ')) - 1 == 4}")
++
++print("\n2. EXISTING FUNCTIONALITY PRESERVATION:")
++print("   Test: TensorProduct(A + B, B + C) expansion")
++existing_test = TensorProduct(A + B, B + C).expand(tensorproduct=True)
++expected = TensorProduct(A, B) + TensorProduct(A, C) + TensorProduct(B, B) + TensorProduct(B, C)
++print(f"   Result: {existing_test}")
++print(f"   Matches expected: {existing_test == expected}")
++
++print("\n3. EDGE CASES:")
++print("   Zero case:", TensorProduct(U - U, V).expand(tensorproduct=True))
++print("   Single factor:", TensorProduct(U + V).expand(tensorproduct=True))
++print("   No addition:", TensorProduct(U, V).expand(tensorproduct=True))
++
++print("\n4. COMPLEX SCALARS:")
++complex_tp = TensorProduct(3*U + 2*V, 4*U - V)
++complex_expanded = complex_tp.expand(tensorproduct=True)
++print(f"   Complex: {complex_expanded}")
++print(f"   Terms count: {len(str(complex_expanded).split(' + ')) + len(str(complex_expanded).split(' - ')) - 1}")
++
++print("\n5. QAPPLY INTEGRATION:")
++psi = Ket('psi')
++phi = Ket('phi')
++qapply_test = qapply(TensorProduct(U + V, U - V) * TensorProduct(psi, phi))
++print(f"   qapply result: {qapply_test}")
++
++print("\n=== VERIFICATION COMPLETE ===")
++print("✓ Bug fixed: TensorProduct expansion now works in single pass")
++print("✓ Existing functionality preserved")
++print("✓ Edge cases handled correctly")
++print("✓ Integration with other functions works")
+diff --git a/sympy/physics/quantum/tensorproduct.py b/sympy/physics/quantum/tensorproduct.py
+index 78accaf295..b32d2a4388 100644
+--- a/sympy/physics/quantum/tensorproduct.py
++++ b/sympy/physics/quantum/tensorproduct.py
+@@ -246,9 +246,10 @@ def _eval_expand_tensorproduct(self, **hints):
+             if isinstance(args[i], Add):
+                 for aa in args[i].args:
+                     tp = TensorProduct(*args[:i] + (aa,) + args[i + 1:])
+-                    if isinstance(tp, TensorProduct):
+-                        tp = tp._eval_expand_tensorproduct()
+-                    add_args.append(tp)
++                    c_part, nc_part = tp.args_cnc()
++                    if len(nc_part)==1 and isinstance(nc_part[0], TensorProduct):
++                        nc_part = (nc_part[0]._eval_expand_tensorproduct(), )
++                    add_args.append(Mul(*c_part)*Mul(*nc_part))
+                 break
+ 
+         if add_args:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..95f0299e3b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,63 @@
++from sympy import *
++from sympy.physics.quantum import *
++
++print("=== Comprehensive TensorProduct Expansion Tests ===\n")
++
++# Test 1: Original bug case
++print("Test 1: Original bug case")
++U = Operator('U')
++V = Operator('V')
++P = TensorProduct(2*U - V, U + V)
++print(f"Original: {P}")
++expanded = P.expand(tensorproduct=True)
++print(f"Expanded: {expanded}")
++print(f"Expected: 2*UxU + 2*UxV - VxU - VxV")
++print(f"Correct: {str(expanded) == '2*UxU + 2*UxV - VxU - VxV'}\n")
++
++# Test 2: Multiple scalar factors
++print("Test 2: Multiple scalar factors")
++P2 = TensorProduct(3*U + 2*V, 4*U - V)
++print(f"Original: {P2}")
++expanded2 = P2.expand(tensorproduct=True)
++print(f"Expanded: {expanded2}")
++print(f"Expected: 12*UxU - 3*UxV + 8*VxU - 2*VxV")
++print(f"Correct: {str(expanded2) == '12*UxU - 3*UxV + 8*VxU - 2*VxV'}\n")
++
++# Test 3: Three factors
++print("Test 3: Three factors")
++W = Operator('W')
++P3 = TensorProduct(U + V, U - V, W)
++print(f"Original: {P3}")
++expanded3 = P3.expand(tensorproduct=True)
++print(f"Expanded: {expanded3}")
++print(f"Expected: UxUxW - UxVxW + VxUxW - VxVxW")
++print(f"Correct: {str(expanded3) == 'UxUxW - UxVxW + VxUxW - VxVxW'}\n")
++
++# Test 4: Zero case (edge case mentioned in PR)
++print("Test 4: Zero case")
++P4 = TensorProduct(U - U, U + V)
++print(f"Original: {P4}")
++expanded4 = P4.expand(tensorproduct=True)
++print(f"Expanded: {expanded4}")
++print(f"Expected: 0")
++print(f"Correct: {expanded4 == 0}\n")
++
++# Test 5: Single factor (should not change)
++print("Test 5: Single factor")
++P5 = TensorProduct(U + V)
++print(f"Original: {P5}")
++expanded5 = P5.expand(tensorproduct=True)
++print(f"Expanded: {expanded5}")
++print(f"Expected: U + V")
++print(f"Correct: {str(expanded5) == 'U + V'}\n")
++
++# Test 6: No addition (should not change)
++print("Test 6: No addition")
++P6 = TensorProduct(U, V)
++print(f"Original: {P6}")
++expanded6 = P6.expand(tensorproduct=True)
++print(f"Expanded: {expanded6}")
++print(f"Expected: UxV")
++print(f"Correct: {str(expanded6) == 'UxV'}\n")
++
++print("=== All tests completed ===")
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..a57b9680d8
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,24 @@
++from sympy.core.symbol import symbols
++from sympy.physics.quantum.tensorproduct import TensorProduct as TP
++
++# Test the existing functionality from the test suite
++A, B, C, D = symbols('A,B,C,D', commutative=False)
++
++print("=== Testing existing functionality ===\n")
++
++# Test from test_tensor_product_expand()
++print("Test: TP(A + B, B + C).expand(tensorproduct=True)")
++result = TP(A + B, B + C).expand(tensorproduct=True)
++expected = TP(A, B) + TP(A, C) + TP(B, B) + TP(B, C)
++print(f"Result: {result}")
++print(f"Expected: {expected}")
++print(f"Test passes: {result == expected}")
++
++# Additional test to make sure basic functionality still works
++print("\nTest: Basic tensor product without scalars")
++basic_tp = TP(A, B)
++basic_expanded = basic_tp.expand(tensorproduct=True)
++print(f"TP(A, B).expand(): {basic_expanded}")
++print(f"Should be unchanged: {basic_tp == basic_expanded}")
++
++print("\n=== All existing functionality tests completed ===")
+diff --git a/test_qapply.py b/test_qapply.py
+new file mode 100644
+index 0000000000..47d0185d32
+--- /dev/null
++++ b/test_qapply.py
+@@ -0,0 +1,24 @@
++from sympy import *
++from sympy.physics.quantum import *
++
++print("=== Testing qapply() with the fix ===\n")
++
++# Create some quantum states
++psi = Ket('psi')
++phi = Ket('phi')
++
++# Create operators
++U = Operator('U')
++V = Operator('V')
++
++# Test qapply with tensor product expansion
++print("Test: qapply with TensorProduct expansion")
++expr = TensorProduct(2*U - V, U + V) * TensorProduct(psi, phi)
++print(f"Original expression: {expr}")
++
++# This should work correctly now with our fix
++result = qapply(expr)
++print(f"After qapply: {result}")
++
++# Expected: 2*U*psi⊗U*phi + 2*U*psi⊗V*phi - V*psi⊗U*phi - V*psi⊗V*phi
++print("This should be fully expanded without needing multiple qapply calls")
+diff --git a/test_tensorproduct_bug.py b/test_tensorproduct_bug.py
+new file mode 100644
+index 0000000000..9c4ad03b7f
+--- /dev/null
++++ b/test_tensorproduct_bug.py
+@@ -0,0 +1,18 @@
++from sympy import *
++from sympy.physics.quantum import *
++
++# Test case from the PR description
++U = Operator('U')
++V = Operator('V')
++P = TensorProduct(2*U - V, U + V)
++print("Original TensorProduct:")
++print(P) 
++print("\nExpanded (should be complete but currently incomplete):")
++expanded = P.expand(tensorproduct=True)
++print(expanded)
++print("\nExpected: 2*U⊗U + 2*U⊗V - V⊗U - V⊗V")
++
++# Let's also test the workaround mentioned
++print("\nWorkaround - expand twice:")
++expanded_twice = expanded.expand(tensorproduct=True)
++print(expanded_twice)

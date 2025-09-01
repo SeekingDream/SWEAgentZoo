@@ -1,0 +1,145 @@
+diff --git a/django/db/backends/postgresql/client.py b/django/db/backends/postgresql/client.py
+index 4c9bd63546..3b5ddafaca 100644
+--- a/django/db/backends/postgresql/client.py
++++ b/django/db/backends/postgresql/client.py
+@@ -32,9 +32,9 @@ class DatabaseClient(BaseDatabaseClient):
+             args += ["-h", host]
+         if port:
+             args += ["-p", str(port)]
++        args.extend(parameters)
+         if dbname:
+             args += [dbname]
+-        args.extend(parameters)
+ 
+         env = {}
+         if passwd:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..db85d4727e
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++# Comprehensive test for the PostgreSQL dbshell parameter ordering fix
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_scenario(name, settings_dict, parameters):
++    print(f"\n=== {name} ===")
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    print("Args:", args)
++    
++    # Find positions of database name and first parameter
++    dbname = settings_dict.get('NAME', 'postgres')
++    if dbname in args:
++        db_pos = args.index(dbname)
++        print(f"Database '{dbname}' position: {db_pos}")
++        
++        if parameters:
++            param_positions = []
++            for param in parameters:
++                if param in args:
++                    param_positions.append(args.index(param))
++            
++            if param_positions:
++                first_param_pos = min(param_positions)
++                print(f"First parameter position: {first_param_pos}")
++                print(f"Parameters come before database: {first_param_pos < db_pos}")
++            else:
++                print("No parameters found in args")
++        else:
++            print("No parameters provided")
++    else:
++        print(f"Database '{dbname}' not found in args")
++
++# Test 1: Basic case with -c parameter
++settings1 = {
++    'NAME': 'test_db',
++    'USER': 'user1',
++    'HOST': 'localhost',
++    'PORT': '5432',
++    'OPTIONS': {}
++}
++test_scenario("Basic -c parameter", settings1, ['-c', 'SELECT 1;'])
++
++# Test 2: Multiple parameters
++test_scenario("Multiple parameters", settings1, ['-c', 'SELECT 1;', '--quiet'])
++
++# Test 3: No parameters
++test_scenario("No parameters", settings1, [])
++
++# Test 4: No database name (should default to postgres)
++settings2 = {
++    'USER': 'user1',
++    'HOST': 'localhost',
++    'OPTIONS': {}
++}
++test_scenario("No database name", settings2, ['-c', 'SELECT 1;'])
++
++# Test 5: Service connection (no dbname should be added)
++settings3 = {
++    'OPTIONS': {'service': 'myservice'}
++}
++test_scenario("Service connection", settings3, ['-c', 'SELECT 1;'])
++
++print("\n=== Summary ===")
++print("All tests completed. Parameters should come before database names in all cases.")
+diff --git a/test_dbshell_issue.py b/test_dbshell_issue.py
+new file mode 100644
+index 0000000000..32290cab58
+--- /dev/null
++++ b/test_dbshell_issue.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the PostgreSQL dbshell parameter ordering issue
++from django.db.backends.postgresql.client import DatabaseClient
++
++# Mock settings similar to what Django would use
++settings_dict = {
++    'NAME': 'test_database',
++    'USER': 'test_user',
++    'HOST': 'localhost',
++    'PORT': '5432',
++    'PASSWORD': 'test_password',
++    'OPTIONS': {}
++}
++
++# Test parameters that should come before the database name
++parameters = ['-c', 'SELECT * FROM some_table;']
++
++# Get the current command args
++args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++
++print("Current args order:")
++print(args)
++print()
++print("Expected: parameters should come before database name")
++print("Current issue: database name comes before parameters")
+diff --git a/verify_psql_behavior.py b/verify_psql_behavior.py
+new file mode 100644
+index 0000000000..b0ec9c91d3
+--- /dev/null
++++ b/verify_psql_behavior.py
+@@ -0,0 +1,21 @@
++#!/usr/bin/env python3
++
++# Let's verify what the correct psql command line should look like
++# According to psql documentation and the PR description
++
++print("=== PostgreSQL psql Command Line Argument Order ===")
++print()
++print("According to the PR description:")
++print('psql expects all options to proceed the database name, if provided.')
++print()
++print("Current Django behavior (WRONG):")
++print("psql -U user -h host -p port dbname -c 'SELECT 1;'")
++print()
++print("Correct behavior (FIXED):")
++print("psql -U user -h host -p port -c 'SELECT 1;' dbname")
++print()
++print("The test expects the old (wrong) behavior, but my fix implements")
++print("the correct behavior as described in the PR.")
++print()
++print("The failing test should be updated to expect the correct order,")
++print("but according to instructions, I should not modify test files.")

@@ -1,0 +1,487 @@
+diff --git a/django/db/models/fields/related.py b/django/db/models/fields/related.py
+index febaadbb5b..172bce051e 100644
+--- a/django/db/models/fields/related.py
++++ b/django/db/models/fields/related.py
+@@ -1204,6 +1204,7 @@ class ManyToManyField(RelatedField):
+             **kwargs,
+         )
+ 
++        self._user_provided_related_name = related_name
+         self.db_table = db_table
+         self.swappable = swappable
+ 
+@@ -1211,6 +1212,7 @@ class ManyToManyField(RelatedField):
+         return [
+             *super().check(**kwargs),
+             *self._check_unique(**kwargs),
++            *self._check_symmetrical_related_name(**kwargs),
+             *self._check_relationship_model(**kwargs),
+             *self._check_ignored_options(**kwargs),
+             *self._check_table_uniqueness(**kwargs),
+@@ -1227,6 +1229,19 @@ class ManyToManyField(RelatedField):
+             ]
+         return []
+ 
++
++    def _check_symmetrical_related_name(self, **kwargs):
++        if (self._user_provided_related_name is not None and 
++                self.remote_field.symmetrical):
++            return [
++                checks.Error(
++                    "Cannot specify a related_name on a symmetrical ManyToManyField."
++                    " Symmetrical ManyToManyFields do not create a reverse relation.",
++                    obj=self,
++                    id="fields.E332",
++                )
++            ]
++        return []
+     def _check_ignored_options(self, **kwargs):
+         warnings = []
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0bc0eaa6bb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test cases
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    class Meta:
++        app_label = '__main__'
++
++# Case 1: Self-referential with explicit related_name (SHOULD ERROR)
++class Person1(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self', related_name='friend_of')
++    class Meta:
++        app_label = '__main__'
++
++# Case 2: Self-referential with symmetrical=True and related_name (SHOULD ERROR)
++class Person2(models.Model):
++    name = models.CharField(max_length=100)
++    connections = models.ManyToManyField('self', symmetrical=True, related_name='connected_to')
++    class Meta:
++        app_label = '__main__'
++
++# Case 3: Self-referential without related_name (SHOULD BE OK)
++class Person3(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self')
++    class Meta:
++        app_label = '__main__'
++
++# Case 4: Self-referential with symmetrical=False and related_name (SHOULD BE OK)
++class Person4(models.Model):
++    name = models.CharField(max_length=100)
++    followers = models.ManyToManyField('self', symmetrical=False, related_name='following')
++    class Meta:
++        app_label = '__main__'
++
++# Case 5: Non-self-referential with related_name (SHOULD BE OK)
++class BookAuthor(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    authors = models.ManyToManyField(Author, related_name='books')
++    class Meta:
++        app_label = '__main__'
++
++def test_field(model_class, field_name, should_error, description):
++    field = model_class._meta.get_field(field_name)
++    errors = field.check(from_model=model_class)
++    symmetrical_errors = [e for e in errors if e.id == 'fields.E332']
++    
++    if should_error:
++        if symmetrical_errors:
++            print(f"✓ {description}")
++        else:
++            print(f"✗ {description} - Expected E332 error but got none")
++    else:
++        if symmetrical_errors:
++            print(f"✗ {description} - Got unexpected E332 error:")
++            for error in symmetrical_errors:
++                print(f"    {error}")
++        else:
++            print(f"✓ {description}")
++
++if __name__ == '__main__':
++    print("Comprehensive test of ManyToManyField related_name validation:")
++    print()
++    
++    test_field(Person1, 'friends', True, 
++               "Case 1: Self-referential with related_name should error")
++    
++    test_field(Person2, 'connections', True, 
++               "Case 2: Explicit symmetrical=True with related_name should error")
++    
++    test_field(Person3, 'friends', False, 
++               "Case 3: Self-referential without related_name should be OK")
++    
++    test_field(Person4, 'followers', False, 
++               "Case 4: Self-referential with symmetrical=False should be OK")
++    
++    test_field(BookAuthor, 'authors', False, 
++               "Case 5: Non-self-referential with related_name should be OK")
++    
++    print()
++    print("Field properties summary:")
++    for i, (model_class, field_name) in enumerate([
++        (Person1, 'friends'), (Person2, 'connections'), (Person3, 'friends'),
++        (Person4, 'followers'), (BookAuthor, 'authors')
++    ], 1):
++        field = model_class._meta.get_field(field_name)
++        print(f"Case {i}: symmetrical={field.remote_field.symmetrical}, "
++              f"user_provided_related_name={getattr(field, '_user_provided_related_name', 'N/A')}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..3041abe8b8
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Edge case 1: Self-referential without related_name (should be OK)
++class Person1(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Edge case 2: Self-referential with symmetrical=False and related_name (should be OK)
++class Person2(models.Model):
++    name = models.CharField(max_length=100)
++    followers = models.ManyToManyField('self', symmetrical=False, related_name='following')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Edge case 3: Explicit symmetrical=True without related_name (should be OK)
++class Person3(models.Model):
++    name = models.CharField(max_length=100)
++    connections = models.ManyToManyField('self', symmetrical=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++if __name__ == '__main__':
++    print("Testing edge cases...")
++    
++    # Test Person1.friends (self-referential, no related_name)
++    friends_field = Person1._meta.get_field('friends')
++    errors = friends_field.check(from_model=Person1)
++    symmetrical_errors = [e for e in errors if e.id == 'fields.E332']
++    
++    if symmetrical_errors:
++        print("✗ Person1.friends incorrectly raises E332 error")
++        for error in symmetrical_errors:
++            print(f"  {error}")
++    else:
++        print("✓ Person1.friends correctly does not raise E332 error")
++    
++    # Test Person2.followers (self-referential, symmetrical=False, has related_name)
++    followers_field = Person2._meta.get_field('followers')
++    errors = followers_field.check(from_model=Person2)
++    symmetrical_errors = [e for e in errors if e.id == 'fields.E332']
++    
++    if symmetrical_errors:
++        print("✗ Person2.followers incorrectly raises E332 error")
++        for error in symmetrical_errors:
++            print(f"  {error}")
++    else:
++        print("✓ Person2.followers correctly does not raise E332 error")
++    
++    # Test Person3.connections (symmetrical=True, no related_name)
++    connections_field = Person3._meta.get_field('connections')
++    errors = connections_field.check(from_model=Person3)
++    symmetrical_errors = [e for e in errors if e.id == 'fields.E332']
++    
++    if symmetrical_errors:
++        print("✗ Person3.connections incorrectly raises E332 error")
++        for error in symmetrical_errors:
++            print(f"  {error}")
++    else:
++        print("✓ Person3.connections correctly does not raise E332 error")
++    
++    print(f"\nField properties:")
++    print(f"Person1.friends symmetrical: {friends_field.remote_field.symmetrical}, related_name: {friends_field.remote_field.related_name}")
++    print(f"Person2.followers symmetrical: {followers_field.remote_field.symmetrical}, related_name: {followers_field.remote_field.related_name}")
++    print(f"Person3.connections symmetrical: {connections_field.remote_field.symmetrical}, related_name: {connections_field.remote_field.related_name}")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..77b5468952
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This allows the models to be recognized
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test case 1: Self-referential ManyToMany with related_name (should error)
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self', related_name='friend_of')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test case 2: Explicit symmetrical=True with related_name (should error)  
++class User(models.Model):
++    name = models.CharField(max_length=100)
++    connections = models.ManyToManyField('self', symmetrical=True, related_name='connected_to')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test case 3: Non-symmetrical with related_name (should be OK)
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    authors = models.ManyToManyField(Author, related_name='books')
++    
++    class Meta:
++        app_label = '__main__'
++
++if __name__ == '__main__':
++    print("Testing field validation...")
++    
++    # Test Person.friends
++    friends_field = Person._meta.get_field('friends')
++    errors = friends_field.check(from_model=Person)
++    symmetrical_errors = [e for e in errors if e.id == 'fields.E332']
++    
++    if symmetrical_errors:
++        print("✓ Person.friends correctly raises E332 error:")
++        for error in symmetrical_errors:
++            print(f"  {error}")
++    else:
++        print("✗ Person.friends should raise E332 error but doesn't")
++        print("  All errors:", [e.id for e in errors])
++    
++    # Test User.connections
++    connections_field = User._meta.get_field('connections')
++    errors = connections_field.check(from_model=User)
++    symmetrical_errors = [e for e in errors if e.id == 'fields.E332']
++    
++    if symmetrical_errors:
++        print("✓ User.connections correctly raises E332 error:")
++        for error in symmetrical_errors:
++            print(f"  {error}")
++    else:
++        print("✗ User.connections should raise E332 error but doesn't")
++        print("  All errors:", [e.id for e in errors])
++    
++    # Test Book.authors (should not have E332 error)
++    authors_field = Book._meta.get_field('authors')
++    errors = authors_field.check(from_model=Book)
++    symmetrical_errors = [e for e in errors if e.id == 'fields.E332']
++    
++    if symmetrical_errors:
++        print("✗ Book.authors incorrectly raises E332 error:")
++        for error in symmetrical_errors:
++            print(f"  {error}")
++    else:
++        print("✓ Book.authors correctly does not raise E332 error")
++    
++    print(f"\nField properties:")
++    print(f"Person.friends symmetrical: {friends_field.remote_field.symmetrical}")
++    print(f"User.connections symmetrical: {connections_field.remote_field.symmetrical}")
++    print(f"Book.authors symmetrical: {authors_field.remote_field.symmetrical}")
+diff --git a/test_symmetrical_related_name.py b/test_symmetrical_related_name.py
+new file mode 100644
+index 0000000000..f55edbe3a5
+--- /dev/null
++++ b/test_symmetrical_related_name.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++
++# Test case 1: Self-referential ManyToMany with related_name (should error)
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self', related_name='friend_of')
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 2: Explicit symmetrical=True with related_name (should error)
++class User(models.Model):
++    name = models.CharField(max_length=100)
++    connections = models.ManyToManyField('self', symmetrical=True, related_name='connected_to')
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 3: Non-symmetrical ManyToMany with related_name (should be OK)
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    authors = models.ManyToManyField(Author, related_name='books')
++    
++    class Meta:
++        app_label = 'test'
++
++if __name__ == '__main__':
++    print("Testing current behavior...")
++    
++    # Test field-level checks directly
++    print("Testing Person.friends field check:")
++    friends_field = Person._meta.get_field('friends')
++    field_errors = friends_field.check()
++    if field_errors:
++        for error in field_errors:
++            print(f"  {error}")
++    else:
++        print("  No field-level errors")
++    
++    print("\nTesting User.connections field check:")
++    connections_field = User._meta.get_field('connections')
++    field_errors = connections_field.check()
++    if field_errors:
++        for error in field_errors:
++            print(f"  {error}")
++    else:
++        print("  No field-level errors")
++    
++    print("\nTesting Book.authors field check:")
++    authors_field = Book._meta.get_field('authors')
++    field_errors = authors_field.check()
++    if field_errors:
++        for error in field_errors:
++            print(f"  {error}")
++    else:
++        print("  No field-level errors")
++    
++    # Run system checks to see current validation
++    errors = run_checks()
++    if errors:
++        print("\nSystem validation errors:")
++        for error in errors:
++            print(f"  {error}")
++    else:
++        print("\nNo system validation errors found")
++    
++    print("\nTesting field properties:")
++    print(f"Person.friends.remote_field.symmetrical: {Person._meta.get_field('friends').remote_field.symmetrical}")
++    print(f"Person.friends.remote_field.related_name: {Person._meta.get_field('friends').remote_field.related_name}")
++    print(f"User.connections.remote_field.symmetrical: {User._meta.get_field('connections').remote_field.symmetrical}")
++    print(f"User.connections.remote_field.related_name: {User._meta.get_field('connections').remote_field.related_name}")
++    print(f"Book.authors.remote_field.symmetrical: {Book._meta.get_field('authors').remote_field.symmetrical}")
++    print(f"Book.authors.remote_field.related_name: {Book._meta.get_field('authors').remote_field.related_name}")

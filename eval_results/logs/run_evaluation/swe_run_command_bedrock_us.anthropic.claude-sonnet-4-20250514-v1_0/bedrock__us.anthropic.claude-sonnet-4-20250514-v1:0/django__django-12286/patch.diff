@@ -1,0 +1,204 @@
+diff --git a/django/core/checks/translation.py b/django/core/checks/translation.py
+index 138ed07ff8..ed10c0226f 100644
+--- a/django/core/checks/translation.py
++++ b/django/core/checks/translation.py
+@@ -56,6 +56,21 @@ def check_setting_languages_bidi(app_configs, **kwargs):
+ def check_language_settings_consistent(app_configs, **kwargs):
+     """Error if language settings are not consistent with each other."""
+     available_tags = {i for i, _ in settings.LANGUAGES} | {'en-us'}
+-    if settings.LANGUAGE_CODE not in available_tags:
+-        return [E004]
+-    return []
++    language_code = settings.LANGUAGE_CODE
++    
++    # Check if exact language code is available
++    if language_code in available_tags:
++        return []
++    
++    # Check if any prefix of the language code (base language) is available
++    # This handles cases like 'de-at' -> 'de' and 'zh-hans-cn' -> 'zh-hans'
++    if '-' in language_code:
++        parts = language_code.split('-')
++        # Try progressively shorter prefixes: 'zh-hans-cn' -> 'zh-hans' -> 'zh'
++        for i in range(len(parts) - 1, 0, -1):
++            potential_base = '-'.join(parts[:i])
++            if potential_base in available_tags:
++                return []
++    
++    # Neither exact match nor any base language found
++    return [E004]
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4ef7a4d4ba
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.checks.translation import check_language_settings_consistent
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='de-at',  # Sublanguage
++    LANGUAGES=[
++        ('de', 'German'),   # Base language available
++        ('en', 'English'),
++    ],
++    USE_I18N=True,
++)
++
++django.setup()
++
++# Test the current behavior
++print("Testing LANGUAGE_CODE='de-at' with base language 'de' available...")
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++    print("This should NOT raise an error according to Django documentation!")
++else:
++    print("SUCCESS: No error raised")
++
++# Test with exact match (should work)
++print("\nTesting LANGUAGE_CODE='de' with exact match...")
++settings.LANGUAGE_CODE = 'de'
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++else:
++    print("SUCCESS: No error raised")
++
++# Test with no base language available (should raise error)
++print("\nTesting LANGUAGE_CODE='fr-ca' with no base language available...")
++settings.LANGUAGE_CODE = 'fr-ca'
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++    print("This SHOULD raise an error since 'fr' is not available")
++else:
++    print("SUCCESS: No error raised")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..d197ef2a76
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.checks.translation import check_language_settings_consistent
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='en',  # Will be changed in tests
++    LANGUAGES=[
++        ('de', 'German'),
++        ('en', 'English'),
++        ('zh-hans', 'Chinese Simplified'),
++        ('ca', 'Catalan'),
++    ],
++    USE_I18N=True,
++)
++
++django.setup()
++
++test_cases = [
++    # (language_code, should_pass, description)
++    ('de', True, 'Exact match should pass'),
++    ('de-at', True, 'Sublanguage with base available should pass'),
++    ('de-ch', True, 'Another sublanguage with base available should pass'),
++    ('en-us', True, 'en-us should always pass (hardcoded)'),
++    ('en-gb', True, 'Sublanguage of en should pass'),
++    ('zh-hans', True, 'Exact match with hyphen should pass'),
++    ('zh-hans-cn', True, 'Sublanguage of zh-hans should pass'),
++    ('ca-es-valencia', True, 'Multiple hyphens, base ca available should pass'),
++    ('fr', False, 'No match and no base should fail'),
++    ('fr-ca', False, 'Sublanguage with no base available should fail'),
++    ('it-it', False, 'Sublanguage with no base available should fail'),
++]
++
++print("Running comprehensive tests...")
++print("=" * 60)
++
++all_passed = True
++for language_code, should_pass, description in test_cases:
++    settings.LANGUAGE_CODE = language_code
++    errors = check_language_settings_consistent(None)
++    has_error = len(errors) > 0
++    
++    if should_pass and has_error:
++        print("FAIL: %s - %s" % (language_code, description))
++        print("   Expected: No error, Got: %s" % errors[0].msg)
++        all_passed = False
++    elif not should_pass and not has_error:
++        print("FAIL: %s - %s" % (language_code, description))
++        print("   Expected: Error, Got: No error")
++        all_passed = False
++    else:
++        print("PASS: %s - %s" % (language_code, description))
++
++print("=" * 60)
++if all_passed:
++    print("All tests passed!")
++else:
++    print("Some tests failed!")
+diff --git a/test_sublanguage_fallback.py b/test_sublanguage_fallback.py
+new file mode 100644
+index 0000000000..21300ca03e
+--- /dev/null
++++ b/test_sublanguage_fallback.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import SimpleTestCase
++from django.core.checks.translation import check_language_settings_consistent
++
++class SubLanguageFallbackTest(SimpleTestCase):
++    """Test that sublanguages fall back to base languages correctly."""
++    
++    def test_sublanguage_fallback_to_base(self):
++        """Test that 'de-at' works when 'de' is available."""
++        with self.settings(LANGUAGE_CODE='de-at', LANGUAGES=[('de', 'German'), ('en', 'English')]):
++            self.assertEqual(check_language_settings_consistent(None), [])
++    
++    def test_sublanguage_fallback_to_compound_base(self):
++        """Test that 'zh-hans-cn' works when 'zh-hans' is available."""
++        with self.settings(LANGUAGE_CODE='zh-hans-cn', LANGUAGES=[('zh-hans', 'Chinese Simplified'), ('en', 'English')]):
++            self.assertEqual(check_language_settings_consistent(None), [])
++    
++    def test_sublanguage_no_fallback_available(self):
++        """Test that 'fr-ca' fails when 'fr' is not available."""
++        with self.settings(LANGUAGE_CODE='fr-ca', LANGUAGES=[('de', 'German'), ('en', 'English')]):
++            errors = check_language_settings_consistent(None)
++            self.assertEqual(len(errors), 1)
++            self.assertEqual(errors[0].id, 'translation.E004')
++    
++    def test_exact_match_still_works(self):
++        """Test that exact matches still work."""
++        with self.settings(LANGUAGE_CODE='de', LANGUAGES=[('de', 'German'), ('en', 'English')]):
++            self.assertEqual(check_language_settings_consistent(None), [])
++
++if __name__ == '__main__':
++    # Configure Django settings for standalone test
++    settings.configure(
++        DEBUG=True,
++        LANGUAGE_CODE='en',
++        LANGUAGES=[('en', 'English')],
++        USE_I18N=True,
++    )
++    django.setup()
++    
++    import unittest
++    unittest.main()

@@ -1,0 +1,591 @@
+diff --git a/django/db/migrations/operations/fields.py b/django/db/migrations/operations/fields.py
+index cd3aab43ad..e2682aeac0 100644
+--- a/django/db/migrations/operations/fields.py
++++ b/django/db/migrations/operations/fields.py
+@@ -264,6 +264,10 @@ class AlterField(FieldOperation):
+                     field=self.field,
+                 ),
+             ]
++        elif isinstance(operation, AlterField) and self.is_same_field_operation(
++            operation
++        ):
++            return [operation]
+         return super().reduce(operation, app_label)
+ 
+ 
+diff --git a/test_alter_field_reduce.py b/test_alter_field_reduce.py
+new file mode 100644
+index 0000000000..0d282d56e4
+--- /dev/null
++++ b/test_alter_field_reduce.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Test the issue described in the PR
++def test_alter_field_reduce():
++    print("Testing AlterField reduce functionality...")
++    
++    operations = [
++        migrations.AddField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=256, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True, help_text="help"),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True, help_text="help", default=None),
++        ),
++    ]
++    
++    optimizer = MigrationOptimizer()
++    
++    print("Original operations:")
++    for i, op in enumerate(operations):
++        print(f"  {i}: {op}")
++    
++    # Test with all operations (should reduce to just AddField with final field)
++    print("\nOptimizing all operations:")
++    optimized_all = optimizer.optimize(operations, "books")
++    for i, op in enumerate(optimized_all):
++        print(f"  {i}: {op}")
++    
++    # Test with just the AlterField operations (this is the problematic case)
++    print("\nOptimizing just AlterField operations (the issue):")
++    optimized_alter_only = optimizer.optimize(operations[1:], "books")
++    for i, op in enumerate(optimized_alter_only):
++        print(f"  {i}: {op}")
++    
++    print(f"\nExpected: 1 operation (the last AlterField)")
++    print(f"Actual: {len(optimized_alter_only)} operations")
++    
++    if len(optimized_alter_only) == 1:
++        print("✓ PASS: AlterField operations were properly reduced")
++    else:
++        print("✗ FAIL: AlterField operations were not reduced")
++
++if __name__ == "__main__":
++    test_alter_field_reduce()
+diff --git a/test_comprehensive_alter_field.py b/test_comprehensive_alter_field.py
+new file mode 100644
+index 0000000000..c106dc126f
+--- /dev/null
++++ b/test_comprehensive_alter_field.py
+@@ -0,0 +1,148 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_comprehensive_alter_field_reduce():
++    print("Testing comprehensive AlterField reduce functionality...")
++    
++    optimizer = MigrationOptimizer()
++    
++    # Test 1: Multiple AlterField operations should reduce to the last one
++    print("\n1. Testing multiple AlterField operations:")
++    operations1 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True, help_text="help"),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True, help_text="help", default=None),
++        ),
++    ]
++    
++    optimized1 = optimizer.optimize(operations1, "books")
++    print(f"   Original: {len(operations1)} operations")
++    print(f"   Optimized: {len(optimized1)} operations")
++    assert len(optimized1) == 1, f"Expected 1 operation, got {len(optimized1)}"
++    print("   ✓ PASS")
++    
++    # Test 2: AlterField followed by RemoveField should keep RemoveField
++    print("\n2. Testing AlterField + RemoveField:")
++    operations2 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.RemoveField(
++            model_name="book",
++            name="title",
++        ),
++    ]
++    
++    optimized2 = optimizer.optimize(operations2, "books")
++    print(f"   Original: {len(operations2)} operations")
++    print(f"   Optimized: {len(optimized2)} operations")
++    assert len(optimized2) == 1, f"Expected 1 operation, got {len(optimized2)}"
++    assert isinstance(optimized2[0], migrations.RemoveField), "Expected RemoveField operation"
++    print("   ✓ PASS")
++    
++    # Test 3: AlterField followed by RenameField should keep both
++    print("\n3. Testing AlterField + RenameField:")
++    operations3 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.RenameField(
++            model_name="book",
++            old_name="title",
++            new_name="book_title",
++        ),
++    ]
++    
++    optimized3 = optimizer.optimize(operations3, "books")
++    print(f"   Original: {len(operations3)} operations")
++    print(f"   Optimized: {len(optimized3)} operations")
++    assert len(optimized3) == 2, f"Expected 2 operations, got {len(optimized3)}"
++    print("   ✓ PASS")
++    
++    # Test 4: AlterField on different fields should not reduce
++    print("\n4. Testing AlterField on different fields:")
++    operations4 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="author",
++            field=models.CharField(max_length=128, null=True),
++        ),
++    ]
++    
++    optimized4 = optimizer.optimize(operations4, "books")
++    print(f"   Original: {len(operations4)} operations")
++    print(f"   Optimized: {len(optimized4)} operations")
++    assert len(optimized4) == 2, f"Expected 2 operations, got {len(optimized4)}"
++    print("   ✓ PASS")
++    
++    # Test 5: AlterField on different models should not reduce
++    print("\n5. Testing AlterField on different models:")
++    operations5 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.AlterField(
++            model_name="author",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++    ]
++    
++    optimized5 = optimizer.optimize(operations5, "books")
++    print(f"   Original: {len(operations5)} operations")
++    print(f"   Optimized: {len(optimized5)} operations")
++    assert len(optimized5) == 2, f"Expected 2 operations, got {len(optimized5)}"
++    print("   ✓ PASS")
++    
++    print("\n✓ All tests passed! The AlterField reduce functionality is working correctly.")
++
++if __name__ == "__main__":
++    test_comprehensive_alter_field_reduce()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..1d3c17caab
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,133 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_edge_cases():
++    print("Testing edge cases for AlterField reduce functionality...")
++    
++    optimizer = MigrationOptimizer()
++    
++    # Test 1: Single AlterField should remain unchanged
++    print("\n1. Testing single AlterField (should remain unchanged):")
++    operations1 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++    ]
++    
++    result1 = optimizer.optimize(operations1, "books")
++    print(f"   Result: {len(result1)} operations")
++    assert len(result1) == 1, f"Expected 1 operation, got {len(result1)}"
++    assert isinstance(result1[0], migrations.AlterField), "Expected AlterField"
++    print("   ✓ PASS")
++    
++    # Test 2: Many AlterField operations should reduce to one
++    print("\n2. Testing many AlterField operations (should reduce to one):")
++    operations2 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=256, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True, help_text="help"),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True, help_text="help", default=""),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=64, null=False, help_text="final help", default="final"),
++        ),
++    ]
++    
++    result2 = optimizer.optimize(operations2, "books")
++    print(f"   Result: {len(result2)} operations")
++    assert len(result2) == 1, f"Expected 1 operation, got {len(result2)}"
++    assert isinstance(result2[0], migrations.AlterField), "Expected AlterField"
++    # Verify it's the last operation by checking the field properties
++    final_field = result2[0].field
++    assert final_field.max_length == 64, "Should have final max_length"
++    assert final_field.null == False, "Should have final null value"
++    assert final_field.help_text == "final help", "Should have final help_text"
++    assert final_field.default == "final", "Should have final default"
++    print("   ✓ PASS")
++    
++    # Test 3: Mixed operations with AlterField in the middle
++    print("\n3. Testing mixed operations with AlterField in the middle:")
++    operations3 = [
++        migrations.AddField(
++            model_name="book",
++            name="author",
++            field=models.CharField(max_length=100, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=64, null=False),
++        ),
++        migrations.AddField(
++            model_name="book",
++            name="isbn",
++            field=models.CharField(max_length=13, null=True),
++        ),
++    ]
++    
++    result3 = optimizer.optimize(operations3, "books")
++    print(f"   Result: {len(result3)} operations")
++    assert len(result3) == 3, f"Expected 3 operations, got {len(result3)}"
++    # Should have: AddField(author), AlterField(title), AddField(isbn)
++    assert isinstance(result3[0], migrations.AddField), "First should be AddField"
++    assert result3[0].name == "author", "First should be author field"
++    assert isinstance(result3[1], migrations.AlterField), "Second should be AlterField"
++    assert result3[1].name == "title", "Second should be title field"
++    assert isinstance(result3[2], migrations.AddField), "Third should be AddField"
++    assert result3[2].name == "isbn", "Third should be isbn field"
++    print("   ✓ PASS")
++    
++    print("\n✓ All edge case tests passed!")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..cc443ca24d
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_existing_functionality():
++    print("Testing that existing AlterField functionality still works...")
++    
++    optimizer = MigrationOptimizer()
++    
++    # Test that AlterField + RemoveField still works correctly
++    print("\n1. Testing AlterField + RemoveField (should keep RemoveField):")
++    operations1 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.RemoveField(
++            model_name="book",
++            name="title",
++        ),
++    ]
++    
++    result1 = optimizer.optimize(operations1, "books")
++    print(f"   Result: {len(result1)} operations")
++    assert len(result1) == 1, f"Expected 1 operation, got {len(result1)}"
++    assert isinstance(result1[0], migrations.RemoveField), "Expected RemoveField"
++    print("   ✓ PASS")
++    
++    # Test that AlterField + RenameField still works correctly
++    print("\n2. Testing AlterField + RenameField (should keep both with modified AlterField):")
++    operations2 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.RenameField(
++            model_name="book",
++            old_name="title",
++            new_name="book_title",
++        ),
++    ]
++    
++    result2 = optimizer.optimize(operations2, "books")
++    print(f"   Result: {len(result2)} operations")
++    assert len(result2) == 2, f"Expected 2 operations, got {len(result2)}"
++    assert isinstance(result2[0], migrations.RenameField), "Expected RenameField first"
++    assert isinstance(result2[1], migrations.AlterField), "Expected AlterField second"
++    assert result2[1].name == "book_title", "AlterField should use new name"
++    print("   ✓ PASS")
++    
++    # Test that operations on different fields don't interfere
++    print("\n3. Testing AlterField on different fields (should not reduce):")
++    operations3 = [
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="author",
++            field=models.CharField(max_length=64, null=True),
++        ),
++    ]
++    
++    result3 = optimizer.optimize(operations3, "books")
++    print(f"   Result: {len(result3)} operations")
++    assert len(result3) == 2, f"Expected 2 operations, got {len(result3)}"
++    print("   ✓ PASS")
++    
++    print("\n✓ All existing functionality tests passed!")
++
++if __name__ == "__main__":
++    test_existing_functionality()
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..72d25d99c8
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_pr_example():
++    print("Testing the exact example from the PR description...")
++    
++    operations = [
++        migrations.AddField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=256, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True, help_text="help"),
++        ),
++        migrations.AlterField(
++            model_name="book",
++            name="title",
++            field=models.CharField(max_length=128, null=True, help_text="help", default=None),
++        ),
++    ]
++    
++    optimizer = MigrationOptimizer()
++    
++    print("Testing optimizer.optimize(operations, 'books'):")
++    result1 = optimizer.optimize(operations, "books")
++    print(f"Result: {len(result1)} operations")
++    for i, op in enumerate(result1):
++        print(f"  {i}: {op}")
++    
++    print("\nTesting optimizer.optimize(operations[1:], 'books'):")
++    result2 = optimizer.optimize(operations[1:], "books") 
++    print(f"Result: {len(result2)} operations")
++    for i, op in enumerate(result2):
++        print(f"  {i}: {op}")
++    
++    # Verify the results
++    assert len(result1) == 1, f"Expected 1 operation for full optimization, got {len(result1)}"
++    assert isinstance(result1[0], migrations.AddField), "Expected AddField operation"
++    
++    assert len(result2) == 1, f"Expected 1 operation for AlterField-only optimization, got {len(result2)}"
++    assert isinstance(result2[0], migrations.AlterField), "Expected AlterField operation"
++    
++    print("\n✓ PR example test passed!")
++
++if __name__ == "__main__":
++    test_pr_example()

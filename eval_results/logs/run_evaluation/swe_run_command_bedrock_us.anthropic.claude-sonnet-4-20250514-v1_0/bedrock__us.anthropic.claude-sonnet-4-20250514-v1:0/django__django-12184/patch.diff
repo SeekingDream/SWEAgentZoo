@@ -1,0 +1,387 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 2d4610aac4..817ad4ffaa 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -159,7 +159,7 @@ class RegexPattern(CheckURLMixin):
+             # non-named groups. Otherwise, pass all non-named arguments as
+             # positional arguments.
+             kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
+-            args = () if kwargs else match.groups()
++            args = () if match.groupdict() else match.groups()
+             return path[match.end():], args, kwargs
+         return None
+ 
+diff --git a/test_backward_compatibility.py b/test_backward_compatibility.py
+new file mode 100644
+index 0000000000..9acaffeebf
+--- /dev/null
++++ b/test_backward_compatibility.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++"""
++Test to ensure backward compatibility - patterns without named groups should still work.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.urls import re_path
++from django.http import HttpResponse
++from django.test import RequestFactory
++from django.urls import resolve
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF=__name__,
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Test view functions
++def view_with_positional_args(request, arg1, arg2=None):
++    return HttpResponse(f"view called with arg1={arg1}, arg2={arg2}")
++
++def view_no_args(request):
++    return HttpResponse("view called with no args")
++
++# URL patterns without named groups (should still use positional args)
++urlpatterns = [
++    re_path(r'^test/([^/]+)/([^/]+)/$', view_with_positional_args, name='test_two_args'),
++    re_path(r'^test/([^/]+)/$', view_with_positional_args, name='test_one_arg'),
++    re_path(r'^simple/$', view_no_args, name='test_no_args'),
++]
++
++def test_backward_compatibility():
++    """Test that patterns without named groups still work correctly"""
++    factory = RequestFactory()
++    
++    test_cases = [
++        ('/test/value1/value2/', 'view called with arg1=value1, arg2=value2'),
++        ('/test/value1/', 'view called with arg1=value1, arg2=None'),
++        ('/simple/', 'view called with no args'),
++    ]
++    
++    print("Testing backward compatibility (patterns without named groups):")
++    print("=" * 70)
++    
++    for url, expected_response in test_cases:
++        try:
++            print(f"\nTesting URL: {url}")
++            
++            # Resolve the URL
++            resolver_match = resolve(url)
++            print(f"Resolved to: {resolver_match.func.__name__}")
++            print(f"Args: {resolver_match.args}")
++            print(f"Kwargs: {resolver_match.kwargs}")
++            
++            # Create a request and call the view
++            request = factory.get(url)
++            response = resolver_match.func(request, *resolver_match.args, **resolver_match.kwargs)
++            
++            print(f"Response: {response.content.decode()}")
++            
++            # Verify the expected response
++            if response.content.decode() == expected_response:
++                print("SUCCESS: Correct response")
++            else:
++                print(f"ERROR: Expected '{expected_response}', got '{response.content.decode()}'")
++                return False
++                
++        except Exception as e:
++            print(f"ERROR: {e}")
++            return False
++    
++    print("\n" + "=" * 70)
++    print("All backward compatibility tests passed!")
++    return True
++
++if __name__ == '__main__':
++    test_backward_compatibility()
+diff --git a/test_django_fix.py b/test_django_fix.py
+new file mode 100644
+index 0000000000..10fa677cc1
+--- /dev/null
++++ b/test_django_fix.py
+@@ -0,0 +1,57 @@
++import re
++
++def simulate_django_resolve(pattern_str, test_url):
++    """Simulate Django's URL resolution with the fix"""
++    pattern = re.compile(pattern_str)
++    match = pattern.match(test_url)
++    if match:
++        print(f"Testing URL: {test_url}")
++        print(f"Pattern: {pattern_str}")
++        print(f"match.groups(): {match.groups()}")
++        print(f"match.groupdict(): {match.groupdict()}")
++        
++        # Fixed Django logic
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if match.groupdict() else match.groups()
++        
++        print(f"kwargs: {kwargs}")
++        print(f"args: {args}")
++        
++        # Simulate calling the view function
++        def modules(request, format='html'):
++            return f"Called modules with request and format={format}"
++        
++        # Simulate Django's view calling mechanism
++        try:
++            # Django would call: view_func(request, *args, **kwargs)
++            # We'll simulate with a dummy request
++            result = modules("dummy_request", *args, **kwargs)
++            print(f"SUCCESS: View call successful: {result}")
++        except TypeError as e:
++            print(f"ERROR: View call failed: {e}")
++        
++        print("---")
++        return args, kwargs
++    return None, None
++
++# Test cases
++print("Testing the problematic URL pattern:")
++pattern = r'^module/(?P<format>(html|json|xml))?/?$'
++
++# Case 1: Optional parameter not provided
++simulate_django_resolve(pattern, 'module/')
++
++# Case 2: Optional parameter provided
++simulate_django_resolve(pattern, 'module/html/')
++
++# Case 3: Test with a different optional parameter
++simulate_django_resolve(pattern, 'module/json/')
++
++print("\nTesting a pattern without named groups:")
++pattern_no_named = r'^test/([^/]+)?/?$'
++simulate_django_resolve(pattern_no_named, 'test/')
++simulate_django_resolve(pattern_no_named, 'test/value/')
++
++print("\nTesting a pattern with required named groups:")
++pattern_required = r'^user/(?P<user_id>\d+)/$'
++simulate_django_resolve(pattern_required, 'user/123/')
+diff --git a/test_django_integration.py b/test_django_integration.py
+new file mode 100644
+index 0000000000..648fc77ed9
+--- /dev/null
++++ b/test_django_integration.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++"""
++Test script to verify the Django URL resolver fix works correctly.
++This simulates the exact scenario described in the PR.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.urls import re_path
++from django.http import HttpResponse
++from django.test import RequestFactory
++from django.urls import resolve
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF=__name__,
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define the view function from the PR description
++def modules(request, format='html'):
++    return HttpResponse(f"modules called with format={format}")
++
++# Define URL patterns from the PR description
++urlpatterns = [
++    re_path(r'^module/(?P<format>(html|json|xml))?/?$', modules, name='modules'),
++]
++
++def test_url_resolution():
++    """Test the URL resolution with optional parameters"""
++    factory = RequestFactory()
++    
++    test_cases = [
++        ('/module/', 'html'),  # Should use default format='html'
++        ('/module/html/', 'html'),  # Should use format='html'
++        ('/module/json/', 'json'),  # Should use format='json'
++        ('/module/xml/', 'xml'),   # Should use format='xml'
++    ]
++    
++    print("Testing Django URL resolution with optional parameters:")
++    print("=" * 60)
++    
++    for url, expected_format in test_cases:
++        try:
++            print(f"\nTesting URL: {url}")
++            
++            # Resolve the URL
++            resolver_match = resolve(url)
++            print(f"Resolved to: {resolver_match.func.__name__}")
++            print(f"Args: {resolver_match.args}")
++            print(f"Kwargs: {resolver_match.kwargs}")
++            
++            # Create a request and call the view
++            request = factory.get(url)
++            response = resolver_match.func(request, *resolver_match.args, **resolver_match.kwargs)
++            
++            print(f"Response: {response.content.decode()}")
++            
++            # Verify the expected format
++            if f"format={expected_format}" in response.content.decode():
++                print("SUCCESS: Correct format used")
++            else:
++                print("ERROR: Incorrect format used")
++                
++        except Exception as e:
++            print(f"ERROR: {e}")
++            return False
++    
++    print("\n" + "=" * 60)
++    print("All tests completed successfully!")
++    return True
++
++if __name__ == '__main__':
++    test_url_resolution()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..74a5fd60d1
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,53 @@
++import re
++
++# Simulate the current problematic logic
++def current_logic(pattern_str, test_url):
++    pattern = re.compile(pattern_str)
++    match = pattern.match(test_url)
++    if match:
++        print(f"Testing: {test_url}")
++        print(f"match.groups(): {match.groups()}")
++        print(f"match.groupdict(): {match.groupdict()}")
++        
++        # Current problematic logic
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if kwargs else match.groups()
++        
++        print(f"kwargs after filtering: {kwargs}")
++        print(f"args: {args}")
++        print(f"Total arguments that would be passed: {len(args) + len(kwargs)}")
++        print("---")
++        return args, kwargs
++    return None, None
++
++# Test the problematic pattern
++pattern = r'^module/(?P<format>(html|json|xml))?/?$'
++
++print("Current logic:")
++current_logic(pattern, 'module/')  # This should pass 1 arg (request) but passes 2
++current_logic(pattern, 'module/html/')  # This should pass 2 args (request, format='html')
++
++print("\nFixed logic:")
++def fixed_logic(pattern_str, test_url):
++    pattern = re.compile(pattern_str)
++    match = pattern.match(test_url)
++    if match:
++        print(f"Testing: {test_url}")
++        print(f"match.groups(): {match.groups()}")
++        print(f"match.groupdict(): {match.groupdict()}")
++        
++        # Fixed logic - check if pattern has named groups, not if kwargs is non-empty
++        has_named_groups = bool(match.groupdict())
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if has_named_groups else match.groups()
++        
++        print(f"has_named_groups: {has_named_groups}")
++        print(f"kwargs after filtering: {kwargs}")
++        print(f"args: {args}")
++        print(f"Total arguments that would be passed: {len(args) + len(kwargs)}")
++        print("---")
++        return args, kwargs
++    return None, None
++
++fixed_logic(pattern, 'module/')  # Should pass 1 arg (request) + kwargs
++fixed_logic(pattern, 'module/html/')  # Should pass 1 arg (request) + kwargs with format='html'
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..1fb97d7ed7
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++"""
++Test the exact scenario described in the PR to ensure it's fixed.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.urls import re_path
++from django.http import HttpResponse
++from django.test import RequestFactory, Client
++from django.urls import resolve
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF=__name__,
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Exact view function from PR description
++def modules(request, format='html'):
++    return HttpResponse(f"modules view called with format={format}")
++
++# Exact URL pattern from PR description
++urlpatterns = [
++    re_path(r'^module/(?P<format>(html|json|xml))?/?$', modules, name='modules'),
++]
++
++def test_pr_scenario():
++    """Test the exact scenario that was failing in the PR"""
++    print("Testing the exact PR scenario:")
++    print("URL pattern: r'^module/(?P<format>(html|json|xml))?/?$'")
++    print("View: def modules(request, format='html')")
++    print("=" * 60)
++    
++    client = Client()
++    
++    # This was the failing case in the PR
++    print("\nTesting the problematic URL: /module/")
++    try:
++        response = client.get('/module/')
++        print(f"SUCCESS: Response received: {response.content.decode()}")
++        print("The TypeError 'modules() takes from 1 to 2 positional arguments but 3 were given' is FIXED!")
++    except Exception as e:
++        print(f"ERROR: {e}")
++        return False
++    
++    # Test other cases to ensure they still work
++    test_urls = ['/module/html/', '/module/json/', '/module/xml/']
++    for url in test_urls:
++        print(f"\nTesting URL: {url}")
++        try:
++            response = client.get(url)
++            print(f"SUCCESS: Response received: {response.content.decode()}")
++        except Exception as e:
++            print(f"ERROR: {e}")
++            return False
++    
++    print("\n" + "=" * 60)
++    print("PR scenario test completed successfully!")
++    print("The issue described in the PR has been RESOLVED!")
++    return True
++
++if __name__ == '__main__':
++    test_pr_scenario()

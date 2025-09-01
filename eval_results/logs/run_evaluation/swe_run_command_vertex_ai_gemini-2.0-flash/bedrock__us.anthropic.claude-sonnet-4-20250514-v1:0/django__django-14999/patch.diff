@@ -1,0 +1,627 @@
+diff --git a/django/db/migrations/operations/models.py b/django/db/migrations/operations/models.py
+index 982816be3a..4643acb839 100644
+--- a/django/db/migrations/operations/models.py
++++ b/django/db/migrations/operations/models.py
+@@ -321,11 +321,12 @@ class RenameModel(ModelOperation):
+         if self.allow_migrate_model(schema_editor.connection.alias, new_model):
+             old_model = from_state.apps.get_model(app_label, self.old_name)
+             # Move the main table
+-            schema_editor.alter_db_table(
+-                new_model,
+-                old_model._meta.db_table,
+-                new_model._meta.db_table,
+-            )
++            if old_model._meta.db_table != new_model._meta.db_table:
++                schema_editor.alter_db_table(
++                    new_model,
++                    old_model._meta.db_table,
++                    new_model._meta.db_table,
++                )
+             # Alter the fields pointing to us
+             for related_object in old_model._meta.related_objects:
+                 if related_object.related_model == old_model:
+diff --git a/test_comprehensive_rename_model.py b/test_comprehensive_rename_model.py
+new file mode 100644
+index 0000000000..c7134ef6a6
+--- /dev/null
++++ b/test_comprehensive_rename_model.py
+@@ -0,0 +1,190 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++from django.db.backends.base.schema import BaseDatabaseSchemaEditor
++from unittest.mock import Mock, patch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def create_test_model_state(name, db_table=None):
++    """Helper to create a model state"""
++    options = {}
++    if db_table:
++        options['db_table'] = db_table
++    
++    return ModelState(
++        app_label='testapp',
++        name=name,
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options=options,
++        bases=(models.Model,),
++        managers=[],
++    )
++
++def test_rename_model_with_custom_db_table_unchanged():
++    """
++    Test the main issue: RenameModel with same db_table should be a noop
++    for the table alteration part.
++    """
++    print("=== Test: RenameModel with unchanged custom db_table ===")
++    
++    # Create states with same custom db_table
++    from_state = ProjectState()
++    from_state.add_model(create_test_model_state('OldModel', 'custom_table'))
++    
++    to_state = ProjectState()
++    to_state.add_model(create_test_model_state('NewModel', 'custom_table'))
++    
++    # Mock schema editor to track calls
++    schema_editor = Mock()
++    schema_editor.connection.alias = 'default'
++    
++    # Execute the operation
++    operation = RenameModel('OldModel', 'NewModel')
++    operation.database_forwards('testapp', schema_editor, from_state, to_state)
++    
++    # Verify alter_db_table was NOT called
++    assert not schema_editor.alter_db_table.called, \
++        "alter_db_table should not be called when db_table doesn't change"
++    
++    print("✓ PASS: No table alteration when db_table stays the same")
++    return True
++
++def test_rename_model_with_different_db_table():
++    """
++    Test that RenameModel still works when db_table actually changes
++    """
++    print("=== Test: RenameModel with different db_table ===")
++    
++    # Create states with different db_table
++    from_state = ProjectState()
++    from_state.add_model(create_test_model_state('OldModel', 'old_table'))
++    
++    to_state = ProjectState()
++    to_state.add_model(create_test_model_state('NewModel', 'new_table'))
++    
++    # Mock schema editor
++    schema_editor = Mock()
++    schema_editor.connection.alias = 'default'
++    
++    # Execute the operation
++    operation = RenameModel('OldModel', 'NewModel')
++    operation.database_forwards('testapp', schema_editor, from_state, to_state)
++    
++    # Verify alter_db_table WAS called
++    assert schema_editor.alter_db_table.called, \
++        "alter_db_table should be called when db_table changes"
++    
++    print("✓ PASS: Table alteration when db_table changes")
++    return True
++
++def test_rename_model_default_table_names():
++    """
++    Test that RenameModel still works for default table naming
++    """
++    print("=== Test: RenameModel with default table naming ===")
++    
++    # Create states without explicit db_table (default naming)
++    from_state = ProjectState()
++    from_state.add_model(create_test_model_state('OldModel'))
++    
++    to_state = ProjectState()
++    to_state.add_model(create_test_model_state('NewModel'))
++    
++    # Mock schema editor
++    schema_editor = Mock()
++    schema_editor.connection.alias = 'default'
++    
++    # Execute the operation
++    operation = RenameModel('OldModel', 'NewModel')
++    operation.database_forwards('testapp', schema_editor, from_state, to_state)
++    
++    # Verify alter_db_table WAS called (default names will be different)
++    assert schema_editor.alter_db_table.called, \
++        "alter_db_table should be called when default table names are different"
++    
++    print("✓ PASS: Table alteration for default table naming")
++    return True
++
++def test_edge_case_none_vs_empty_db_table():
++    """
++    Test edge case where one model has None db_table and other has empty string
++    """
++    print("=== Test: Edge case with None vs empty db_table ===")
++    
++    # Create states - one with None, one with empty string
++    from_state = ProjectState()
++    from_state.add_model(create_test_model_state('OldModel'))  # No db_table (None)
++    
++    to_state = ProjectState()
++    new_model = create_test_model_state('NewModel')
++    new_model.options['db_table'] = ''  # Empty string
++    to_state.add_model(new_model)
++    
++    # Mock schema editor
++    schema_editor = Mock()
++    schema_editor.connection.alias = 'default'
++    
++    # Execute the operation
++    operation = RenameModel('OldModel', 'NewModel')
++    operation.database_forwards('testapp', schema_editor, from_state, to_state)
++    
++    # This should still call alter_db_table since the effective table names are different
++    assert schema_editor.alter_db_table.called, \
++        "alter_db_table should be called when effective table names differ"
++    
++    print("✓ PASS: Handles None vs empty string db_table correctly")
++    return True
++
++if __name__ == '__main__':
++    print("Testing RenameModel fix for db_table issue...\n")
++    
++    tests = [
++        test_rename_model_with_custom_db_table_unchanged,
++        test_rename_model_with_different_db_table,
++        test_rename_model_default_table_names,
++        test_edge_case_none_vs_empty_db_table,
++    ]
++    
++    passed = 0
++    for test in tests:
++        try:
++            if test():
++                passed += 1
++        except Exception as e:
++            print(f"✗ FAIL: {test.__name__} - {e}")
++        print()
++    
++    print(f"Results: {passed}/{len(tests)} tests passed")
++    
++    if passed == len(tests):
++        print("🎉 All tests passed! The fix is working correctly.")
++    else:
++        print("❌ Some tests failed. Please check the implementation.")
++        sys.exit(1)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..c77366d947
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,134 @@
++#!/usr/bin/env python3
++"""
++Test that demonstrates the exact issue described in the PR:
++"A RenameModel operation that already has db_table defined must be a noop.
++In Postgres, it drops and recreates foreign key constraints. In sqlite it recreates the table."
++
++This test shows that with the fix, no unnecessary database operations occur.
++"""
++
++import django
++from django.conf import settings
++from django.db import models
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++from unittest.mock import Mock
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_pr_scenario():
++    """
++    Test the exact scenario from the PR description:
++    RenameModel with db_table should be a noop for database operations.
++    """
++    print("=== PR Scenario Test ===")
++    print("Testing: RenameModel operation with db_table defined should be a noop")
++    print()
++    
++    # Create a model with custom db_table (like in the PR description)
++    model_with_db_table = ModelState(
++        app_label='myapp',
++        name='MyModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++            ('email', models.EmailField()),
++        ],
++        options={'db_table': 'custom_my_model_table'},  # Custom table name
++        bases=(models.Model,),
++        managers=[],
++    )
++    
++    # Create the renamed model with the SAME db_table
++    renamed_model_with_same_db_table = ModelState(
++        app_label='myapp',
++        name='RenamedModel',  # Different model name
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++            ('email', models.EmailField()),
++        ],
++        options={'db_table': 'custom_my_model_table'},  # SAME table name
++        bases=(models.Model,),
++        managers=[],
++    )
++    
++    # Set up states
++    from_state = ProjectState()
++    from_state.add_model(model_with_db_table)
++    
++    to_state = ProjectState()
++    to_state.add_model(renamed_model_with_same_db_table)
++    
++    # Mock schema editor to track what database operations would be called
++    schema_editor = Mock()
++    schema_editor.connection.alias = 'default'
++    
++    print(f"Original model: {model_with_db_table.name}")
++    print(f"Original db_table: {model_with_db_table.options['db_table']}")
++    print(f"Renamed model: {renamed_model_with_same_db_table.name}")
++    print(f"Renamed db_table: {renamed_model_with_same_db_table.options['db_table']}")
++    print()
++    
++    # Execute RenameModel operation
++    operation = RenameModel('MyModel', 'RenamedModel')
++    print("Executing RenameModel operation...")
++    operation.database_forwards('myapp', schema_editor, from_state, to_state)
++    
++    # Check what database operations were called
++    print("\n=== Database Operations Analysis ===")
++    print(f"alter_db_table called: {schema_editor.alter_db_table.called}")
++    print(f"alter_field called: {schema_editor.alter_field.called}")
++    
++    # The key assertion: alter_db_table should NOT be called
++    if not schema_editor.alter_db_table.called:
++        print("✅ SUCCESS: No table alteration occurred (this is the fix!)")
++        print("   - No foreign key constraints dropped/recreated")
++        print("   - No table recreation in SQLite")
++        print("   - Operation is effectively a noop for database schema")
++    else:
++        print("❌ FAILURE: Table alteration occurred unnecessarily")
++        print("   - This would cause foreign key constraints to be dropped/recreated")
++        print("   - This would cause table recreation in SQLite")
++        return False
++    
++    print("\n=== State Changes (these should still happen) ===")
++    # State changes should still occur (model name changes in Django's internal state)
++    new_state = from_state.clone()
++    operation.state_forwards('myapp', new_state)
++    
++    if ('myapp', 'mymodel') not in new_state.models and ('myapp', 'renamedmodel') in new_state.models:
++        print("✅ Model state correctly updated (MyModel -> RenamedModel)")
++    else:
++        print("❌ Model state not updated correctly")
++        return False
++    
++    print("\n🎉 PR Issue Fixed!")
++    print("RenameModel with db_table is now a noop for database operations")
++    print("while still updating Django's internal model state correctly.")
++    
++    return True
++
++if __name__ == '__main__':
++    if test_pr_scenario():
++        print("\n✅ Test passed - PR issue has been resolved!")
++    else:
++        print("\n❌ Test failed - PR issue not resolved!")
++        exit(1)
+diff --git a/test_rename_model.py b/test_rename_model.py
+new file mode 100644
+index 0000000000..1e34a24c01
+--- /dev/null
++++ b/test_rename_model.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++# Simple test to demonstrate the RenameModel issue
++# This script shows what happens when RenameModel is used on a model with db_table
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a mock model state with db_table
++model_state = ModelState(
++    app_label='testapp',
++    name='OldModel',
++    fields=[
++        ('id', models.AutoField(primary_key=True)),
++        ('name', models.CharField(max_length=100)),
++    ],
++    options={'db_table': 'custom_table_name'},  # Custom table name
++    bases=(models.Model,),
++    managers=[],
++)
++
++# Create project state
++project_state = ProjectState()
++project_state.add_model(model_state)
++
++# Create RenameModel operation
++rename_op = RenameModel(old_name='OldModel', new_name='NewModel')
++
++print("=== Testing RenameModel with db_table ===")
++print(f"Original model name: {model_state.name}")
++print(f"Original db_table: {model_state.options.get('db_table', 'default')}")
++
++# Apply the operation to state
++new_state = project_state.clone()
++rename_op.state_forwards('testapp', new_state)
++
++# Get the renamed model state
++renamed_model = new_state.models[('testapp', 'newmodel')]
++print(f"New model name: {renamed_model.name}")
++print(f"New db_table: {renamed_model.options.get('db_table', 'default')}")
++
++# The issue: database_forwards will try to rename the table even though
++# the db_table option means the table name should stay the same
++print("\n=== Issue Analysis ===")
++print("When db_table is set, the table name should NOT change during RenameModel")
++print("But currently, database_forwards() will call schema_editor.alter_db_table()")
++print("This causes unnecessary database operations (dropping/recreating constraints)")
++
+diff --git a/test_rename_model_fix.py b/test_rename_model_fix.py
+new file mode 100644
+index 0000000000..67e0de8d78
+--- /dev/null
++++ b/test_rename_model_fix.py
+@@ -0,0 +1,185 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.migrations.operations.models import RenameModel
++from django.db.migrations.state import ProjectState, ModelState
++from unittest.mock import Mock, MagicMock
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_rename_model_with_same_db_table():
++    """Test that RenameModel doesn't alter table when db_table stays the same"""
++    print("=== Test 1: RenameModel with same db_table (should be noop) ===")
++    
++    # Create model states with same db_table
++    old_model_state = ModelState(
++        app_label='testapp',
++        name='OldModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'},
++        bases=(models.Model,),
++        managers=[],
++    )
++    
++    new_model_state = ModelState(
++        app_label='testapp',
++        name='NewModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'custom_table_name'},  # Same table name
++        bases=(models.Model,),
++        managers=[],
++    )
++    
++    # Create states
++    from_state = ProjectState()
++    from_state.add_model(old_model_state)
++    
++    to_state = ProjectState()
++    to_state.add_model(new_model_state)
++    
++    # Mock schema editor
++    schema_editor = Mock()
++    schema_editor.connection.alias = 'default'
++    
++    # Create and run RenameModel operation
++    rename_op = RenameModel(old_name='OldModel', new_name='NewModel')
++    rename_op.database_forwards('testapp', schema_editor, from_state, to_state)
++    
++    # Check that alter_db_table was NOT called (since table names are the same)
++    print(f"alter_db_table called: {schema_editor.alter_db_table.called}")
++    print(f"Expected: False (no table alteration needed)")
++    assert not schema_editor.alter_db_table.called, "alter_db_table should not be called when db_table is the same"
++    print("✓ PASS: No table alteration when db_table stays the same\n")
++
++def test_rename_model_with_different_db_table():
++    """Test that RenameModel still works when db_table actually changes"""
++    print("=== Test 2: RenameModel with different db_table (should alter table) ===")
++    
++    # Create model states with different db_table
++    old_model_state = ModelState(
++        app_label='testapp',
++        name='OldModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'old_table_name'},
++        bases=(models.Model,),
++        managers=[],
++    )
++    
++    new_model_state = ModelState(
++        app_label='testapp',
++        name='NewModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={'db_table': 'new_table_name'},  # Different table name
++        bases=(models.Model,),
++        managers=[],
++    )
++    
++    # Create states
++    from_state = ProjectState()
++    from_state.add_model(old_model_state)
++    
++    to_state = ProjectState()
++    to_state.add_model(new_model_state)
++    
++    # Mock schema editor
++    schema_editor = Mock()
++    schema_editor.connection.alias = 'default'
++    
++    # Create and run RenameModel operation
++    rename_op = RenameModel(old_name='OldModel', new_name='NewModel')
++    rename_op.database_forwards('testapp', schema_editor, from_state, to_state)
++    
++    # Check that alter_db_table WAS called (since table names are different)
++    print(f"alter_db_table called: {schema_editor.alter_db_table.called}")
++    print(f"Expected: True (table alteration needed)")
++    assert schema_editor.alter_db_table.called, "alter_db_table should be called when db_table changes"
++    print("✓ PASS: Table alteration when db_table changes\n")
++
++def test_rename_model_without_db_table():
++    """Test that RenameModel still works for models without explicit db_table"""
++    print("=== Test 3: RenameModel without explicit db_table (should alter table) ===")
++    
++    # Create model states without explicit db_table (uses default naming)
++    old_model_state = ModelState(
++        app_label='testapp',
++        name='OldModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={},  # No explicit db_table
++        bases=(models.Model,),
++        managers=[],
++    )
++    
++    new_model_state = ModelState(
++        app_label='testapp',
++        name='NewModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        options={},  # No explicit db_table
++        bases=(models.Model,),
++        managers=[],
++    )
++    
++    # Create states
++    from_state = ProjectState()
++    from_state.add_model(old_model_state)
++    
++    to_state = ProjectState()
++    to_state.add_model(new_model_state)
++    
++    # Mock schema editor
++    schema_editor = Mock()
++    schema_editor.connection.alias = 'default'
++    
++    # Create and run RenameModel operation
++    rename_op = RenameModel(old_name='OldModel', new_name='NewModel')
++    rename_op.database_forwards('testapp', schema_editor, from_state, to_state)
++    
++    # Check that alter_db_table WAS called (since default table names will be different)
++    print(f"alter_db_table called: {schema_editor.alter_db_table.called}")
++    print(f"Expected: True (default table names are different)")
++    assert schema_editor.alter_db_table.called, "alter_db_table should be called when default table names change"
++    print("✓ PASS: Table alteration for default table naming\n")
++
++if __name__ == '__main__':
++    test_rename_model_with_same_db_table()
++    test_rename_model_with_different_db_table()
++    test_rename_model_without_db_table()
++    print("All tests passed! ✓")

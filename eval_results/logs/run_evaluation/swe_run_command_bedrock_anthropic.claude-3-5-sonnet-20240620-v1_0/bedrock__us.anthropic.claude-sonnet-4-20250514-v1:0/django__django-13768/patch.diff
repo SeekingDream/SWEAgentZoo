@@ -1,0 +1,189 @@
+diff --git a/django/dispatch/dispatcher.py b/django/dispatch/dispatcher.py
+index b7d9d26389..9ca54c07e7 100644
+--- a/django/dispatch/dispatcher.py
++++ b/django/dispatch/dispatcher.py
+@@ -2,6 +2,7 @@ import threading
+ import warnings
+ import weakref
+ 
++import logging
+ from django.utils.deprecation import RemovedInDjango40Warning
+ from django.utils.inspect import func_accepts_kwargs
+ 
+@@ -178,7 +179,6 @@ class Signal:
+             (receiver, receiver(signal=self, sender=sender, **named))
+             for receiver in self._live_receivers(sender)
+         ]
+-
+     def send_robust(self, sender, **named):
+         """
+         Send signal from sender to all connected receivers catching errors.
+@@ -208,11 +208,12 @@ class Signal:
+             try:
+                 response = receiver(signal=self, sender=sender, **named)
+             except Exception as err:
++                logger = logging.getLogger(__name__)
++                logger.exception("Exception in signal receiver %r", receiver)
+                 responses.append((receiver, err))
+             else:
+                 responses.append((receiver, response))
+         return responses
+-
+     def _clear_dead_receivers(self):
+         # Note: caller is assumed to hold self.lock.
+         if self._dead_receivers:
+diff --git a/test_normal_send.py b/test_normal_send.py
+new file mode 100644
+index 0000000000..4d1c34765c
+--- /dev/null
++++ b/test_normal_send.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import logging
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, 'django')
++
++# Set up basic logging to see the output
++logging.basicConfig(level=logging.DEBUG, format='%(levelname)s:%(name)s:%(message)s')
++
++# Import the Signal class
++from django.dispatch.dispatcher import Signal
++
++# Create a test signal
++test_signal = Signal()
++
++def working_receiver(sender, **kwargs):
++    return "Success from normal send"
++
++def failing_receiver(sender, **kwargs):
++    raise ValueError("This should cause send() to raise an exception")
++
++# Connect working receiver
++test_signal.connect(working_receiver)
++
++print("Testing normal send() method...")
++print("=" * 40)
++
++# Test normal send with working receiver
++try:
++    results = test_signal.send(sender=None)
++    print("Normal send() results:", results)
++except Exception as e:
++    print("Normal send() raised exception:", e)
++
++# Now connect failing receiver and test
++test_signal.connect(failing_receiver)
++
++print("\nTesting normal send() with failing receiver...")
++try:
++    results = test_signal.send(sender=None)
++    print("Normal send() results:", results)
++except Exception as e:
++    print("Normal send() raised exception:", type(e).__name__, "-", e)
++
++print("\nTest completed.")
+diff --git a/test_signal_logging.py b/test_signal_logging.py
+new file mode 100644
+index 0000000000..bd2733d988
+--- /dev/null
++++ b/test_signal_logging.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import logging
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, 'django')
++
++# Set up basic logging to see the output
++logging.basicConfig(level=logging.DEBUG, format='%(levelname)s:%(name)s:%(message)s')
++
++# Import the Signal class
++from django.dispatch.dispatcher import Signal
++
++# Create a test signal
++test_signal = Signal()
++
++# Create a receiver that will raise an exception
++def failing_receiver(sender, **kwargs):
++    raise ValueError("This is a test exception from the receiver")
++
++# Create a receiver that works normally
++def working_receiver(sender, **kwargs):
++    return "Success"
++
++# Connect both receivers
++test_signal.connect(working_receiver)
++test_signal.connect(failing_receiver)
++
++print("Testing send_robust with exception logging...")
++print("=" * 50)
++
++# Send the signal using send_robust
++results = test_signal.send_robust(sender=None)
++
++print("\nResults from send_robust:")
++for receiver, response in results:
++    if isinstance(response, Exception):
++        print(f"  {receiver.__name__}: Exception - {response}")
++    else:
++        print(f"  {receiver.__name__}: Success - {response}")
++
++print("\nTest completed. Check above for logged exceptions.")
+diff --git a/test_signal_logging_edge_cases.py b/test_signal_logging_edge_cases.py
+new file mode 100644
+index 0000000000..1b921e00f2
+--- /dev/null
++++ b/test_signal_logging_edge_cases.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import logging
++
++# Add the django directory to the path so we can import from it
++sys.path.insert(0, 'django')
++
++# Set up basic logging to see the output
++logging.basicConfig(level=logging.DEBUG, format='%(levelname)s:%(name)s:%(message)s')
++
++# Import the Signal class
++from django.dispatch.dispatcher import Signal
++
++# Create a test signal
++test_signal = Signal()
++
++# Test with different types of exceptions and receivers
++class TestReceiver:
++    def __call__(self, sender, **kwargs):
++        raise RuntimeError("Exception from callable class")
++
++def receiver_with_attribute_error(sender, **kwargs):
++    # This will raise AttributeError
++    return nonexistent_variable.some_method()
++
++# Connect receivers
++test_signal.connect(TestReceiver())
++test_signal.connect(receiver_with_attribute_error)
++
++print("Testing send_robust with different exception types...")
++print("=" * 60)
++
++# Send the signal using send_robust
++results = test_signal.send_robust(sender="test_sender")
++
++print(f"\nResults from send_robust (got {len(results)} results):")
++for i, (receiver, response) in enumerate(results):
++    if isinstance(response, Exception):
++        print(f"  {i+1}. {type(receiver).__name__}: {type(response).__name__} - {response}")
++    else:
++        print(f"  {i+1}. {type(receiver).__name__}: Success - {response}")
++
++print("\nTest completed. All exceptions should be logged above.")

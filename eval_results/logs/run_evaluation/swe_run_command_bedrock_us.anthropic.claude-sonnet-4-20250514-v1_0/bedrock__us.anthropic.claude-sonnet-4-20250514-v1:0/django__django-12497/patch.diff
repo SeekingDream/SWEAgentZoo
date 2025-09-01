@@ -1,0 +1,310 @@
+diff --git a/django/db/models/fields/related.py b/django/db/models/fields/related.py
+index 8ddbb5ba68..536b3dd601 100644
+--- a/django/db/models/fields/related.py
++++ b/django/db/models/fields/related.py
+@@ -1309,7 +1309,7 @@ class ManyToManyField(RelatedField):
+                              "through_fields keyword argument.") % (self, from_model_name),
+                             hint=(
+                                 'If you want to create a recursive relationship, '
+-                                'use ForeignKey("%s", symmetrical=False, through="%s").'
++                                'use ManyToManyField("%s", through="%s").'
+                             ) % (
+                                 RECURSIVE_RELATIONSHIP_CONSTANT,
+                                 relationship_model_name,
+@@ -1329,7 +1329,7 @@ class ManyToManyField(RelatedField):
+                             "through_fields keyword argument." % (self, to_model_name),
+                             hint=(
+                                 'If you want to create a recursive relationship, '
+-                                'use ForeignKey("%s", symmetrical=False, through="%s").'
++                                'use ManyToManyField("%s", through="%s").'
+                             ) % (
+                                 RECURSIVE_RELATIONSHIP_CONSTANT,
+                                 relationship_model_name,
+diff --git a/final_verify.py b/final_verify.py
+new file mode 100644
+index 0000000000..3822fce766
+--- /dev/null
++++ b/final_verify.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++"""
++Final verification script to check if the hint messages have been corrected.
++"""
++
++def check_file_content():
++    with open('django/db/models/fields/related.py', 'r') as f:
++        content = f.read()
++    
++    # Check for the corrected hint messages
++    correct_hint = 'use ManyToManyField("%s", through="%s").'
++    incorrect_hint_with_sym = 'use ForeignKey("%s", symmetrical=False, through="%s").'
++    incorrect_hint_without_sym = 'use ForeignKey("%s", through="%s").'
++    
++    print("=== VERIFICATION RESULTS ===")
++    
++    # Count occurrences
++    correct_count = content.count(correct_hint)
++    incorrect_count1 = content.count(incorrect_hint_with_sym)
++    incorrect_count2 = content.count(incorrect_hint_without_sym)
++    
++    print(f"Correct hint pattern (ManyToManyField): {correct_count}")
++    print(f"Incorrect hint pattern (ForeignKey with symmetrical): {incorrect_count1}")
++    print(f"Incorrect hint pattern (ForeignKey without symmetrical): {incorrect_count2}")
++    
++    success = True
++    
++    if correct_count >= 2:
++        print("PASS: Found expected corrected hint messages")
++    else:
++        print("FAIL: Did not find expected corrected hint messages")
++        success = False
++    
++    if incorrect_count1 == 0 and incorrect_count2 == 0:
++        print("PASS: No incorrect ForeignKey hints found")
++    else:
++        print("FAIL: Still found incorrect ForeignKey hints")
++        success = False
++    
++    # Show the actual lines containing the hints
++    print("\n=== ACTUAL HINT LINES ===")
++    lines = content.split('\n')
++    for i, line in enumerate(lines, 1):
++        if 'If you want to create a recursive relationship' in line:
++            print(f"Line {i}: {line.strip()}")
++            if i < len(lines):
++                print(f"Line {i+1}: {lines[i].strip()}")
++            print()
++    
++    if success:
++        print("=== OVERALL RESULT: SUCCESS ===")
++        print("The hint messages have been successfully corrected!")
++    else:
++        print("=== OVERALL RESULT: FAILURE ===")
++        print("The hint messages still need correction.")
++
++if __name__ == '__main__':
++    check_file_content()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..b350bb00f4
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix for the recursive relationship hint message.
++This script creates a scenario that would trigger the error messages we just fixed.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++
++# Create a model that would trigger the error
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self', through='Friendship')
++    
++    class Meta:
++        app_label = 'test'
++
++class Friendship(models.Model):
++    from_person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='from_friendships')
++    to_person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='to_friendships')
++    # Adding extra ForeignKeys to trigger the ambiguity error
++    extra_from = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='extra_from_friendships')
++    extra_to = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='extra_to_friendships')
++    created_at = models.DateTimeField(auto_now_add=True)
++    
++    class Meta:
++        app_label = 'test'
++
++if __name__ == '__main__':
++    print("Running checks to verify the fix...")
++    errors = run_checks()
++    
++    # Filter for the specific errors we're interested in
++    relevant_errors = [error for error in errors if error.id in ['fields.E334', 'fields.E335']]
++    
++    if relevant_errors:
++        print(f"Found {len(relevant_errors)} relevant error(s):")
++        for error in relevant_errors:
++            print(f"Error ID: {error.id}")
++            print(f"Message: {error.msg}")
++            print(f"Hint: {error.hint}")
++            print("---")
++    else:
++        print("No relevant errors found. The model might be valid or there might be other issues.")
++    
++    print("Test completed.")
+diff --git a/test_fix2.py b/test_fix2.py
+new file mode 100644
+index 0000000000..5a9ac2cd79
+--- /dev/null
++++ b/test_fix2.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix for the recursive relationship hint message.
++This creates a more specific scenario to trigger the E334/E335 errors.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++
++# Create models that should trigger the ambiguity errors
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Friendship(models.Model):
++    # Multiple foreign keys from Person - should trigger E334
++    person1 = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='friendships1')
++    person2 = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='friendships2')
++    person3 = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='friendships3')  # Extra FK to same model
++    
++    class Meta:
++        app_label = 'test'
++
++# Now create the ManyToManyField that uses this through model
++Person.add_to_class('friends', models.ManyToManyField(
++    'self', 
++    through='Friendship',
++    symmetrical=False
++))
++
++if __name__ == '__main__':
++    print("Running checks to verify the fix...")
++    errors = run_checks()
++    
++    print(f"Total errors found: {len(errors)}")
++    
++    # Filter for the specific errors we're interested in
++    relevant_errors = [error for error in errors if error.id in ['fields.E334', 'fields.E335']]
++    
++    if relevant_errors:
++        print(f"Found {len(relevant_errors)} relevant error(s):")
++        for error in relevant_errors:
++            print(f"Error ID: {error.id}")
++            print(f"Message: {error.msg}")
++            print(f"Hint: {error.hint}")
++            print("---")
++            
++            # Check if the hint contains the corrected text
++            if 'ManyToManyField' in error.hint and 'ForeignKey' not in error.hint:
++                print("✓ Hint correctly suggests ManyToManyField")
++            else:
++                print("✗ Hint still has incorrect field type")
++                
++            if 'symmetrical=False' not in error.hint:
++                print("✓ Hint correctly omits symmetrical=False")
++            else:
++                print("✗ Hint still contains outdated symmetrical=False")
++            print()
++    else:
++        print("No relevant errors found.")
++        # Show all errors for debugging
++        for error in errors:
++            print(f"Error ID: {error.id} - {error.msg}")
++    
++    print("Test completed.")
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..b98917a275
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++"""
++Simple verification script to check if the hint messages have been corrected.
++"""
++
++def check_file_content():
++    with open('django/db/models/fields/related.py', 'r') as f:
++        content = f.read()
++    
++    # Check for the corrected hint messages
++    correct_hint1 = 'use ManyToManyField("%s", through="%s").'
++    incorrect_hint1 = 'use ForeignKey("%s", symmetrical=False, through="%s").'
++    incorrect_hint2 = 'use ForeignKey("%s", through="%s").'
++    
++    print("Checking for corrected hint messages...")
++    
++    # Count occurrences
++    correct_count = content.count(correct_hint1)
++    incorrect_count1 = content.count(incorrect_hint1)
++    incorrect_count2 = content.count(incorrect_hint2)
++    
++    print(f"Correct hint pattern (ManyToManyField without symmetrical): {correct_count}")
++    print(f"Incorrect hint pattern (ForeignKey with symmetrical): {incorrect_count1}")
++    print(f"Incorrect hint pattern (ForeignKey without symmetrical): {incorrect_count2}")
++    
++    if correct_count >= 2:
++        print("✓ Found expected corrected hint messages")
++    else:
++        print("✗ Did not find expected corrected hint messages")
++    
++    if incorrect_count1 == 0 and incorrect_count2 == 0:
++        print("✓ No incorrect ForeignKey hints found")
++    else:
++        print("✗ Still found incorrect ForeignKey hints")
++    
++    # Show the actual lines containing the hints
++    lines = content.split('\n')
++    for i, line in enumerate(lines, 1):
++        if 'If you want to create a recursive relationship' in line:
++            print(f"\nLine {i}: {line.strip()}")
++            if i < len(lines):
++                print(f"Line {i+1}: {lines[i].strip()}")
++
++if __name__ == '__main__':
++    check_file_content()

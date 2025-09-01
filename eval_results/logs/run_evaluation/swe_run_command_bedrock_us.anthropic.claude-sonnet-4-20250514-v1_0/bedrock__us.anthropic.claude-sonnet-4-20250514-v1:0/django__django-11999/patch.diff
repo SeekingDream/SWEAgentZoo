@@ -1,0 +1,322 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index ee45bb941e..e4d961133f 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -763,8 +763,10 @@ class Field(RegisterLookupMixin):
+             if not getattr(cls, self.attname, None):
+                 setattr(cls, self.attname, self.descriptor_class(self))
+         if self.choices is not None:
+-            setattr(cls, 'get_%s_display' % self.name,
+-                    partialmethod(cls._get_FIELD_display, field=self))
++            # Only set get_FOO_display if it doesn't already exist (allow overriding)
++            if not hasattr(cls, 'get_%s_display' % self.name):
++                setattr(cls, 'get_%s_display' % self.name,
++                        partialmethod(cls._get_FIELD_display, field=self))
+ 
+     def get_filter_kwargs_for_object(self, obj):
+         """
+diff --git a/test_display_comprehensive.py b/test_display_comprehensive.py
+new file mode 100644
+index 0000000000..23ab0cdebf
+--- /dev/null
++++ b/test_display_comprehensive.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test 1: Model with custom get_FOO_display method
++class ModelWithCustomDisplay(models.Model):
++    status = models.CharField("Status", max_length=10, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    def get_status_display(self):
++        return "Custom Display Method"
++    
++    class Meta:
++        app_label = 'test'
++
++# Test 2: Model without custom get_FOO_display method (should use default)
++class ModelWithDefaultDisplay(models.Model):
++    status = models.CharField("Status", max_length=10, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++# Test 3: Model with multiple choice fields, one custom, one default
++class ModelWithMixedDisplay(models.Model):
++    status = models.CharField("Status", max_length=10, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    priority = models.CharField("Priority", max_length=10, choices=[('high', 'High'), ('low', 'Low')])
++    
++    def get_status_display(self):
++        return "Mixed Custom Status"
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Comprehensive Display Method Tests ===")
++
++# Test 1: Custom display method
++print("\nTest 1: Custom display method")
++instance1 = ModelWithCustomDisplay(status='active')
++result1 = instance1.get_status_display()
++print(f"Result: {result1}")
++print(f"Expected: Custom Display Method")
++print(f"Test 1 {'PASSED' if result1 == 'Custom Display Method' else 'FAILED'}")
++
++# Test 2: Default display method
++print("\nTest 2: Default display method")
++instance2 = ModelWithDefaultDisplay(status='active')
++result2 = instance2.get_status_display()
++print(f"Result: {result2}")
++print(f"Expected: Active")
++print(f"Test 2 {'PASSED' if result2 == 'Active' else 'FAILED'}")
++
++# Test 3: Mixed display methods
++print("\nTest 3: Mixed display methods")
++instance3 = ModelWithMixedDisplay(status='active', priority='high')
++result3a = instance3.get_status_display()
++result3b = instance3.get_priority_display()
++print(f"Status result: {result3a}")
++print(f"Priority result: {result3b}")
++print(f"Expected status: Mixed Custom Status")
++print(f"Expected priority: High")
++print(f"Test 3a {'PASSED' if result3a == 'Mixed Custom Status' else 'FAILED'}")
++print(f"Test 3b {'PASSED' if result3b == 'High' else 'FAILED'}")
++
++# Test 4: Field without choices (should not have get_FOO_display method)
++class ModelWithoutChoices(models.Model):
++    name = models.CharField("Name", max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++print("\nTest 4: Field without choices")
++instance4 = ModelWithoutChoices(name='test')
++has_display_method = hasattr(instance4, 'get_name_display')
++print(f"Has get_name_display method: {has_display_method}")
++print(f"Expected: False")
++print(f"Test 4 {'PASSED' if not has_display_method else 'FAILED'}")
++
++print("\n=== All Tests Summary ===")
++all_passed = (
++    result1 == 'Custom Display Method' and
++    result2 == 'Active' and
++    result3a == 'Mixed Custom Status' and
++    result3b == 'High' and
++    not has_display_method
++)
++print(f"Overall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/test_display_override.py b/test_display_override.py
+new file mode 100644
+index 0000000000..932b11ee20
+--- /dev/null
++++ b/test_display_override.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class FooBar(models.Model):
++    foo_bar = models.CharField("foo", max_length=10, choices=[(1, 'foo'), (2, 'bar')])
++    
++    def __str__(self):
++        return self.get_foo_bar_display()
++    
++    def get_foo_bar_display(self):
++        return "something"
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the behavior
++print("Testing get_foo_bar_display override...")
++instance = FooBar(foo_bar=1)
++result = instance.get_foo_bar_display()
++print(f"Result: {result}")
++print(f"Expected: something")
++print(f"Test {'PASSED' if result == 'something' else 'FAILED'}")
+diff --git a/test_inheritance.py b/test_inheritance.py
+new file mode 100644
+index 0000000000..2fda47da28
+--- /dev/null
++++ b/test_inheritance.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test inheritance scenarios
++class BaseModel(models.Model):
++    status = models.CharField("Status", max_length=10, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    def get_status_display(self):
++        return "Base Custom Display"
++    
++    class Meta:
++        abstract = True
++
++class ChildModel(BaseModel):
++    name = models.CharField("Name", max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class ChildWithOverride(BaseModel):
++    name = models.CharField("Name", max_length=100)
++    
++    def get_status_display(self):
++        return "Child Override Display"
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Inheritance Test ===")
++
++# Test 1: Child inherits parent's custom display method
++print("\nTest 1: Child inherits parent's custom display method")
++child1 = ChildModel(status='active')
++result1 = child1.get_status_display()
++print(f"Result: {result1}")
++print(f"Expected: Base Custom Display")
++print(f"Test 1 {'PASSED' if result1 == 'Base Custom Display' else 'FAILED'}")
++
++# Test 2: Child overrides parent's custom display method
++print("\nTest 2: Child overrides parent's custom display method")
++child2 = ChildWithOverride(status='active')
++result2 = child2.get_status_display()
++print(f"Result: {result2}")
++print(f"Expected: Child Override Display")
++print(f"Test 2 {'PASSED' if result2 == 'Child Override Display' else 'FAILED'}")
++
++print(f"\nOverall inheritance test: {'PASSED' if result1 == 'Base Custom Display' and result2 == 'Child Override Display' else 'FAILED'}")
+diff --git a/test_original_example.py b/test_original_example.py
+new file mode 100644
+index 0000000000..5d3e31a9b0
+--- /dev/null
++++ b/test_original_example.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Original example from the PR description
++class FooBar(models.Model):
++    foo_bar = models.CharField("foo", max_length=10, choices=[(1, 'foo'), (2, 'bar')])
++    
++    def __str__(self):
++        return self.get_foo_bar_display()  # This should return 'something' now
++    
++    def get_foo_bar_display(self):
++        return "something"
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Original PR Example Test ===")
++instance = FooBar(foo_bar=1)
++result = str(instance)  # This calls __str__ which calls get_foo_bar_display
++print(f"str(instance) result: {result}")
++print(f"Expected: something")
++print(f"Test {'PASSED' if result == 'something' else 'FAILED'}")
++
++# Also test the method directly
++direct_result = instance.get_foo_bar_display()
++print(f"Direct method call result: {direct_result}")
++print(f"Expected: something")
++print(f"Direct test {'PASSED' if direct_result == 'something' else 'FAILED'}")

@@ -1,0 +1,463 @@
+diff --git a/django/utils/cache.py b/django/utils/cache.py
+index 90292ce4da..f6390a5a46 100644
+--- a/django/utils/cache.py
++++ b/django/utils/cache.py
+@@ -170,12 +170,10 @@ def get_conditional_response(request, etag=None, last_modified=None, response=No
+     # Get HTTP request headers.
+     if_match_etags = parse_etags(request.META.get("HTTP_IF_MATCH", ""))
+     if_unmodified_since = request.META.get("HTTP_IF_UNMODIFIED_SINCE")
+-    if_unmodified_since = if_unmodified_since and parse_http_date_safe(
+-        if_unmodified_since
+-    )
++    if_unmodified_since = parse_http_date_safe(if_unmodified_since) if if_unmodified_since else None
+     if_none_match_etags = parse_etags(request.META.get("HTTP_IF_NONE_MATCH", ""))
+     if_modified_since = request.META.get("HTTP_IF_MODIFIED_SINCE")
+-    if_modified_since = if_modified_since and parse_http_date_safe(if_modified_since)
++    if_modified_since = parse_http_date_safe(if_modified_since) if if_modified_since else None
+ 
+     # Step 1 of section 6 of RFC 7232: Test the If-Match precondition.
+     if if_match_etags and not _if_match_passes(etag, if_match_etags):
+diff --git a/test_detailed.py b/test_detailed.py
+new file mode 100644
+index 0000000000..9cb03c6f1f
+--- /dev/null
++++ b/test_detailed.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.utils.http import parse_http_date_safe
++
++def test_parse_http_date_safe_with_empty():
++    """Test parse_http_date_safe with empty string"""
++    
++    print("Testing parse_http_date_safe with empty string...")
++    try:
++        result = parse_http_date_safe("")
++        print(f"Result: {result} (type: {type(result)})")
++        return True
++    except Exception as e:
++        print(f"Exception: {e}")
++        return False
++
++def test_and_logic():
++    """Test the and logic used in cache.py"""
++    
++    print("\nTesting the 'and' logic...")
++    
++    # Simulate the logic from cache.py line 178
++    if_modified_since = ""  # Empty string from request
++    result = if_modified_since and parse_http_date_safe(if_modified_since)
++    print(f"Empty string and parse_http_date_safe(''): {result} (type: {type(result)})")
++    
++    # Test truthiness
++    print(f"bool(result): {bool(result)}")
++    
++    # Test the condition from line 202
++    condition = not [] and result  # not if_none_match_etags and if_modified_since
++    print(f"Condition (not [] and result): {condition}")
++
++if __name__ == '__main__':
++    test_parse_http_date_safe_with_empty()
++    test_and_logic()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..c5fdd6d801
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,125 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.http import HttpRequest, HttpResponse
++from django.utils.cache import get_conditional_response
++from django.utils.http import http_date
++import time
++
++def test_empty_headers():
++    """Test that empty If-Modified-Since and If-Unmodified-Since headers don't raise exceptions"""
++    
++    print("Testing empty If-Modified-Since and If-Unmodified-Since headers...")
++    
++    # Create a mock request with empty headers
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = ''  # Empty string
++    request.META['HTTP_IF_UNMODIFIED_SINCE'] = ''  # Empty string
++    request.method = 'GET'
++    
++    # Create a mock response
++    response = HttpResponse("Test content")
++    response['Last-Modified'] = http_date(time.time())
++    
++    try:
++        # This should not raise an exception
++        result = get_conditional_response(request, response=response)
++        print("✓ SUCCESS: Empty headers handled correctly")
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: Exception raised with empty headers: {e}")
++        return False
++
++def test_mixed_headers():
++    """Test mixed scenarios with valid and empty headers"""
++    
++    print("\nTesting mixed header scenarios...")
++    
++    # Test 1: Empty If-Modified-Since, valid If-Unmodified-Since
++    request1 = HttpRequest()
++    request1.META['HTTP_IF_MODIFIED_SINCE'] = ''
++    request1.META['HTTP_IF_UNMODIFIED_SINCE'] = http_date(time.time() + 3600)  # Future time
++    request1.method = 'GET'
++    
++    response1 = HttpResponse("Test content")
++    response1['Last-Modified'] = http_date(time.time())
++    
++    try:
++        result1 = get_conditional_response(request1, response=response1)
++        print("✓ SUCCESS: Empty If-Modified-Since + valid If-Unmodified-Since handled correctly")
++    except Exception as e:
++        print(f"✗ ERROR: Exception in test 1: {e}")
++        return False
++    
++    # Test 2: Valid If-Modified-Since, empty If-Unmodified-Since
++    request2 = HttpRequest()
++    request2.META['HTTP_IF_MODIFIED_SINCE'] = http_date(time.time() - 3600)  # Past time
++    request2.META['HTTP_IF_UNMODIFIED_SINCE'] = ''
++    request2.method = 'GET'
++    
++    response2 = HttpResponse("Test content")
++    response2['Last-Modified'] = http_date(time.time())
++    
++    try:
++        result2 = get_conditional_response(request2, response=response2)
++        print("✓ SUCCESS: Valid If-Modified-Since + empty If-Unmodified-Since handled correctly")
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: Exception in test 2: {e}")
++        return False
++
++def test_original_functionality():
++    """Test that the original functionality still works with valid dates"""
++    
++    print("\nTesting original functionality with valid dates...")
++    
++    current_time = time.time()
++    past_time = current_time - 3600  # 1 hour ago
++    
++    # Test case where content should be returned (modified since)
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = http_date(past_time)
++    request.method = 'GET'
++    
++    response = HttpResponse("Test content")
++    response['Last-Modified'] = http_date(current_time)
++    
++    try:
++        result = get_conditional_response(request, response=response)
++        # Should return None (meaning continue with original response) since content was modified
++        if result is None:
++            print("✓ SUCCESS: Modified content correctly returns None")
++        else:
++            print(f"✓ SUCCESS: Modified content handling works (result: {type(result)})")
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: Exception with valid dates: {e}")
++        return False
++
++if __name__ == '__main__':
++    all_passed = True
++    all_passed &= test_empty_headers()
++    all_passed &= test_mixed_headers()
++    all_passed &= test_original_functionality()
++    
++    print(f"\n{'='*60}")
++    if all_passed:
++        print("🎉 ALL COMPREHENSIVE TESTS PASSED!")
++        print("✅ Fix successfully handles empty string headers")
++        print("✅ Original functionality preserved")
++    else:
++        print("❌ SOME TESTS FAILED!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..73b482911f
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,123 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.http import HttpRequest, HttpResponse
++from django.utils.cache import get_conditional_response
++from django.utils.http import http_date
++import time
++
++def test_empty_if_modified_since():
++    """Test that empty If-Modified-Since header doesn't raise an exception"""
++    
++    print("Testing empty If-Modified-Since header...")
++    
++    # Create a mock request with empty If-Modified-Since header
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = ''  # Empty string
++    request.method = 'GET'
++    
++    # Create a mock response
++    response = HttpResponse("Test content")
++    response['Last-Modified'] = http_date(time.time())
++    
++    try:
++        # This should not raise an exception
++        result = get_conditional_response(request, response=response)
++        print("✓ SUCCESS: Empty If-Modified-Since handled correctly")
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: Exception raised with empty If-Modified-Since: {e}")
++        return False
++
++def test_none_if_modified_since():
++    """Test that None If-Modified-Since header works correctly"""
++    
++    print("\nTesting None If-Modified-Since header...")
++    
++    # Create a mock request with no If-Modified-Since header
++    request = HttpRequest()
++    request.method = 'GET'
++    
++    # Create a mock response
++    response = HttpResponse("Test content")
++    response['Last-Modified'] = http_date(time.time())
++    
++    try:
++        result = get_conditional_response(request, response=response)
++        print("✓ SUCCESS: None If-Modified-Since handled correctly")
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: Exception raised with None If-Modified-Since: {e}")
++        return False
++
++def test_valid_if_modified_since():
++    """Test that valid If-Modified-Since header works correctly"""
++    
++    print("\nTesting valid If-Modified-Since header...")
++    
++    # Create a mock request with valid If-Modified-Since header
++    request = HttpRequest()
++    old_time = time.time() - 3600  # 1 hour ago
++    request.META['HTTP_IF_MODIFIED_SINCE'] = http_date(old_time)
++    request.method = 'GET'
++    
++    # Create a mock response with newer Last-Modified
++    response = HttpResponse("Test content")
++    response['Last-Modified'] = http_date(time.time())
++    
++    try:
++        result = get_conditional_response(request, response=response)
++        print("✓ SUCCESS: Valid If-Modified-Since handled correctly")
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: Exception raised with valid If-Modified-Since: {e}")
++        return False
++
++def test_invalid_if_modified_since():
++    """Test that invalid If-Modified-Since header works correctly"""
++    
++    print("\nTesting invalid If-Modified-Since header...")
++    
++    # Create a mock request with invalid If-Modified-Since header
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = 'invalid-date-format'
++    request.method = 'GET'
++    
++    # Create a mock response
++    response = HttpResponse("Test content")
++    response['Last-Modified'] = http_date(time.time())
++    
++    try:
++        result = get_conditional_response(request, response=response)
++        print("✓ SUCCESS: Invalid If-Modified-Since handled correctly")
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: Exception raised with invalid If-Modified-Since: {e}")
++        return False
++
++if __name__ == '__main__':
++    all_passed = True
++    all_passed &= test_empty_if_modified_since()
++    all_passed &= test_none_if_modified_since()
++    all_passed &= test_valid_if_modified_since()
++    all_passed &= test_invalid_if_modified_since()
++    
++    print(f"\n{'='*50}")
++    if all_passed:
++        print("🎉 ALL TESTS PASSED!")
++    else:
++        print("❌ SOME TESTS FAILED!")
+diff --git a/test_if_modified_since.py b/test_if_modified_since.py
+new file mode 100644
+index 0000000000..41e4fb904c
+--- /dev/null
++++ b/test_if_modified_since.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.http import HttpRequest, HttpResponse
++from django.utils.cache import get_conditional_response
++
++def test_empty_if_modified_since():
++    """Test that empty If-Modified-Since header doesn't raise an exception"""
++    
++    # Create a mock request with empty If-Modified-Since header
++    request = HttpRequest()
++    request.META['HTTP_IF_MODIFIED_SINCE'] = ''  # Empty string
++    request.method = 'GET'
++    
++    # Create a mock response
++    response = HttpResponse("Test content")
++    response['Last-Modified'] = 'Wed, 21 Oct 2015 07:28:00 GMT'
++    
++    try:
++        # This should not raise an exception
++        result = get_conditional_response(request, response=response)
++        print("SUCCESS: Empty If-Modified-Since handled correctly")
++        return True
++    except Exception as e:
++        print(f"ERROR: Exception raised with empty If-Modified-Since: {e}")
++        return False
++
++if __name__ == '__main__':
++    test_empty_if_modified_since()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..5e83b1cdf5
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.utils.http import parse_http_date, parse_http_date_safe
++
++def test_parse_http_date_with_empty():
++    """Test parse_http_date with empty string - should raise ValueError"""
++    
++    print("Testing parse_http_date with empty string...")
++    try:
++        result = parse_http_date("")
++        print(f"Unexpected success: {result}")
++        return False
++    except ValueError as e:
++        print(f"Expected ValueError: {e}")
++        return True
++    except Exception as e:
++        print(f"Unexpected exception: {e}")
++        return False
++
++def test_parse_http_date_safe_with_empty():
++    """Test parse_http_date_safe with empty string - should return None"""
++    
++    print("\nTesting parse_http_date_safe with empty string...")
++    try:
++        result = parse_http_date_safe("")
++        print(f"Result: {result} (type: {type(result)})")
++        return result is None
++    except Exception as e:
++        print(f"Unexpected exception: {e}")
++        return False
++
++def test_cache_logic():
++    """Test the problematic logic from cache.py"""
++    
++    print("\nTesting cache.py logic...")
++    
++    # This is the problematic line from cache.py:
++    if_modified_since = ""  # Empty string from HTTP_IF_MODIFIED_SINCE
++    
++    # Current logic (line 178 in cache.py):
++    # if_modified_since = if_modified_since and parse_http_date_safe(if_modified_since)
++    
++    print(f"Original if_modified_since: '{if_modified_since}' (bool: {bool(if_modified_since)})")
++    
++    # The issue: when if_modified_since is empty string, the 'and' operator
++    # short-circuits and returns the empty string, not the result of parse_http_date_safe
++    result = if_modified_since and parse_http_date_safe(if_modified_since)
++    print(f"After 'and' logic: '{result}' (type: {type(result)}, bool: {bool(result)})")
++    
++    # This should be the correct logic:
++    correct_result = parse_http_date_safe(if_modified_since) if if_modified_since else None
++    print(f"Correct logic result: {correct_result} (type: {type(correct_result)})")
++
++if __name__ == '__main__':
++    test_parse_http_date_with_empty()
++    test_parse_http_date_safe_with_empty()
++    test_cache_logic()

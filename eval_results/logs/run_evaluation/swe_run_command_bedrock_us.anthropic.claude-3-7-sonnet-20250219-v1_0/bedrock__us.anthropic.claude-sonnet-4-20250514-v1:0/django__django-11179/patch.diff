@@ -1,0 +1,280 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index 92fe4affb9..aa9fc27896 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -277,6 +277,7 @@ class Collector:
+             if self.can_fast_delete(instance):
+                 with transaction.mark_for_rollback_on_error():
+                     count = sql.DeleteQuery(model).delete_batch([instance.pk], self.using)
++                    setattr(instance, model._meta.pk.attname, None)
+                 return count, {model._meta.label: count}
+ 
+         with transaction.atomic(using=self.using, savepoint=False):
+diff --git a/test_comprehensive_delete.py b/test_comprehensive_delete.py
+new file mode 100644
+index 0000000000..fb0eeeb6ef
+--- /dev/null
++++ b/test_comprehensive_delete.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++def test_single_object_no_dependencies():
++    """Test fast delete path - single object with no dependencies"""
++    print("=== Test 1: Single object, no dependencies (fast delete path) ===")
++    author = Author.objects.create(name="Test Author")
++    original_pk = author.pk
++    print(f"Before delete: PK = {author.pk}")
++    
++    author.delete()
++    print(f"After delete: PK = {author.pk}")
++    
++    if author.pk is None:
++        print("SUCCESS: PK correctly set to None")
++    else:
++        print("BUG: PK not set to None")
++    print()
++
++def test_object_with_dependencies():
++    """Test regular delete path - object with dependencies"""
++    print("=== Test 2: Object with dependencies (regular delete path) ===")
++    author = Author.objects.create(name="Author with Books")
++    book1 = Book.objects.create(title="Book 1", author=author)
++    book2 = Book.objects.create(title="Book 2", author=author)
++    
++    author_pk = author.pk
++    book1_pk = book1.pk
++    book2_pk = book2.pk
++    
++    print(f"Before delete - Author PK: {author.pk}, Book1 PK: {book1.pk}, Book2 PK: {book2.pk}")
++    
++    # Delete author (should cascade to books)
++    author.delete()
++    
++    print(f"After delete - Author PK: {author.pk}, Book1 PK: {book1.pk}, Book2 PK: {book2.pk}")
++    
++    if author.pk is None and book1.pk is None and book2.pk is None:
++        print("SUCCESS: All PKs correctly set to None")
++    else:
++        print("BUG: Some PKs not set to None")
++    print()
++
++def test_multiple_objects():
++    """Test regular delete path - multiple objects"""
++    print("=== Test 3: Multiple objects (regular delete path) ===")
++    authors = [Author.objects.create(name=f"Author {i}") for i in range(3)]
++    original_pks = [author.pk for author in authors]
++    
++    print(f"Before delete: PKs = {[author.pk for author in authors]}")
++    
++    # Delete all authors at once
++    Author.objects.filter(pk__in=original_pks).delete()
++    
++    print(f"After delete: PKs = {[author.pk for author in authors]}")
++    
++    if all(author.pk is None for author in authors):
++        print("SUCCESS: All PKs correctly set to None")
++    else:
++        print("BUG: Some PKs not set to None")
++
++if __name__ == "__main__":
++    test_single_object_no_dependencies()
++    test_object_with_dependencies()
++    test_multiple_objects()
+diff --git a/test_delete_pk.py b/test_delete_pk.py
+new file mode 100644
+index 0000000000..4c366de84d
+--- /dev/null
++++ b/test_delete_pk.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++
++# Simple test to reproduce the delete PK issue
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the issue
++def test_delete_pk_clearing():
++    # Create an instance
++    instance = TestModel.objects.create(name="test")
++    original_pk = instance.pk
++    print(f"Before delete: PK = {instance.pk}")
++    
++    # Delete the instance
++    instance.delete()
++    print(f"After delete: PK = {instance.pk}")
++    
++    # The PK should be None after delete
++    if instance.pk is None:
++        print("SUCCESS: PK correctly set to None after delete")
++    else:
++        print("BUG: BUG: PK not set to None after delete")
++
++if __name__ == "__main__":
++    test_delete_pk_clearing()
+diff --git a/test_simple_delete.py b/test_simple_delete.py
+new file mode 100644
+index 0000000000..9d16373094
+--- /dev/null
++++ b/test_simple_delete.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define a simple test model
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++
++def test_fast_delete_path():
++    """Test that single objects with no dependencies get PK cleared (fast delete path)"""
++    print("Testing fast delete path (single object, no dependencies)...")
++    
++    # Create and delete multiple instances to ensure consistency
++    for i in range(3):
++        instance = SimpleModel.objects.create(name=f"Test {i}")
++        original_pk = instance.pk
++        print(f"Instance {i}: Before delete PK = {original_pk}")
++        
++        # This should trigger the fast delete path
++        instance.delete()
++        
++        print(f"Instance {i}: After delete PK = {instance.pk}")
++        
++        if instance.pk is None:
++            print(f"Instance {i}: SUCCESS - PK cleared")
++        else:
++            print(f"Instance {i}: BUG - PK not cleared")
++        print()
++
++def test_bulk_delete():
++    """Test bulk delete to ensure regular path still works"""
++    print("Testing bulk delete (regular delete path)...")
++    
++    # Create multiple instances
++    instances = [SimpleModel.objects.create(name=f"Bulk {i}") for i in range(3)]
++    original_pks = [inst.pk for inst in instances]
++    print(f"Before bulk delete: PKs = {original_pks}")
++    
++    # Bulk delete - this should use regular delete path
++    SimpleModel.objects.all().delete()
++    
++    # Note: bulk delete doesn't update instance PKs, that's expected behavior
++    print(f"After bulk delete: PKs = {[inst.pk for inst in instances]}")
++    print("Note: Bulk delete doesn't update instance PKs - this is expected Django behavior")
++
++if __name__ == "__main__":
++    test_fast_delete_path()
++    test_bulk_delete()

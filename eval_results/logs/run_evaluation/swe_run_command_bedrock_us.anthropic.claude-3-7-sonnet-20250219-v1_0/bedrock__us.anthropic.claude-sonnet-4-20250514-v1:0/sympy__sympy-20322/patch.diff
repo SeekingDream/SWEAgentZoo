@@ -1,0 +1,933 @@
+diff --git a/debug_ceiling_eval.py b/debug_ceiling_eval.py
+new file mode 100644
+index 0000000000..68a2cb75b1
+--- /dev/null
++++ b/debug_ceiling_eval.py
+@@ -0,0 +1,38 @@
++import sympy
++from sympy import ceiling, Symbol, Add, Mul, Rational
++from sympy.functions.elementary.integers import RoundFunction
++
++x = Symbol('x')
++
++# Test the exact case that's problematic
++# This is what gets created when evaluate=False
++problematic_arg = Add(ceiling(x/4), Mul(-1, Rational(3,4), evaluate=False), evaluate=False)
++print("Problematic arg:", problematic_arg)
++print("Type:", type(problematic_arg))
++
++# Let's manually call ceiling on this
++result = ceiling(problematic_arg)
++print("ceiling(problematic_arg):", result)
++print("Type:", type(result))
++
++# Let's trace through the RoundFunction.eval logic manually
++print("\nTracing RoundFunction.eval:")
++terms = Add.make_args(problematic_arg)
++print("Terms:", terms)
++
++ipart = npart = spart = sympy.S.Zero
++for t in terms:
++    print(f"Processing term: {t}")
++    print(f"  t.is_integer: {t.is_integer}")
++    print(f"  t.has(Symbol): {t.has(Symbol)}")
++    if t.is_integer or (t.is_imaginary and sympy.im(t).is_integer):
++        ipart += t
++        print(f"  Added to ipart: {t}")
++    elif t.has(Symbol):
++        spart += t
++        print(f"  Added to spart: {t}")
++    else:
++        npart += t
++        print(f"  Added to npart: {t}")
++
++print(f"Final: ipart={ipart}, npart={npart}, spart={spart}")
+diff --git a/debug_parsing.py b/debug_parsing.py
+new file mode 100644
+index 0000000000..12796b56da
+--- /dev/null
++++ b/debug_parsing.py
+@@ -0,0 +1,29 @@
++import sympy
++import ast
++from sympy.parsing.sympy_parser import parse_expr, evaluateFalse
++
++# Test what happens during parsing
++expr_str = '4*ceiling(x/4 - 3/4)'
++
++print("Original string:", expr_str)
++
++# Parse with evaluate=True
++expr_true = parse_expr(expr_str, evaluate=True)
++print("evaluate=True:", expr_true)
++print("Type:", type(expr_true))
++print("Args:", expr_true.args if hasattr(expr_true, 'args') else 'No args')
++
++# Parse with evaluate=False  
++expr_false = parse_expr(expr_str, evaluate=False)
++print("evaluate=False:", expr_false)
++print("Type:", type(expr_false))
++print("Args:", expr_false.args if hasattr(expr_false, 'args') else 'No args')
++
++# Let's see what the AST transformation does
++from sympy.parsing.sympy_parser import stringify_expr, standard_transformations
++code = stringify_expr(expr_str, {}, {'ceiling': sympy.ceiling, 'x': sympy.Symbol('x')}, standard_transformations)
++print("Stringified code:", code)
++
++# Apply evaluateFalse transformation
++false_code = evaluateFalse(code)
++print("EvaluateFalse AST:", ast.dump(false_code))
+diff --git a/exact_reproduction.py b/exact_reproduction.py
+new file mode 100644
+index 0000000000..0160b45a49
+--- /dev/null
++++ b/exact_reproduction.py
+@@ -0,0 +1,34 @@
++import sympy
++
++print("SymPy version:", sympy.__version__)
++
++# Exact reproduction from PR description
++x = sympy.Symbol('x')
++
++print("\nTest 1: evaluate=False")
++expr1 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=False)
++print("Original:", expr1)
++simplified1 = expr1.simplify()
++print("Simplified:", simplified1)
++
++print("\nTest 2: evaluate=True")
++expr2 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=True)
++print("Original:", expr2)
++simplified2 = expr2.simplify()
++print("Simplified:", simplified2)
++
++print(f"\nAre results equal? {simplified1.equals(simplified2)}")
++
++# Let's examine the structure more carefully
++print("\nDetailed analysis:")
++print("expr1 type:", type(expr1))
++print("expr1 args:", expr1.args)
++if len(expr1.args) > 1:
++    print("expr1.args[1] type:", type(expr1.args[1]))
++    print("expr1.args[1] args:", expr1.args[1].args if hasattr(expr1.args[1], 'args') else 'No args')
++
++print("expr2 type:", type(expr2))
++print("expr2 args:", expr2.args)
++if len(expr2.args) > 1:
++    print("expr2.args[1] type:", type(expr2.args[1]))
++    print("expr2.args[1] args:", expr2.args[1].args if hasattr(expr2.args[1], 'args') else 'No args')
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..58355eff38
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,44 @@
++import sympy
++
++print("=== FINAL COMPREHENSIVE TEST ===")
++print("SymPy version:", sympy.__version__)
++
++# Test the original issue from the PR
++x = sympy.Symbol('x')
++
++print("\n1. Original issue test:")
++expr1 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=False).simplify()
++expr2 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=True).simplify()
++print(f"evaluate=False: {expr1}")
++print(f"evaluate=True: {expr2}")
++print(f"Equal: {expr1.equals(expr2)}")
++
++print("\n2. Floor function test:")
++expr1 = sympy.sympify('4*floor(x/4 - 3/4)', evaluate=False).simplify()
++expr2 = sympy.sympify('4*floor(x/4 - 3/4)', evaluate=True).simplify()
++print(f"evaluate=False: {expr1}")
++print(f"evaluate=True: {expr2}")
++print(f"Equal: {expr1.equals(expr2)}")
++
++print("\n3. Different coefficient test:")
++expr1 = sympy.sympify('3*ceiling(x/3 - 1/3)', evaluate=False).simplify()
++expr2 = sympy.sympify('3*ceiling(x/3 - 1/3)', evaluate=True).simplify()
++print(f"evaluate=False: {expr1}")
++print(f"evaluate=True: {expr2}")
++print(f"Equal: {expr1.equals(expr2)}")
++
++print("\n4. Addition instead of subtraction:")
++expr1 = sympy.sympify('ceiling(x + 2)', evaluate=False).simplify()
++expr2 = sympy.sympify('ceiling(x + 2)', evaluate=True).simplify()
++print(f"evaluate=False: {expr1}")
++print(f"evaluate=True: {expr2}")
++print(f"Equal: {expr1.equals(expr2)}")
++
++print("\n5. Nested operations:")
++expr1 = sympy.sympify('ceiling(2*x - 1) + floor(x/2)', evaluate=False).simplify()
++expr2 = sympy.sympify('ceiling(2*x - 1) + floor(x/2)', evaluate=True).simplify()
++print(f"evaluate=False: {expr1}")
++print(f"evaluate=True: {expr2}")
++print(f"Equal: {expr1.equals(expr2)}")
++
++print("\n=== ALL TESTS COMPLETED ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..7991f2ba1b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,19 @@
++import sympy
++
++print("Testing SymPy ceiling behavior:")
++print("SymPy version:", sympy.__version__)
++
++# Define x as a symbol
++x = sympy.Symbol('x')
++
++# Test case 1: evaluate=False
++expr1 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=False)
++simplified1 = expr1.simplify()
++print(f"evaluate=False: {expr1} -> {simplified1}")
++
++# Test case 2: evaluate=True  
++expr2 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=True)
++simplified2 = expr2.simplify()
++print(f"evaluate=True: {expr2} -> {simplified2}")
++
++print(f"Are results equal? {simplified1.equals(simplified2)}")
+diff --git a/sympy/functions/elementary/integers.py.backup b/sympy/functions/elementary/integers.py.backup
+new file mode 100644
+index 0000000000..fe1e71e3f2
+--- /dev/null
++++ b/sympy/functions/elementary/integers.py.backup
+@@ -0,0 +1,539 @@
++
++from __future__ import print_function, division
++
++from sympy import Basic, Expr
++
++from sympy.core import Add, S
++from sympy.core.evalf import get_integer_part, PrecisionExhausted
++from sympy.core.function import Function
++from sympy.core.logic import fuzzy_or
++from sympy.core.numbers import Integer
++from sympy.core.relational import Gt, Lt, Ge, Le, Relational, is_eq
++from sympy.core.symbol import Symbol
++from sympy.core.sympify import _sympify
++from sympy.multipledispatch import dispatch
++
++###############################################################################
++######################### FLOOR and CEILING FUNCTIONS #########################
++###############################################################################
++
++
++class RoundFunction(Function):
++    """The base class for rounding functions."""
++
++    @classmethod
++    def eval(cls, arg):
++        from sympy import im
++        v = cls._eval_number(arg)
++        if v is not None:
++            return v
++
++        if arg.is_integer or arg.is_finite is False:
++            return arg
++        if arg.is_imaginary or (S.ImaginaryUnit*arg).is_real:
++            i = im(arg)
++            if not i.has(S.ImaginaryUnit):
++                return cls(i)*S.ImaginaryUnit
++            return cls(arg, evaluate=False)
++
++        # Integral, numerical, symbolic part
++        ipart = npart = spart = S.Zero
++
++        # Extract integral (or complex integral) terms
++        terms = Add.make_args(arg)
++
++        for t in terms:
++            if t.is_integer or (t.is_imaginary and im(t).is_integer):
++                ipart += t
++            elif t.has(Symbol):
++                spart += t
++            else:
++                npart += t
++
++        if not (npart or spart):
++            return ipart
++
++        # Evaluate npart numerically if independent of spart
++        if npart and (
++            not spart or
++            npart.is_real and (spart.is_imaginary or (S.ImaginaryUnit*spart).is_real) or
++                npart.is_imaginary and spart.is_real):
++            try:
++                r, i = get_integer_part(
++                    npart, cls._dir, {}, return_ints=True)
++                ipart += Integer(r) + Integer(i)*S.ImaginaryUnit
++                npart = S.Zero
++            except (PrecisionExhausted, NotImplementedError):
++                pass
++
++        spart += npart
++        if not spart:
++            return ipart
++        elif spart.is_imaginary or (S.ImaginaryUnit*spart).is_real:
++            return ipart + cls(im(spart), evaluate=False)*S.ImaginaryUnit
++        elif isinstance(spart, (floor, ceiling)):
++            return ipart + spart
++        else:
++            return ipart + cls(spart, evaluate=False)
++
++    def _eval_is_finite(self):
++        return self.args[0].is_finite
++
++    def _eval_is_real(self):
++        return self.args[0].is_real
++
++    def _eval_is_integer(self):
++        return self.args[0].is_real
++
++
++class floor(RoundFunction):
++    """
++    Floor is a univariate function which returns the largest integer
++    value not greater than its argument. This implementation
++    generalizes floor to complex numbers by taking the floor of the
++    real and imaginary parts separately.
++
++    Examples
++    ========
++
++    >>> from sympy import floor, E, I, S, Float, Rational
++    >>> floor(17)
++    17
++    >>> floor(Rational(23, 10))
++    2
++    >>> floor(2*E)
++    5
++    >>> floor(-Float(0.567))
++    -1
++    >>> floor(-I/2)
++    -I
++    >>> floor(S(5)/2 + 5*I/2)
++    2 + 2*I
++
++    See Also
++    ========
++
++    sympy.functions.elementary.integers.ceiling
++
++    References
++    ==========
++
++    .. [1] "Concrete mathematics" by Graham, pp. 87
++    .. [2] http://mathworld.wolfram.com/FloorFunction.html
++
++    """
++    _dir = -1
++
++    @classmethod
++    def _eval_number(cls, arg):
++        if arg.is_Number:
++            return arg.floor()
++        elif any(isinstance(i, j)
++                for i in (arg, -arg) for j in (floor, ceiling)):
++            return arg
++        if arg.is_NumberSymbol:
++            return arg.approximation_interval(Integer)[0]
++
++    def _eval_nseries(self, x, n, logx, cdir=0):
++        r = self.subs(x, 0)
++        args = self.args[0]
++        args0 = args.subs(x, 0)
++        if args0 == r:
++            direction = (args - args0).leadterm(x)[0]
++            if direction.is_positive:
++                return r
++            else:
++                return r - 1
++        else:
++            return r
++
++    def _eval_is_negative(self):
++        return self.args[0].is_negative
++
++    def _eval_is_nonnegative(self):
++        return self.args[0].is_nonnegative
++
++    def _eval_rewrite_as_ceiling(self, arg, **kwargs):
++        return -ceiling(-arg)
++
++    def _eval_rewrite_as_frac(self, arg, **kwargs):
++        return arg - frac(arg)
++
++
++
++    def __le__(self, other):
++        other = S(other)
++        if self.args[0].is_real:
++            if other.is_integer:
++                return self.args[0] < other + 1
++            if other.is_number and other.is_real:
++                return self.args[0] < ceiling(other)
++        if self.args[0] == other and other.is_real:
++            return S.true
++        if other is S.Infinity and self.is_finite:
++            return S.true
++
++        return Le(self, other, evaluate=False)
++
++    def __ge__(self, other):
++        other = S(other)
++        if self.args[0].is_real:
++            if other.is_integer:
++                return self.args[0] >= other
++            if other.is_number and other.is_real:
++                return self.args[0] >= ceiling(other)
++        if self.args[0] == other and other.is_real:
++            return S.false
++        if other is S.NegativeInfinity and self.is_finite:
++            return S.true
++
++        return Ge(self, other, evaluate=False)
++
++    def __gt__(self, other):
++        other = S(other)
++        if self.args[0].is_real:
++            if other.is_integer:
++                return self.args[0] >= other + 1
++            if other.is_number and other.is_real:
++                return self.args[0] >= ceiling(other)
++        if self.args[0] == other and other.is_real:
++            return S.false
++        if other is S.NegativeInfinity and self.is_finite:
++            return S.true
++
++        return Gt(self, other, evaluate=False)
++
++    def __lt__(self, other):
++        other = S(other)
++        if self.args[0].is_real:
++            if other.is_integer:
++                return self.args[0] < other
++            if other.is_number and other.is_real:
++                return self.args[0] < ceiling(other)
++        if self.args[0] == other and other.is_real:
++            return S.false
++        if other is S.Infinity and self.is_finite:
++            return S.true
++
++        return Lt(self, other, evaluate=False)
++
++@dispatch(floor, Expr)
++def _eval_is_eq(lhs, rhs): # noqa:F811
++   return is_eq(lhs.rewrite(ceiling), rhs) or \
++        is_eq(lhs.rewrite(frac),rhs)
++
++class ceiling(RoundFunction):
++    """
++    Ceiling is a univariate function which returns the smallest integer
++    value not less than its argument. This implementation
++    generalizes ceiling to complex numbers by taking the ceiling of the
++    real and imaginary parts separately.
++
++    Examples
++    ========
++
++    >>> from sympy import ceiling, E, I, S, Float, Rational
++    >>> ceiling(17)
++    17
++    >>> ceiling(Rational(23, 10))
++    3
++    >>> ceiling(2*E)
++    6
++    >>> ceiling(-Float(0.567))
++    0
++    >>> ceiling(I/2)
++    I
++    >>> ceiling(S(5)/2 + 5*I/2)
++    3 + 3*I
++
++    See Also
++    ========
++
++    sympy.functions.elementary.integers.floor
++
++    References
++    ==========
++
++    .. [1] "Concrete mathematics" by Graham, pp. 87
++    .. [2] http://mathworld.wolfram.com/CeilingFunction.html
++
++    """
++    _dir = 1
++
++    @classmethod
++    def _eval_number(cls, arg):
++        if arg.is_Number:
++            return arg.ceiling()
++        elif any(isinstance(i, j)
++                for i in (arg, -arg) for j in (floor, ceiling)):
++            return arg
++        if arg.is_NumberSymbol:
++            return arg.approximation_interval(Integer)[1]
++
++    def _eval_nseries(self, x, n, logx, cdir=0):
++        r = self.subs(x, 0)
++        args = self.args[0]
++        args0 = args.subs(x, 0)
++        if args0 == r:
++            direction = (args - args0).leadterm(x)[0]
++            if direction.is_positive:
++                return r + 1
++            else:
++                return r
++        else:
++            return r
++
++    def _eval_rewrite_as_floor(self, arg, **kwargs):
++        return -floor(-arg)
++
++    def _eval_rewrite_as_frac(self, arg, **kwargs):
++        return arg + frac(-arg)
++
++    def _eval_is_positive(self):
++        return self.args[0].is_positive
++
++    def _eval_is_nonpositive(self):
++        return self.args[0].is_nonpositive
++
++
++
++    def __lt__(self, other):
++        other = S(other)
++        if self.args[0].is_real:
++            if other.is_integer:
++                return self.args[0] <= other - 1
++            if other.is_number and other.is_real:
++                return self.args[0] <= floor(other)
++        if self.args[0] == other and other.is_real:
++            return S.false
++        if other is S.Infinity and self.is_finite:
++            return S.true
++
++        return Lt(self, other, evaluate=False)
++
++    def __gt__(self, other):
++        other = S(other)
++        if self.args[0].is_real:
++            if other.is_integer:
++                return self.args[0] > other
++            if other.is_number and other.is_real:
++                return self.args[0] > floor(other)
++        if self.args[0] == other and other.is_real:
++            return S.false
++        if other is S.NegativeInfinity and self.is_finite:
++            return S.true
++
++        return Gt(self, other, evaluate=False)
++
++    def __ge__(self, other):
++        other = S(other)
++        if self.args[0].is_real:
++            if other.is_integer:
++                return self.args[0] > other - 1
++            if other.is_number and other.is_real:
++                return self.args[0] > floor(other)
++        if self.args[0] == other and other.is_real:
++            return S.true
++        if other is S.NegativeInfinity and self.is_finite:
++            return S.true
++
++        return Ge(self, other, evaluate=False)
++
++    def __le__(self, other):
++        other = S(other)
++        if self.args[0].is_real:
++            if other.is_integer:
++                return self.args[0] <= other
++            if other.is_number and other.is_real:
++                return self.args[0] <= floor(other)
++        if self.args[0] == other and other.is_real:
++            return S.false
++        if other is S.Infinity and self.is_finite:
++            return S.true
++
++        return Le(self, other, evaluate=False)
++
++@dispatch(ceiling, Basic)  # type:ignore
++def _eval_is_eq(lhs, rhs): # noqa:F811
++    return is_eq(lhs.rewrite(floor), rhs) or is_eq(lhs.rewrite(frac),rhs)
++
++class frac(Function):
++    r"""Represents the fractional part of x
++
++    For real numbers it is defined [1]_ as
++
++    .. math::
++        x - \left\lfloor{x}\right\rfloor
++
++    Examples
++    ========
++
++    >>> from sympy import Symbol, frac, Rational, floor, I
++    >>> frac(Rational(4, 3))
++    1/3
++    >>> frac(-Rational(4, 3))
++    2/3
++
++    returns zero for integer arguments
++
++    >>> n = Symbol('n', integer=True)
++    >>> frac(n)
++    0
++
++    rewrite as floor
++
++    >>> x = Symbol('x')
++    >>> frac(x).rewrite(floor)
++    x - floor(x)
++
++    for complex arguments
++
++    >>> r = Symbol('r', real=True)
++    >>> t = Symbol('t', real=True)
++    >>> frac(t + I*r)
++    I*frac(r) + frac(t)
++
++    See Also
++    ========
++
++    sympy.functions.elementary.integers.floor
++    sympy.functions.elementary.integers.ceiling
++
++    References
++    ===========
++
++    .. [1] https://en.wikipedia.org/wiki/Fractional_part
++    .. [2] http://mathworld.wolfram.com/FractionalPart.html
++
++    """
++    @classmethod
++    def eval(cls, arg):
++        from sympy import AccumBounds, im
++
++        def _eval(arg):
++            if arg is S.Infinity or arg is S.NegativeInfinity:
++                return AccumBounds(0, 1)
++            if arg.is_integer:
++                return S.Zero
++            if arg.is_number:
++                if arg is S.NaN:
++                    return S.NaN
++                elif arg is S.ComplexInfinity:
++                    return S.NaN
++                else:
++                    return arg - floor(arg)
++            return cls(arg, evaluate=False)
++
++        terms = Add.make_args(arg)
++        real, imag = S.Zero, S.Zero
++        for t in terms:
++            # Two checks are needed for complex arguments
++            # see issue-7649 for details
++            if t.is_imaginary or (S.ImaginaryUnit*t).is_real:
++                i = im(t)
++                if not i.has(S.ImaginaryUnit):
++                    imag += i
++                else:
++                    real += t
++            else:
++                real += t
++
++        real = _eval(real)
++        imag = _eval(imag)
++        return real + S.ImaginaryUnit*imag
++
++    def _eval_rewrite_as_floor(self, arg, **kwargs):
++        return arg - floor(arg)
++
++    def _eval_rewrite_as_ceiling(self, arg, **kwargs):
++        return arg + ceiling(-arg)
++
++
++
++    def _eval_is_finite(self):
++        return True
++
++    def _eval_is_real(self):
++        return self.args[0].is_extended_real
++
++    def _eval_is_imaginary(self):
++        return self.args[0].is_imaginary
++
++    def _eval_is_integer(self):
++        return self.args[0].is_integer
++
++    def _eval_is_zero(self):
++        return fuzzy_or([self.args[0].is_zero, self.args[0].is_integer])
++
++    def _eval_is_negative(self):
++        return False
++
++    def __ge__(self, other):
++        if self.is_extended_real:
++            other = _sympify(other)
++            # Check if other <= 0
++            if other.is_extended_nonpositive:
++                return S.true
++            # Check if other >= 1
++            res = self._value_one_or_more(other)
++            if res is not None:
++                return not(res)
++        return Ge(self, other, evaluate=False)
++
++    def __gt__(self, other):
++        if self.is_extended_real:
++            other = _sympify(other)
++            # Check if other < 0
++            res = self._value_one_or_more(other)
++            if res is not None:
++                return not(res)
++            # Check if other >= 1
++            if other.is_extended_negative:
++                return S.true
++        return Gt(self, other, evaluate=False)
++
++    def __le__(self, other):
++        if self.is_extended_real:
++            other = _sympify(other)
++            # Check if other < 0
++            if other.is_extended_negative:
++                return S.false
++            # Check if other >= 1
++            res = self._value_one_or_more(other)
++            if res is not None:
++                return res
++        return Le(self, other, evaluate=False)
++
++    def __lt__(self, other):
++        if self.is_extended_real:
++            other = _sympify(other)
++            # Check if other <= 0
++            if other.is_extended_nonpositive:
++                return S.false
++            # Check if other >= 1
++            res = self._value_one_or_more(other)
++            if res is not None:
++                return res
++        return Lt(self, other, evaluate=False)
++
++    def _value_one_or_more(self, other):
++        if other.is_extended_real:
++            if other.is_number:
++                res = other >= 1
++                if res and not isinstance(res, Relational):
++                    return S.true
++            if other.is_integer and other.is_positive:
++                return S.true
++
++@dispatch(frac, Basic)  # type:ignore
++def _eval_is_eq(lhs, rhs): # noqa:F811
++    if (lhs.rewrite(floor) == rhs) or \
++        (lhs.rewrite(ceiling) == rhs):
++        return True
++    # Check if other < 0
++    if rhs.is_extended_negative:
++        return False
++    # Check if other >= 1
++    res = lhs._value_one_or_more(rhs)
++    if res is not None:
++        return False
+diff --git a/sympy/parsing/sympy_parser.py b/sympy/parsing/sympy_parser.py
+index 0e3c8e4be7..64de3cee68 100644
+--- a/sympy/parsing/sympy_parser.py
++++ b/sympy/parsing/sympy_parser.py
+@@ -1096,3 +1096,26 @@ def visit_BinOp(self, node):
+ 
+             return new_node
+         return node
++
++    def visit_Call(self, node):
++        # Visit the arguments first
++        new_node = self.generic_visit(node)
++        
++        # Add evaluate=False to function calls that support it
++        # This ensures consistent behavior regardless of argument structure
++        func_name = None
++        if hasattr(new_node.func, "id"):
++            func_name = new_node.func.id
++        
++        # List of functions that should get evaluate=False
++        functions_with_evaluate = {"ceiling", "floor", "Add", "Mul", "Pow"}
++        
++        if func_name in functions_with_evaluate:
++            # Check if evaluate keyword already exists
++            has_evaluate = any(kw.arg == "evaluate" for kw in new_node.keywords)
++            if not has_evaluate:
++                new_node.keywords.append(
++                    ast.keyword(arg="evaluate", value=ast.NameConstant(value=False, ctx=ast.Load()))
++                )
++        
++        return new_node
+diff --git a/test_ceiling_eval.py b/test_ceiling_eval.py
+new file mode 100644
+index 0000000000..6ab35425cc
+--- /dev/null
++++ b/test_ceiling_eval.py
+@@ -0,0 +1,23 @@
++import sympy
++from sympy import ceiling, Symbol, Add, Mul, Rational
++
++x = Symbol('x')
++
++# Test the two different forms
++# Form 1: evaluate=True (stays as x/4 - 3/4)
++expr1 = x/4 - Rational(3,4)
++print("Form 1 (evaluate=True):", expr1)
++print("ceiling(Form 1):", ceiling(expr1))
++
++# Form 2: evaluate=False (becomes Add with evaluate=False)
++expr2 = Add(x/4, Mul(-1, Rational(3,4), evaluate=False), evaluate=False)
++print("Form 2 (evaluate=False):", expr2)
++print("ceiling(Form 2):", ceiling(expr2))
++
++# Let's see what Add.make_args returns for each
++print("Form 1 terms:", Add.make_args(expr1))
++print("Form 2 terms:", Add.make_args(expr2))
++
++# Test simplification
++print("ceiling(Form 1).simplify():", ceiling(expr1).simplify())
++print("ceiling(Form 2).simplify():", ceiling(expr2).simplify())
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..673dd8d137
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,28 @@
++import sympy
++
++print("Testing edge cases:")
++
++# Test 1: Simple ceiling without subtraction
++expr1 = sympy.sympify('ceiling(x)', evaluate=False)
++expr2 = sympy.sympify('ceiling(x)', evaluate=True)
++print(f"ceiling(x): evaluate=False -> {expr1}, evaluate=True -> {expr2}, Equal: {expr1.equals(expr2)}")
++
++# Test 2: Floor function
++expr1 = sympy.sympify('4*floor(x/4 - 3/4)', evaluate=False)
++expr2 = sympy.sympify('4*floor(x/4 - 3/4)', evaluate=True)
++print(f"4*floor(x/4 - 3/4): evaluate=False -> {expr1}, evaluate=True -> {expr2}, Equal: {expr1.equals(expr2)}")
++
++# Test 3: Addition without ceiling
++expr1 = sympy.sympify('x/4 - 3/4', evaluate=False)
++expr2 = sympy.sympify('x/4 - 3/4', evaluate=True)
++print(f"x/4 - 3/4: evaluate=False -> {expr1}, evaluate=True -> {expr2}, Equal: {expr1.equals(expr2)}")
++
++# Test 4: Multiplication without ceiling
++expr1 = sympy.sympify('4*x', evaluate=False)
++expr2 = sympy.sympify('4*x', evaluate=True)
++print(f"4*x: evaluate=False -> {expr1}, evaluate=True -> {expr2}, Equal: {expr1.equals(expr2)}")
++
++# Test 5: More complex ceiling expression
++expr1 = sympy.sympify('ceiling(2*x + 1)', evaluate=False)
++expr2 = sympy.sympify('ceiling(2*x + 1)', evaluate=True)
++print(f"ceiling(2*x + 1): evaluate=False -> {expr1}, evaluate=True -> {expr2}, Equal: {expr1.equals(expr2)}")
+diff --git a/test_mathematical_correctness.py b/test_mathematical_correctness.py
+new file mode 100644
+index 0000000000..8d6ce5d0a4
+--- /dev/null
++++ b/test_mathematical_correctness.py
+@@ -0,0 +1,28 @@
++import sympy
++
++# Test mathematical correctness with numerical values
++x_vals = [0.5, 1.2, 2.8, 3.1, 4.7]
++
++print("Testing mathematical correctness:")
++for x_val in x_vals:
++    # Original expression: 4*ceiling(x/4 - 3/4)
++    original = 4 * sympy.ceiling(x_val/4 - 3/4)
++    
++    # What the buggy version would give: 4*ceiling(x/4) - 3
++    buggy = 4 * sympy.ceiling(x_val/4) - 3
++    
++    print(f"x={x_val}: 4*ceiling(x/4 - 3/4) = {original}, 4*ceiling(x/4) - 3 = {buggy}, Equal: {original == buggy}")
++
++# Test with symbolic evaluation
++x = sympy.Symbol('x')
++expr1 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=False)
++expr2 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=True)
++
++print(f"\nSymbolic: evaluate=False -> {expr1}, evaluate=True -> {expr2}")
++print(f"Both expressions are identical: {expr1 == expr2}")
++
++# Test substitution
++for x_val in [1.5, 2.5, 3.5]:
++    val1 = expr1.subs(x, x_val)
++    val2 = expr2.subs(x, x_val)
++    print(f"x={x_val}: expr1 = {val1}, expr2 = {val2}, Equal: {val1 == val2}")
+diff --git a/test_mul_ceiling.py b/test_mul_ceiling.py
+new file mode 100644
+index 0000000000..732402c578
+--- /dev/null
++++ b/test_mul_ceiling.py
+@@ -0,0 +1,29 @@
++import sympy
++from sympy import ceiling, Symbol, Add, Mul, Rational
++
++x = Symbol('x')
++
++# Test the two different forms with multiplication
++# Form 1: evaluate=True 
++expr1 = x/4 - Rational(3,4)
++mul_expr1 = 4 * ceiling(expr1)
++print("4 * ceiling(Form 1):", mul_expr1)
++print("Simplified:", mul_expr1.simplify())
++
++# Form 2: evaluate=False 
++expr2 = Add(x/4, Mul(-1, Rational(3,4), evaluate=False), evaluate=False)
++mul_expr2 = Mul(4, ceiling(expr2), evaluate=False)
++print("4 * ceiling(Form 2) with evaluate=False:", mul_expr2)
++print("Simplified:", mul_expr2.simplify())
++
++# Let's see what happens step by step
++print("\nStep by step for Form 2:")
++ceiling_expr2 = ceiling(expr2)
++print("ceiling(expr2):", ceiling_expr2)
++print("Type:", type(ceiling_expr2))
++print("Args:", ceiling_expr2.args if hasattr(ceiling_expr2, 'args') else 'No args')
++
++mul_result = Mul(4, ceiling_expr2, evaluate=False)
++print("Mul(4, ceiling_expr2, evaluate=False):", mul_result)
++print("Type:", type(mul_result))
++print("Args:", mul_result.args if hasattr(mul_result, 'args') else 'No args')
+diff --git a/test_simplification.py b/test_simplification.py
+new file mode 100644
+index 0000000000..347b987a45
+--- /dev/null
++++ b/test_simplification.py
+@@ -0,0 +1,25 @@
++import sympy
++from sympy import ceiling, Symbol
++
++x = Symbol('x')
++
++# Test the current behavior after my fix
++expr1 = sympy.sympify('4*ceiling(x/4 - 3/4)', evaluate=False)
++print("evaluate=False:", expr1)
++
++# Let's see what the ceiling argument looks like
++ceiling_arg = expr1.args[1]
++print("Ceiling argument:", ceiling_arg)
++print("Type:", type(ceiling_arg))
++
++# Apply ceiling to this argument
++ceiling_result = ceiling(ceiling_arg)
++print("ceiling(ceiling_arg):", ceiling_result)
++
++# Now multiply by 4
++final_result = 4 * ceiling_result
++print("4 * ceiling_result:", final_result)
++
++# Simplify
++simplified = final_result.simplify()
++print("Simplified:", simplified)

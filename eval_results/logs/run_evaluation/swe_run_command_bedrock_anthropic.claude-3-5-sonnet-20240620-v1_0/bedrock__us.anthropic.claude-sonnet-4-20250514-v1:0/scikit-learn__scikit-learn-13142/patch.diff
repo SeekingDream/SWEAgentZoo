@@ -1,0 +1,244 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..7bf9511d5
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,45 @@
++"""
++Final test to verify the fix for the PR issue:
++GaussianMixture predict and fit_predict disagree when n_init>1
++"""
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy as np
++
++def test_pr_issue_fixed():
++    """Test that the specific issue from the PR is fixed."""
++    
++    print("Testing the exact scenario from the PR...")
++    
++    # Use the exact same setup as in the PR
++    X = np.random.randn(1000, 5)
++    
++    # Test case 1: no n_init (should work before and after fix)
++    print('Testing: no n_init')
++    gm = GaussianMixture(n_components=5)
++    c1 = gm.fit_predict(X)
++    c2 = gm.predict(X)
++    assert_array_equal(c1, c2)
++    print('PASS')
++    
++    # Test case 2: n_init=5 (this was failing before the fix)
++    print('Testing: n_init=5')
++    gm = GaussianMixture(n_components=5, n_init=5)
++    c1 = gm.fit_predict(X)
++    c2 = gm.predict(X)
++    assert_array_equal(c1, c2)
++    print('PASS')
++    
++    # Additional test cases to be thorough
++    for n_init in [2, 3, 10]:
++        print(f'Testing: n_init={n_init}')
++        gm = GaussianMixture(n_components=5, n_init=n_init, random_state=42)
++        c1 = gm.fit_predict(X)
++        c2 = gm.predict(X)
++        assert_array_equal(c1, c2)
++        print('PASS')
++    
++    print("\nAll tests passed! The PR issue has been fixed.")
++
++if __name__ == "__main__":
++    test_pr_issue_fixed()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..45df09290
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy as np
++
++# Set seed for reproducibility
++np.random.seed(42)
++X = np.random.randn(1000, 5)
++
++print('no n_init')
++gm = GaussianMixture(n_components=5, random_state=42)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++try:
++    assert_array_equal(c1, c2)
++    print('PASS: fit_predict and predict agree')
++except AssertionError as e:
++    print('FAIL: fit_predict and predict disagree')
++    print(e)
++
++print('\nn_init=5')
++gm = GaussianMixture(n_components=5, n_init=5, random_state=42)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++try:
++    assert_array_equal(c1, c2)
++    print('PASS: fit_predict and predict agree')
++except AssertionError as e:
++    print('FAIL: fit_predict and predict disagree')
++    print(e)
+diff --git a/sklearn/mixture/base.py b/sklearn/mixture/base.py
+index bd34333c0..1a4689e0b 100644
+--- a/sklearn/mixture/base.py
++++ b/sklearn/mixture/base.py
+@@ -257,10 +257,6 @@ class BaseMixture(DensityMixin, BaseEstimator, metaclass=ABCMeta):
+                 best_params = self._get_parameters()
+                 best_n_iter = n_iter
+ 
+-        # Always do a final e-step to guarantee that the labels returned by
+-        # fit_predict(X) are always consistent with fit(X).predict(X)
+-        # for any value of max_iter and tol (and any random_state).
+-        _, log_resp = self._e_step(X)
+ 
+         if not self.converged_:
+             warnings.warn('Initialization %d did not converge. '
+@@ -273,6 +269,11 @@ class BaseMixture(DensityMixin, BaseEstimator, metaclass=ABCMeta):
+         self.n_iter_ = best_n_iter
+         self.lower_bound_ = max_lower_bound
+ 
++        # Always do a final e-step to guarantee that the labels returned by
++        # fit_predict(X) are always consistent with fit(X).predict(X)
++        # for any value of max_iter and tol (and any random_state).
++        _, log_resp = self._e_step(X)
++
+         return log_resp.argmax(axis=1)
+ 
+     def _e_step(self, X):
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..ba45c9dfe
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,43 @@
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy as np
++
++def test_fit_predict_consistency():
++    """Test that fit_predict and predict give consistent results."""
++    
++    # Test with different random seeds and n_init values
++    test_cases = [
++        {'n_init': 1, 'random_state': 42},
++        {'n_init': 3, 'random_state': 42},
++        {'n_init': 5, 'random_state': 42},
++        {'n_init': 10, 'random_state': 42},
++        {'n_init': 5, 'random_state': 0},
++        {'n_init': 5, 'random_state': 123},
++    ]
++    
++    for i, params in enumerate(test_cases):
++        print(f"Test case {i+1}: n_init={params['n_init']}, random_state={params['random_state']}")
++        
++        # Generate test data
++        np.random.seed(params['random_state'])
++        X = np.random.randn(500, 3)
++        
++        # Test with different numbers of components
++        for n_components in [2, 3, 5]:
++            gm = GaussianMixture(n_components=n_components, **params)
++            c1 = gm.fit_predict(X)
++            c2 = gm.predict(X)
++            
++            try:
++                assert_array_equal(c1, c2)
++                print(f"  n_components={n_components}: PASS")
++            except AssertionError as e:
++                print(f"  n_components={n_components}: FAIL")
++                print(f"    {e}")
++                return False
++    
++    print("All tests passed!")
++    return True
++
++if __name__ == "__main__":
++    test_fit_predict_consistency()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..84d7bb0e5
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,54 @@
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy as np
++
++def test_edge_cases():
++    """Test edge cases for the fix."""
++    
++    print("Testing edge cases...")
++    
++    # Test 1: Very small dataset
++    print("Test 1: Small dataset")
++    np.random.seed(42)
++    X_small = np.random.randn(10, 2)
++    gm = GaussianMixture(n_components=2, n_init=3, random_state=42)
++    c1 = gm.fit_predict(X_small)
++    c2 = gm.predict(X_small)
++    assert_array_equal(c1, c2)
++    print("  PASS")
++    
++    # Test 2: Single component
++    print("Test 2: Single component")
++    np.random.seed(42)
++    X = np.random.randn(100, 3)
++    gm = GaussianMixture(n_components=1, n_init=5, random_state=42)
++    c1 = gm.fit_predict(X)
++    c2 = gm.predict(X)
++    assert_array_equal(c1, c2)
++    print("  PASS")
++    
++    # Test 3: Different covariance types
++    print("Test 3: Different covariance types")
++    np.random.seed(42)
++    X = np.random.randn(200, 4)
++    for cov_type in ['full', 'tied', 'diag', 'spherical']:
++        gm = GaussianMixture(n_components=3, n_init=4, covariance_type=cov_type, random_state=42)
++        c1 = gm.fit_predict(X)
++        c2 = gm.predict(X)
++        assert_array_equal(c1, c2)
++        print(f"  {cov_type}: PASS")
++    
++    # Test 4: High dimensional data
++    print("Test 4: High dimensional data")
++    np.random.seed(42)
++    X_high = np.random.randn(100, 20)
++    gm = GaussianMixture(n_components=3, n_init=3, random_state=42)
++    c1 = gm.fit_predict(X_high)
++    c2 = gm.predict(X_high)
++    assert_array_equal(c1, c2)
++    print("  PASS")
++    
++    print("All edge case tests passed!")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_original_pr.py b/test_original_pr.py
+new file mode 100644
+index 000000000..45bf22e86
+--- /dev/null
++++ b/test_original_pr.py
+@@ -0,0 +1,16 @@
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy
++
++X = numpy.random.randn(1000,5)
++print('no n_init')
++gm = GaussianMixture(n_components=5)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++assert_array_equal(c1,c2)
++print('n_init=5')
++gm = GaussianMixture(n_components=5, n_init=5)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++assert_array_equal(c1,c2)
++print('Success: No exceptions raised!')

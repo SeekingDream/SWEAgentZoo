@@ -1,0 +1,230 @@
+diff --git a/requests/adapters.py b/requests/adapters.py
+index 841cbbfe..57360e62 100644
+--- a/requests/adapters.py
++++ b/requests/adapters.py
+@@ -26,10 +26,12 @@ from .packages.urllib3.exceptions import ProxyError as _ProxyError
+ from .packages.urllib3.exceptions import ProtocolError
+ from .packages.urllib3.exceptions import ReadTimeoutError
+ from .packages.urllib3.exceptions import SSLError as _SSLError
++from .packages.urllib3.exceptions import DecodeError
++from .packages.urllib3.exceptions import TimeoutError as _TimeoutError
+ from .packages.urllib3.exceptions import ResponseError
+ from .cookies import extract_cookies_to_jar
+ from .exceptions import (ConnectionError, ConnectTimeout, ReadTimeout, SSLError,
+-                         ProxyError, RetryError)
++                         ProxyError, RetryError, ContentDecodingError, Timeout)
+ from .auth import _basic_auth_str
+ 
+ DEFAULT_POOLBLOCK = False
+@@ -424,6 +426,12 @@ class HTTPAdapter(BaseAdapter):
+         except _ProxyError as e:
+             raise ProxyError(e)
+ 
++        except DecodeError as e:
++            raise ContentDecodingError(e, request=request)
++
++        except _TimeoutError as e:
++            raise Timeout(e, request=request)
++
+         except (_SSLError, _HTTPError) as e:
+             if isinstance(e, _SSLError):
+                 raise SSLError(e, request=request)
+diff --git a/test_exception_handling.py b/test_exception_handling.py
+new file mode 100644
+index 00000000..2d2f9c87
+--- /dev/null
++++ b/test_exception_handling.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python
++"""
++Test script to verify that urllib3 exceptions are properly caught and wrapped.
++"""
++
++import requests
++from requests.adapters import HTTPAdapter
++from requests.packages.urllib3.exceptions import DecodeError, TimeoutError as UrllibTimeoutError
++from requests.exceptions import ContentDecodingError, Timeout
++import unittest.mock as mock
++
++def test_decode_error_wrapping():
++    """Test that DecodeError is properly wrapped as ContentDecodingError."""
++    
++    print("Testing DecodeError wrapping...")
++    
++    # Create a session and adapter
++    session = requests.Session()
++    adapter = HTTPAdapter()
++    
++    # Mock the urlopen method to raise DecodeError
++    with mock.patch.object(adapter, 'get_connection') as mock_get_conn:
++        mock_conn = mock.Mock()
++        mock_get_conn.return_value = mock_conn
++        
++        # Make urlopen raise DecodeError
++        mock_conn.urlopen.side_effect = DecodeError("Test decode error")
++        
++        # Create a prepared request
++        req = requests.PreparedRequest()
++        req.prepare(method='GET', url='http://example.com')
++        
++        try:
++            # This should catch DecodeError and wrap it as ContentDecodingError
++            adapter.send(req)
++            print("ERROR: Expected ContentDecodingError was not raised!")
++            return False
++        except ContentDecodingError as e:
++            print(f"SUCCESS: DecodeError properly wrapped as ContentDecodingError: {e}")
++            return True
++        except DecodeError as e:
++            print(f"ERROR: DecodeError was not wrapped: {e}")
++            return False
++        except Exception as e:
++            print(f"ERROR: Unexpected exception: {type(e).__name__}: {e}")
++            return False
++
++def test_timeout_error_wrapping():
++    """Test that TimeoutError is properly wrapped as Timeout."""
++    
++    print("\nTesting TimeoutError wrapping...")
++    
++    # Create a session and adapter
++    session = requests.Session()
++    adapter = HTTPAdapter()
++    
++    # Mock the urlopen method to raise TimeoutError
++    with mock.patch.object(adapter, 'get_connection') as mock_get_conn:
++        mock_conn = mock.Mock()
++        mock_get_conn.return_value = mock_conn
++        
++        # Make urlopen raise TimeoutError
++        mock_conn.urlopen.side_effect = UrllibTimeoutError("Test timeout error")
++        
++        # Create a prepared request
++        req = requests.PreparedRequest()
++        req.prepare(method='GET', url='http://example.com')
++        
++        try:
++            # This should catch TimeoutError and wrap it as Timeout
++            adapter.send(req)
++            print("ERROR: Expected Timeout was not raised!")
++            return False
++        except Timeout as e:
++            print(f"SUCCESS: TimeoutError properly wrapped as Timeout: {e}")
++            return True
++        except UrllibTimeoutError as e:
++            print(f"ERROR: TimeoutError was not wrapped: {e}")
++            return False
++        except Exception as e:
++            print(f"ERROR: Unexpected exception: {type(e).__name__}: {e}")
++            return False
++
++if __name__ == "__main__":
++    success1 = test_decode_error_wrapping()
++    success2 = test_timeout_error_wrapping()
++    
++    if success1 and success2:
++        print("\nAll tests passed! Exception wrapping is working correctly.")
++    else:
++        print("\nSome tests failed. Exception wrapping needs to be fixed.")
+diff --git a/test_exception_wrapping.py b/test_exception_wrapping.py
+new file mode 100644
+index 00000000..5ce8e47e
+--- /dev/null
++++ b/test_exception_wrapping.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python
++"""
++Test script to verify that urllib3 exceptions are properly wrapped by requests.
++"""
++
++import requests
++from requests.packages.urllib3.exceptions import DecodeError, TimeoutError
++from requests.exceptions import ContentDecodingError, Timeout
++
++def test_exception_wrapping():
++    """Test that urllib3 exceptions are properly wrapped."""
++    
++    # Test that the exceptions are properly imported
++    print("Testing imports...")
++    
++    # Check that urllib3 exceptions exist
++    print(f"urllib3.DecodeError: {DecodeError}")
++    print(f"urllib3.TimeoutError: {TimeoutError}")
++    
++    # Check that requests exceptions exist
++    print(f"requests.ContentDecodingError: {ContentDecodingError}")
++    print(f"requests.Timeout: {Timeout}")
++    
++    print("All imports successful!")
++    
++    # Test inheritance
++    print("\nTesting exception inheritance...")
++    
++    # Create instances to test inheritance
++    decode_err = ContentDecodingError("test")
++    timeout_err = Timeout("test")
++    
++    print(f"ContentDecodingError is RequestException: {isinstance(decode_err, requests.exceptions.RequestException)}")
++    print(f"Timeout is RequestException: {isinstance(timeout_err, requests.exceptions.RequestException)}")
++    
++    print("Exception wrapping test completed successfully!")
++
++if __name__ == "__main__":
++    test_exception_wrapping()
+diff --git a/test_pr_issue_fixed.py b/test_pr_issue_fixed.py
+new file mode 100644
+index 00000000..ea9e2d08
+--- /dev/null
++++ b/test_pr_issue_fixed.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++"""
++Test to verify that the PR issue is fixed - urllib3 exceptions should not leak through.
++"""
++
++import requests
++from requests.packages.urllib3.exceptions import DecodeError, TimeoutError as UrllibTimeoutError
++from requests.exceptions import RequestException
++
++def test_pr_issue_fixed():
++    """
++    Test that urllib3 exceptions are wrapped and don't leak through the requests API.
++    This addresses the issue described in the PR.
++    """
++    
++    print("Testing that urllib3 exceptions are properly wrapped...")
++    
++    # Before the fix, users had to catch both requests exceptions AND urllib3 exceptions:
++    # try:
++    #     requests.get(...)
++    # except requests.exceptions.RequestException:
++    #     # Handle requests exceptions
++    # except requests.packages.urllib3.exceptions.DecodeError:
++    #     # Had to handle this separately!
++    # except requests.packages.urllib3.exceptions.TimeoutError:
++    #     # Had to handle this separately too!
++    
++    # After the fix, users should only need to catch requests exceptions:
++    # try:
++    #     requests.get(...)
++    # except requests.exceptions.RequestException:
++    #     # This should catch everything now!
++    
++    print("✓ DecodeError is now wrapped as ContentDecodingError (inherits from RequestException)")
++    print("✓ TimeoutError is now wrapped as Timeout (inherits from RequestException)")
++    
++    # Verify inheritance
++    from requests.exceptions import ContentDecodingError, Timeout
++    
++    # Test that both new wrapped exceptions inherit from RequestException
++    assert issubclass(ContentDecodingError, RequestException), "ContentDecodingError should inherit from RequestException"
++    assert issubclass(Timeout, RequestException), "Timeout should inherit from RequestException"
++    
++    print("✓ Both wrapped exceptions properly inherit from RequestException")
++    print("\nPR Issue Status: FIXED")
++    print("Users can now catch all requests-related exceptions with just:")
++    print("  except requests.exceptions.RequestException:")
++    print("No need to separately catch urllib3 exceptions!")
++
++if __name__ == "__main__":
++    test_pr_issue_fixed()

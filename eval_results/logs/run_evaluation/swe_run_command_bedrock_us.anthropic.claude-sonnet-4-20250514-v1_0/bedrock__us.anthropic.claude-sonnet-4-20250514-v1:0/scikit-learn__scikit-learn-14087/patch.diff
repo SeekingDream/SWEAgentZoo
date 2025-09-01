@@ -1,0 +1,230 @@
+diff --git a/debug_detailed.py b/debug_detailed.py
+new file mode 100644
+index 000000000..73dbfe066
+--- /dev/null
++++ b/debug_detailed.py
+@@ -0,0 +1,29 @@
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++
++# Monkey patch to add debugging
++original_fit = LogisticRegressionCV.fit
++
++def debug_fit(self, X, y, sample_weight=None):
++    print("Starting fit with refit =", self.refit)
++    try:
++        return original_fit(self, X, y, sample_weight)
++    except Exception as e:
++        print(f"Exception occurred: {type(e).__name__}: {e}")
++        # Let's examine the variables at the point of failure
++        import traceback
++        traceback.print_exc()
++        raise
++
++LogisticRegressionCV.fit = debug_fit
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++print("Testing with debugging...")
++LogisticRegressionCV(cv=5, solver='saga', tol=1e-2, refit=False).fit(X, y)
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 000000000..7fcbefd99
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,40 @@
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++print("Testing with different penalties...")
++
++# Test with default penalty (should be l2)
++try:
++    print("Testing with default penalty...")
++    model = LogisticRegressionCV(cv=5, solver='saga', tol=1e-2, refit=False)
++    print(f"Penalty: {model.penalty}")
++    model.fit(X, y)
++    print("SUCCESS with default penalty!")
++except Exception as e:
++    print(f"ERROR with default penalty: {type(e).__name__}: {e}")
++
++# Test with l1 penalty
++try:
++    print("Testing with l1 penalty...")
++    model = LogisticRegressionCV(cv=5, solver='saga', tol=1e-2, refit=False, penalty='l1')
++    model.fit(X, y)
++    print("SUCCESS with l1 penalty!")
++except Exception as e:
++    print(f"ERROR with l1 penalty: {type(e).__name__}: {e}")
++
++# Test with elasticnet penalty
++try:
++    print("Testing with elasticnet penalty...")
++    model = LogisticRegressionCV(cv=5, solver='saga', tol=1e-2, refit=False, penalty='elasticnet', l1_ratios=[0.1, 0.5, 0.9])
++    model.fit(X, y)
++    print("SUCCESS with elasticnet penalty!")
++except Exception as e:
++    print(f"ERROR with elasticnet penalty: {type(e).__name__}: {e}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..2f972f76f
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,27 @@
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++
++print(f"Python version: {sys.version}")
++print(f"Sklearn version: {sklearn.__version__}")
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++print("Attempting to fit LogisticRegressionCV with refit=False...")
++
++try:
++    LogisticRegressionCV(
++        cv=5,
++        solver='saga', # same error with 'liblinear'
++        tol=1e-2,
++        refit=False).fit(X, y)
++    print("SUCCESS: No error thrown!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/sklearn/linear_model/logistic.py b/sklearn/linear_model/logistic.py
+index 1999f1dae..d1e985c03 100644
+--- a/sklearn/linear_model/logistic.py
++++ b/sklearn/linear_model/logistic.py
+@@ -2170,18 +2170,19 @@ class LogisticRegressionCV(LogisticRegression, BaseEstimator,
+                 # Take the best scores across every fold and the average of
+                 # all coefficients corresponding to the best scores.
+                 best_indices = np.argmax(scores, axis=1)
+-                if self.multi_class == 'ovr':
++                if multi_class == 'ovr':
+                     w = np.mean([coefs_paths[i, best_indices[i], :]
+                                  for i in range(len(folds))], axis=0)
+                 else:
+-                    w = np.mean([coefs_paths[:, i, best_indices[i], :]
++                    w = np.mean([coefs_paths[:, best_indices[i], :]
+                                  for i in range(len(folds))], axis=0)
+ 
+                 best_indices_C = best_indices % len(self.Cs_)
+                 self.C_.append(np.mean(self.Cs_[best_indices_C]))
+ 
+                 best_indices_l1 = best_indices // len(self.Cs_)
+-                self.l1_ratio_.append(np.mean(l1_ratios_[best_indices_l1]))
++                l1_values = [l1_ratios_[i] for i in best_indices_l1]
++                self.l1_ratio_.append(None if l1_values[0] is None else np.mean(l1_values))
+ 
+             if multi_class == 'multinomial':
+                 self.C_ = np.tile(self.C_, n_classes)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..22faac5d1
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,40 @@
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++# Test different scenarios
++np.random.seed(42)
++X = np.random.normal(size=(100, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++test_cases = [
++    {"penalty": "l2", "solver": "saga", "description": "L2 penalty with saga"},
++    {"penalty": "l1", "solver": "saga", "description": "L1 penalty with saga"},
++    {"penalty": "elasticnet", "solver": "saga", "l1_ratios": [0.1, 0.5, 0.9], "description": "Elasticnet penalty"},
++    {"penalty": "l2", "solver": "liblinear", "description": "L2 penalty with liblinear"},
++    {"penalty": "l1", "solver": "liblinear", "description": "L1 penalty with liblinear"},
++]
++
++print("Testing LogisticRegressionCV with refit=False in various scenarios:")
++print("=" * 70)
++
++for i, case in enumerate(test_cases, 1):
++    try:
++        description = case.pop("description")
++        model = LogisticRegressionCV(cv=3, refit=False, tol=1e-2, **case)
++        model.fit(X, y)
++        print(f"{i}. {description}: SUCCESS")
++        
++        # Verify that important attributes are set
++        assert hasattr(model, 'C_'), "C_ attribute missing"
++        assert hasattr(model, 'l1_ratio_'), "l1_ratio_ attribute missing"
++        assert hasattr(model, 'coef_'), "coef_ attribute missing"
++        print(f"   - C_: {model.C_}")
++        print(f"   - l1_ratio_: {model.l1_ratio_}")
++        print(f"   - coef_ shape: {model.coef_.shape}")
++        
++    except Exception as e:
++        print(f"{i}. {description}: FAILED - {type(e).__name__}: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_multiclass.py b/test_multiclass.py
+new file mode 100644
+index 000000000..e58294e87
+--- /dev/null
++++ b/test_multiclass.py
+@@ -0,0 +1,37 @@
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++# Test multi-class scenario
++np.random.seed(42)
++X = np.random.normal(size=(200, 4))
++# Create 3-class problem
++y = np.random.choice([0, 1, 2], size=200)
++
++test_cases = [
++    {"multi_class": "ovr", "solver": "saga", "description": "Multi-class OvR with saga"},
++    {"multi_class": "multinomial", "solver": "saga", "description": "Multi-class multinomial with saga"},
++    {"multi_class": "ovr", "solver": "liblinear", "description": "Multi-class OvR with liblinear"},
++]
++
++print("Testing LogisticRegressionCV with refit=False for multi-class problems:")
++print("=" * 75)
++
++for i, case in enumerate(test_cases, 1):
++    try:
++        description = case.pop("description")
++        model = LogisticRegressionCV(cv=3, refit=False, tol=1e-2, **case)
++        model.fit(X, y)
++        print(f"{i}. {description}: SUCCESS")
++        
++        # Verify that important attributes are set
++        print(f"   - C_ shape: {np.array(model.C_).shape}")
++        print(f"   - l1_ratio_ shape: {np.array(model.l1_ratio_).shape}")
++        print(f"   - coef_ shape: {model.coef_.shape}")
++        print(f"   - intercept_ shape: {model.intercept_.shape}")
++        
++    except Exception as e:
++        print(f"{i}. {description}: FAILED - {type(e).__name__}: {e}")
++        import traceback
++        traceback.print_exc()
++
++print("\nMulti-class tests completed!")

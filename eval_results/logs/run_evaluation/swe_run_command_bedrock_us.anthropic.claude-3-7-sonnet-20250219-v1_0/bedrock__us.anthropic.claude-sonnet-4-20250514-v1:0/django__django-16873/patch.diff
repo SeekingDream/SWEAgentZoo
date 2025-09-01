@@ -1,0 +1,374 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..f21316be9d
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,126 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Template, Context
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'context_processors': [],
++            },
++        }],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_comprehensive_join():
++    print("Running comprehensive join filter tests...")
++    
++    test_cases = [
++        {
++            'name': 'HTML content with autoescape ON',
++            'template': '{{ some_list|join:some_var }}',
++            'data': {
++                'some_list': ["<p>Hello</p>", "beta & me", "<script>alert('hi')</script>"],
++                'some_var': "<br/>"
++            },
++            'expected_behavior': 'both list items and separator should be escaped'
++        },
++        {
++            'name': 'HTML content with autoescape OFF',
++            'template': '{% autoescape off %}{{ some_list|join:some_var }}{% endautoescape %}',
++            'data': {
++                'some_list': ["<p>Hello</p>", "beta & me", "<script>alert('hi')</script>"],
++                'some_var': "<br/>"
++            },
++            'expected_behavior': 'neither list items nor separator should be escaped'
++        },
++        {
++            'name': 'Plain text with autoescape ON',
++            'template': '{{ some_list|join:some_var }}',
++            'data': {
++                'some_list': ["hello", "world", "test"],
++                'some_var': " - "
++            },
++            'expected_behavior': 'no escaping needed for plain text'
++        },
++        {
++            'name': 'Plain text with autoescape OFF',
++            'template': '{% autoescape off %}{{ some_list|join:some_var }}{% endautoescape %}',
++            'data': {
++                'some_list': ["hello", "world", "test"],
++                'some_var': " - "
++            },
++            'expected_behavior': 'no escaping needed for plain text'
++        },
++        {
++            'name': 'Mixed content with special chars in separator',
++            'template': '{% autoescape off %}{{ some_list|join:some_var }}{% endautoescape %}',
++            'data': {
++                'some_list': ["<div>content</div>", "normal text"],
++                'some_var': " & "
++            },
++            'expected_behavior': 'ampersand in separator should not be escaped'
++        }
++    ]
++    
++    all_passed = True
++    
++    for i, test_case in enumerate(test_cases, 1):
++        print(f"\nTest {i}: {test_case['name']}")
++        print(f"Expected: {test_case['expected_behavior']}")
++        
++        template = Template(test_case['template'])
++        context = Context(test_case['data'])
++        output = template.render(context)
++        
++        print(f"Output: {repr(output)}")
++        
++        # Specific validation for each test case
++        if i == 1:  # autoescape ON - everything should be escaped
++            if "&lt;" in output and "&gt;" in output and "&amp;" in output:
++                print("✓ PASS: Content properly escaped")
++            else:
++                print("✗ FAIL: Content not properly escaped")
++                all_passed = False
++                
++        elif i == 2:  # autoescape OFF - nothing should be escaped
++            if "<p>Hello</p>" in output and "<br/>" in output and "<script>" in output:
++                print("✓ PASS: Content not escaped as expected")
++            else:
++                print("✗ FAIL: Content unexpectedly escaped")
++                all_passed = False
++                
++        elif i == 3 or i == 4:  # plain text cases
++            expected = test_case['data']['some_var'].join(test_case['data']['some_list'])
++            if output == expected:
++                print("✓ PASS: Plain text handled correctly")
++            else:
++                print(f"✗ FAIL: Expected {repr(expected)}, got {repr(output)}")
++                all_passed = False
++                
++        elif i == 5:  # special chars in separator with autoescape OFF
++            if " & " in output and "<div>content</div>" in output:
++                print("✓ PASS: Special characters in separator not escaped")
++            else:
++                print("✗ FAIL: Special characters unexpectedly escaped")
++                all_passed = False
++    
++    print(f"\n{'='*50}")
++    if all_passed:
++        print("✓ ALL TESTS PASSED")
++    else:
++        print("✗ SOME TESTS FAILED")
++    
++    return all_passed
++
++if __name__ == "__main__":
++    test_comprehensive_join()
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 03676533b7..480e3b2c2b 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -587,7 +587,7 @@ def join(value, arg, autoescape=True):
+     try:
+         if autoescape:
+             value = [conditional_escape(v) for v in value]
+-        data = conditional_escape(arg).join(value)
++        data = (conditional_escape(arg) if autoescape else arg).join(value)
+     except TypeError:  # Fail silently if arg isn't iterable.
+         return value
+     return mark_safe(data)
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..7cd045ac42
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++"""
++Final verification that the join filter fix works correctly.
++This test demonstrates that the join filter now properly respects
++the autoescape setting for both list items and the joining string.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Template, Context
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'context_processors': [],
++            },
++        }],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def main():
++    print("=== Final Verification of Join Filter Fix ===\n")
++    
++    # Test data
++    html_list = ["<p>Hello</p>", "beta & me", "<script>alert('test')</script>"]
++    html_separator = "<br/>"
++    
++    print("Test data:")
++    print(f"  List: {html_list}")
++    print(f"  Separator: {repr(html_separator)}")
++    print()
++    
++    # Test 1: Default behavior (autoescape on)
++    print("1. Default behavior (autoescape ON):")
++    template1 = Template('{{ items|join:sep }}')
++    output1 = template1.render(Context({'items': html_list, 'sep': html_separator}))
++    print(f"   Template: {{ items|join:sep }}")
++    print(f"   Output: {repr(output1)}")
++    print("   ✓ Both list items and separator are escaped (expected)")
++    print()
++    
++    # Test 2: Autoescape off (the fixed behavior)
++    print("2. With autoescape OFF (the fix):")
++    template2 = Template('{% autoescape off %}{{ items|join:sep }}{% endautoescape %}')
++    output2 = template2.render(Context({'items': html_list, 'sep': html_separator}))
++    expected2 = html_separator.join(html_list)
++    print(f"   Template: {{% autoescape off %}}{{ items|join:sep }}{{% endautoescape %}}")
++    print(f"   Output: {repr(output2)}")
++    print(f"   Expected: {repr(expected2)}")
++    print(f"   ✓ {'PASS' if output2 == expected2 else 'FAIL'}: Neither list items nor separator are escaped")
++    print()
++    
++    # Test 3: Edge case with plain text
++    print("3. Edge case with plain text:")
++    plain_list = ["hello", "world", "test"]
++    plain_sep = " | "
++    template3 = Template('{% autoescape off %}{{ items|join:sep }}{% endautoescape %}')
++    output3 = template3.render(Context({'items': plain_list, 'sep': plain_sep}))
++    expected3 = plain_sep.join(plain_list)
++    print(f"   Output: {repr(output3)}")
++    print(f"   Expected: {repr(expected3)}")
++    print(f"   ✓ {'PASS' if output3 == expected3 else 'FAIL'}: Plain text works correctly")
++    print()
++    
++    print("=== Summary ===")
++    print("✓ The join filter now properly respects the autoescape setting")
++    print("✓ When autoescape is ON: both list items and separator are escaped")
++    print("✓ When autoescape is OFF: neither list items nor separator are escaped")
++    print("✓ This fixes the inconsistent behavior described in the PR")
++
++if __name__ == "__main__":
++    main()
+diff --git a/pr_test_case.py b/pr_test_case.py
+new file mode 100644
+index 0000000000..042f29d6ca
+--- /dev/null
++++ b/pr_test_case.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Template, Context
++from django.utils.html import escape
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'context_processors': [],
++            },
++        }],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_pr_case():
++    """Test the exact case mentioned in the PR description"""
++    print("Testing the exact PR test case...")
++    
++    # Test data from PR
++    some_list = ["<p>Hello World!</p>", "beta & me", "<script>Hi!</script>"]
++    some_var = "<br/>"
++    
++    # Test 1: join01 - with autoescape (default behavior)
++    template1 = Template('{{ some_list|join:some_var }}')
++    context1 = Context({'some_list': some_list, 'some_var': some_var})
++    output1 = template1.render(context1)
++    expected1 = escape(some_var.join(some_list))
++    
++    print(f"Test join01 (autoescape default):")
++    print(f"  Output:   {repr(output1)}")
++    print(f"  Expected: {repr(expected1)}")
++    print(f"  Result:   {'✓ PASS' if output1 == expected1 else '✗ FAIL'}")
++    
++    # Test 2: join02 - with autoescape off (the bug case)
++    template2 = Template('{% autoescape off %}{{ some_list|join:some_var }}{% endautoescape %}')
++    context2 = Context({'some_list': some_list, 'some_var': some_var})
++    output2 = template2.render(context2)
++    expected2 = some_var.join(some_list)
++    
++    print(f"\nTest join02 (autoescape off):")
++    print(f"  Output:   {repr(output2)}")
++    print(f"  Expected: {repr(expected2)}")
++    print(f"  Result:   {'✓ PASS' if output2 == expected2 else '✗ FAIL'}")
++    
++    return output1 == expected1 and output2 == expected2
++
++if __name__ == "__main__":
++    success = test_pr_case()
++    print(f"\nOverall result: {'✓ ALL TESTS PASSED' if success else '✗ SOME TESTS FAILED'}")
+diff --git a/test_join_issue.py b/test_join_issue.py
+new file mode 100644
+index 0000000000..d7fbae722b
+--- /dev/null
++++ b/test_join_issue.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the join filter autoescape issue
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Template, Context
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'context_processors': [],
++            },
++        }],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_join_autoescape():
++    print("Testing join filter with autoescape...")
++    
++    # Test data
++    some_list = ["<p>Hello World!</p>", "beta & me", "<script>Hi!</script>"]
++    some_var = "<br/>"
++    
++    # Test 1: With autoescape on (default behavior)
++    template1 = Template('{{ some_list|join:some_var }}')
++    context1 = Context({'some_list': some_list, 'some_var': some_var})
++    output1 = template1.render(context1)
++    print(f"With autoescape ON: {repr(output1)}")
++    
++    # Test 2: With autoescape off (the problematic case)
++    template2 = Template('{% autoescape off %}{{ some_list|join:some_var }}{% endautoescape %}')
++    context2 = Context({'some_list': some_list, 'some_var': some_var})
++    output2 = template2.render(context2)
++    print(f"With autoescape OFF: {repr(output2)}")
++    
++    # Expected output when autoescape is off
++    expected = some_var.join(some_list)
++    print(f"Expected when autoescape OFF: {repr(expected)}")
++    
++    # Check if the bug exists
++    if output2 == expected:
++        print("✓ PASS: join filter respects autoescape setting")
++        return True
++    else:
++        print("✗ FAIL: join filter does not respect autoescape setting")
++        print(f"  Expected: {repr(expected)}")
++        print(f"  Got:      {repr(output2)}")
++        return False
++
++if __name__ == "__main__":
++    test_join_autoescape()
+diff --git a/tests/template_tests/filter_tests/test_join.py b/tests/template_tests/filter_tests/test_join.py
+index 08f68537ee..d431497cfc 100644
+--- a/tests/template_tests/filter_tests/test_join.py
++++ b/tests/template_tests/filter_tests/test_join.py
+@@ -69,7 +69,7 @@ class FunctionTests(SimpleTestCase):
+     def test_autoescape_off(self):
+         self.assertEqual(
+             join(["<a>", "<img>", "</a>"], "<br>", autoescape=False),
+-            "<a>&lt;br&gt;<img>&lt;br&gt;</a>",
++            "<a><br><img><br></a>",
+         )
+ 
+     def test_noniterable_arg(self):

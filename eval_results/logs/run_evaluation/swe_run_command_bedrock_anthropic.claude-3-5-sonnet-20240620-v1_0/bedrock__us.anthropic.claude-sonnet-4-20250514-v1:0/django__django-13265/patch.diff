@@ -1,0 +1,202 @@
+diff --git a/django/db/migrations/autodetector.py b/django/db/migrations/autodetector.py
+index 89e2dceeaf..2285727524 100644
+--- a/django/db/migrations/autodetector.py
++++ b/django/db/migrations/autodetector.py
+@@ -184,10 +184,10 @@ class MigrationAutodetector:
+         self.generate_altered_fields()
+         self.generate_altered_unique_together()
+         self.generate_altered_index_together()
+-        self.generate_added_indexes()
++        self.generate_altered_order_with_respect_to()
+         self.generate_added_constraints()
+         self.generate_altered_db_table()
+-        self.generate_altered_order_with_respect_to()
++        self.generate_added_indexes()
+ 
+         self._sort_migrations()
+         self._build_migration_list(graph)
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..5d26782890
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,31 @@
++#!/usr/bin/env python3
++
++# Final verification that the fix is in place
++with open('./django/db/migrations/autodetector.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the lines with the generation methods
++alter_order_line = None
++add_index_line = None
++
++for i, line in enumerate(lines):
++    if 'self.generate_altered_order_with_respect_to()' in line:
++        alter_order_line = i + 1  # Convert to 1-based line numbers
++    elif 'self.generate_added_indexes()' in line:
++        add_index_line = i + 1
++
++print(f"generate_altered_order_with_respect_to() is at line: {alter_order_line}")
++print(f"generate_added_indexes() is at line: {add_index_line}")
++
++if alter_order_line and add_index_line:
++    if alter_order_line < add_index_line:
++        print("SUCCESS: AlterOrderWithRespectTo operations will be generated before AddIndex operations")
++        print("This fixes the issue where indexes referencing _order field fail because the field doesn't exist yet.")
++        exit(0)
++    else:
++        print("FAILURE: The operations are still in the wrong order")
++        exit(1)
++else:
++    print("Could not find both method calls")
++    exit(1)
++
+diff --git a/simple_verification.py b/simple_verification.py
+new file mode 100644
+index 0000000000..550a2f872f
+--- /dev/null
++++ b/simple_verification.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++
++# Simple verification that the fix is in place
++with open('./django/db/migrations/autodetector.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the lines with the generation methods
++alter_order_line = None
++add_index_line = None
++
++for i, line in enumerate(lines):
++    if 'self.generate_altered_order_with_respect_to()' in line:
++        alter_order_line = i + 1  # Convert to 1-based line numbers
++    elif 'self.generate_added_indexes()' in line:
++        add_index_line = i + 1
++
++print(f"generate_altered_order_with_respect_to() is at line: {alter_order_line}")
++print(f"generate_added_indexes() is at line: {add_index_line}")
++
++if alter_order_line and add_index_line:
++    if alter_order_line < add_index_line:
++        print("✅ SUCCESS: AlterOrderWithRespectTo operations will be generated before AddIndex operations")
++        print("This should fix the issue where indexes referencing _order field fail because the field doesn't exist yet.")
++    else:
++        print("❌ FAILURE: The operations are still in the wrong order")
++else:
++    print("❌ Could not find both method calls")
++
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..7cc3528723
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ProjectState
++
++# Create test models
++class Look(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class LookImage(models.Model):
++    look = models.ForeignKey(Look, on_delete=models.CASCADE, related_name='images')
++    image_url = models.URLField(blank=True, max_length=10000, null=True)
++    created_at = models.DateTimeField(auto_now_add=True)
++    updated_at = models.DateTimeField(auto_now=True)
++    
++    class Meta:
++        app_label = 'test_app'
++        order_with_respect_to = 'look'
++        indexes = [
++            models.Index(fields=['look', '_order']),
++            models.Index(fields=['created_at']),
++        ]
++
++# Create project states to simulate the migration scenario
++from_state = ProjectState()
++from_state.add_model(Look._meta)
++
++# Add LookImage without order_with_respect_to first
++class LookImageWithoutOrder(models.Model):
++    look = models.ForeignKey(Look, on_delete=models.CASCADE, related_name='images')
++    image_url = models.URLField(blank=True, max_length=10000, null=True)
++    created_at = models.DateTimeField(auto_now_add=True)
++    updated_at = models.DateTimeField(auto_now=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++from_state.add_model(LookImageWithoutOrder._meta)
++
++to_state = ProjectState()
++to_state.add_model(Look._meta)
++to_state.add_model(LookImage._meta)
++
++# Generate migrations
++autodetector = MigrationAutodetector(from_state, to_state)
++changes = autodetector.changes(graph=None)
++
++print("Generated migration operations:")
++for app_label, migrations in changes.items():
++    for migration in migrations:
++        print(f"\nMigration: {migration.name}")
++        for i, operation in enumerate(migration.operations):
++            print(f"  {i}: {operation.__class__.__name__}")
++            if hasattr(operation, 'order_with_respect_to'):
++                print(f"     order_with_respect_to: {operation.order_with_respect_to}")
++            if hasattr(operation, 'index') and hasattr(operation.index, 'fields'):
++                print(f"     index fields: {operation.index.fields}")
++
++# Check if AlterOrderWithRespectTo comes before AddIndex operations that reference _order
++alter_order_pos = None
++add_index_order_pos = None
++
++for app_label, migrations in changes.items():
++    for migration in migrations:
++        for i, operation in enumerate(migration.operations):
++            if operation.__class__.__name__ == 'AlterOrderWithRespectTo':
++                alter_order_pos = i
++            elif (operation.__class__.__name__ == 'AddIndex' and 
++                  hasattr(operation, 'index') and 
++                  hasattr(operation.index, 'fields') and
++                  '_order' in operation.index.fields):
++                add_index_order_pos = i
++
++if alter_order_pos is not None and add_index_order_pos is not None:
++    if alter_order_pos < add_index_order_pos:
++        print(f"\n✅ SUCCESS: AlterOrderWithRespectTo (pos {alter_order_pos}) comes before AddIndex with _order (pos {add_index_order_pos})")
++    else:
++        print(f"\n❌ FAILURE: AlterOrderWithRespectTo (pos {alter_order_pos}) comes after AddIndex with _order (pos {add_index_order_pos})")
++else:
++    print(f"\n⚠️  Could not find both operations: AlterOrderWithRespectTo at {alter_order_pos}, AddIndex with _order at {add_index_order_pos}")
++

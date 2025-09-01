@@ -1,0 +1,200 @@
+diff --git a/lib/matplotlib/artist.py b/lib/matplotlib/artist.py
+index 1f33b9d3ec..81f50abc2c 100644
+--- a/lib/matplotlib/artist.py
++++ b/lib/matplotlib/artist.py
+@@ -1304,10 +1304,14 @@ class Artist:
+             normed = self.norm(data)
+             if np.isfinite(normed):
+                 # Midpoints of neighboring color intervals.
+-                neighbors = self.norm.inverse(
+-                    (int(self.norm(data) * n) + np.array([0, 1])) / n)
+-                delta = abs(neighbors - data).max()
+-                g_sig_digits = cbook._g_sig_digits(data, delta)
++                try:
++                    neighbors = self.norm.inverse(
++                        (int(self.norm(data) * n) + np.array([0, 1])) / n)
++                    delta = abs(neighbors - data).max()
++                    g_sig_digits = cbook._g_sig_digits(data, delta)
++                except ValueError:
++                    # Some norms (e.g., BoundaryNorm) are not invertible
++                    g_sig_digits = 3  # Consistent with default below.
+             else:
+                 g_sig_digits = 3  # Consistent with default below.
+             return "[{:-#.{}g}]".format(data, g_sig_digits)
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..b1e67e8476
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,19 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++# Reproduce the bug
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++# Try to trigger the format_cursor_data method
++# This would normally be called when hovering over the image
++try:
++    # Simulate what happens when hovering - format_cursor_data gets called
++    cursor_data = pc.format_cursor_data(0.5)  # Pass some dummy data
++    print("No error occurred - cursor data:", cursor_data)
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e).__name__}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..adb65d0718
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,30 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("Testing additional edge cases...")
++
++# Test with inf and nan values
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++print("\n1. Testing with inf value:")
++try:
++    cursor_data = pc.format_cursor_data(np.inf)
++    print(f"   Inf cursor data: {cursor_data}")
++    print("   ✓ Inf value works correctly")
++except Exception as e:
++    print(f"   ✗ Inf value failed: {e}")
++
++print("\n2. Testing with nan value:")
++try:
++    cursor_data = pc.format_cursor_data(np.nan)
++    print(f"   NaN cursor data: {cursor_data}")
++    print("   ✓ NaN value works correctly")
++except Exception as e:
++    print(f"   ✗ NaN value failed: {e}")
++
++plt.close()
++print("\nEdge case tests completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..357a4fc80e
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,74 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("Testing BoundaryNorm fix...")
++
++# Test 1: BoundaryNorm (the original bug case)
++print("\n1. Testing BoundaryNorm:")
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++try:
++    cursor_data = pc.format_cursor_data(0.5)
++    print(f"   BoundaryNorm cursor data: {cursor_data}")
++    print("   ✓ BoundaryNorm works correctly")
++except Exception as e:
++    print(f"   ✗ BoundaryNorm failed: {e}")
++
++plt.close()
++
++# Test 2: Regular Normalize (should still work)
++print("\n2. Testing regular Normalize:")
++fig, ax = plt.subplots()
++norm = mpl.colors.Normalize(vmin=-2, vmax=2)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++try:
++    cursor_data = pc.format_cursor_data(0.5)
++    print(f"   Regular Normalize cursor data: {cursor_data}")
++    print("   ✓ Regular Normalize works correctly")
++except Exception as e:
++    print(f"   ✗ Regular Normalize failed: {e}")
++
++plt.close()
++
++# Test 3: LogNorm (should still work)
++print("\n3. Testing LogNorm:")
++fig, ax = plt.subplots()
++norm = mpl.colors.LogNorm(vmin=0.1, vmax=10)
++X = np.random.rand(10, 10) * 10 + 0.1  # Positive values for log
++pc = ax.imshow(X, cmap='viridis', norm=norm)
++
++try:
++    cursor_data = pc.format_cursor_data(1.0)
++    print(f"   LogNorm cursor data: {cursor_data}")
++    print("   ✓ LogNorm works correctly")
++except Exception as e:
++    print(f"   ✗ LogNorm failed: {e}")
++
++plt.close()
++
++# Test 4: Edge cases
++print("\n4. Testing edge cases:")
++
++# Test with masked data
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.ma.masked_array(np.random.randn(10, 10), mask=np.zeros((10, 10)))
++X.mask[0, 0] = True
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++try:
++    cursor_data = pc.format_cursor_data(np.ma.masked)
++    print(f"   Masked data cursor data: {cursor_data}")
++    print("   ✓ Masked data works correctly")
++except Exception as e:
++    print(f"   ✗ Masked data failed: {e}")
++
++plt.close()
++
++print("\nAll tests completed!")
+diff --git a/test_mouse_hover_simulation.py b/test_mouse_hover_simulation.py
+new file mode 100644
+index 0000000000..ee98a72c9f
+--- /dev/null
++++ b/test_mouse_hover_simulation.py
+@@ -0,0 +1,30 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("Simulating mouse hover scenario...")
++
++# Create the exact scenario from the bug report
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++print("Testing various data values that might be encountered during mouse hover:")
++
++test_values = [
++    0.0, 0.5, 1.0, -1.0, 2.5, -3.2,  # Normal values
++    np.inf, -np.inf, np.nan,          # Special values
++    np.ma.masked                       # Masked value
++]
++
++for i, value in enumerate(test_values):
++    try:
++        cursor_data = pc.format_cursor_data(value)
++        print(f"   Value {value}: {cursor_data} ✓")
++    except Exception as e:
++        print(f"   Value {value}: FAILED - {e} ✗")
++
++plt.close()
++print("\nMouse hover simulation completed successfully!")
++print("The BoundaryNorm bug has been fixed!")

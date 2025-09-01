@@ -1,0 +1,93 @@
+diff --git a/django/core/checks/templates.py b/django/core/checks/templates.py
+index 5214276987..31fa545dfa 100644
+--- a/django/core/checks/templates.py
++++ b/django/core/checks/templates.py
+@@ -52,13 +52,18 @@ def check_for_template_tags_with_the_same_name(app_configs, **kwargs):
+     errors = []
+     libraries = defaultdict(list)
+ 
++    # First, collect custom libraries from TEMPLATES settings
++    custom_library_paths = set()
+     for conf in settings.TEMPLATES:
+         custom_libraries = conf.get("OPTIONS", {}).get("libraries", {})
+         for module_name, module_path in custom_libraries.items():
+             libraries[module_name].append(module_path)
++            custom_library_paths.add(module_path)
+ 
++    # Then, collect template tag modules from apps, but skip those already in custom libraries
+     for module_name, module_path in get_template_tag_modules():
+-        libraries[module_name].append(module_path)
++        if module_path not in custom_library_paths:
++            libraries[module_name].append(module_path)
+ 
+     for library_name, items in libraries.items():
+         if len(items) > 1:
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..11868f5542
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the tests directory to Python path
++sys.path.insert(0, './tests')
++
++# Test case 1: Same module in custom libraries and auto-discovery (should NOT error)
++print("=== Test Case 1: Same module in custom libraries and auto-discovery ===")
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'check_framework.template_test_apps.same_tags_app_1',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'OPTIONS': {
++                'libraries': {
++                    'same_tags': 'check_framework.template_test_apps.same_tags_app_1.templatetags.same_tags',
++                },
++            },
++        },
++    ]
++)
++
++django.setup()
++
++from django.core.checks.templates import check_for_template_tags_with_the_same_name
++
++errors = check_for_template_tags_with_the_same_name(None)
++print(f"Errors found: {len(errors)}")
++for error in errors:
++    print(f"  {error.id}: {error.msg}")
++
++# Reset Django for next test
++from django.apps import apps
++apps.app_configs = {}
++apps.apps_ready = apps.models_ready = apps.loading = apps.ready = False
++apps._lock = threading.RLock()
++
++# Test case 2: Different modules with same name (should error)
++print("\n=== Test Case 2: Different modules with same name ===")
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'check_framework.template_test_apps.same_tags_app_1',
++        'check_framework.template_test_apps.same_tags_app_2',
++    ],
++    TEMPLATES=[
++        {
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        },
++    ]
++)
++
++django.setup()
++
++errors = check_for_template_tags_with_the_same_name(None)
++print(f"Errors found: {len(errors)}")
++for error in errors:
++    print(f"  {error.id}: {error.msg}")

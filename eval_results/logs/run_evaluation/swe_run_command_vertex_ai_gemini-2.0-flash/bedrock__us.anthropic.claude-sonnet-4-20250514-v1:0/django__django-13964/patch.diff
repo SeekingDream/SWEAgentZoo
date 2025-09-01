@@ -1,0 +1,671 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..0602708859
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,197 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, transaction, connection
++
++# Define models for comprehensive testing
++class Product(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    name = models.CharField(max_length=100, default="")
++    
++    class Meta:
++        app_label = '__main__'
++
++class Order(models.Model):
++    product = models.ForeignKey(Product, on_delete=models.CASCADE)
++    quantity = models.IntegerField(default=1)
++    
++    class Meta:
++        app_label = '__main__'
++
++class AutoPKModel(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class OrderWithAutoPK(models.Model):
++    item = models.ForeignKey(AutoPKModel, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++cursor = connection.cursor()
++
++cursor.execute('''
++    CREATE TABLE __main___product (
++        sku VARCHAR(50) PRIMARY KEY,
++        name VARCHAR(100)
++    )
++''')
++
++cursor.execute('''
++    CREATE TABLE __main___order (
++        id INTEGER PRIMARY KEY AUTOINCREMENT,
++        product_id VARCHAR(50) REFERENCES __main___product(sku),
++        quantity INTEGER
++    )
++''')
++
++cursor.execute('''
++    CREATE TABLE __main___autopkmodel (
++        id INTEGER PRIMARY KEY AUTOINCREMENT,
++        name VARCHAR(50)
++    )
++''')
++
++cursor.execute('''
++    CREATE TABLE __main___orderwithautopk (
++        id INTEGER PRIMARY KEY AUTOINCREMENT,
++        item_id INTEGER REFERENCES __main___autopkmodel(id)
++    )
++''')
++
++print("Running comprehensive tests...")
++
++# Test 1: Original issue - non-auto primary key set after assignment
++print("\n=== Test 1: Non-auto PK set after assignment (original issue) ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product()
++        order.product.sku = "laptop-123"
++        order.product.name = "Gaming Laptop"
++        order.product.save()
++        order.save()
++        
++        saved_order = Order.objects.get(id=order.id)
++        assert saved_order.product_id == "laptop-123"
++        assert saved_order.product.name == "Gaming Laptop"
++        print("✅ FIXED: Non-auto PK set after assignment works correctly")
++        
++except Exception as e:
++    print(f"❌ FAILED: {e}")
++
++# Clear data
++cursor.execute('DELETE FROM __main___order')
++cursor.execute('DELETE FROM __main___product')
++
++# Test 2: Traditional case - non-auto primary key set before assignment
++print("\n=== Test 2: Non-auto PK set before assignment (should still work) ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product(sku="mouse-456", name="Wireless Mouse")
++        order.product.save()
++        order.save()
++        
++        saved_order = Order.objects.get(id=order.id)
++        assert saved_order.product_id == "mouse-456"
++        assert saved_order.product.name == "Wireless Mouse"
++        print("✅ PASS: Non-auto PK set before assignment still works")
++        
++except Exception as e:
++    print(f"❌ FAILED: {e}")
++
++# Clear data
++cursor.execute('DELETE FROM __main___order')
++cursor.execute('DELETE FROM __main___product')
++
++# Test 3: Auto-incrementing primary key (should not be affected)
++print("\n=== Test 3: Auto-incrementing PK (should not be affected) ===")
++try:
++    with transaction.atomic():
++        order = OrderWithAutoPK()
++        order.item = AutoPKModel(name="Test Item")
++        order.item.save()  # This will assign an auto-generated PK
++        order.save()
++        
++        saved_order = OrderWithAutoPK.objects.get(id=order.id)
++        assert saved_order.item_id == order.item.id
++        assert saved_order.item.name == "Test Item"
++        print("✅ PASS: Auto-incrementing PK behavior unchanged")
++        
++except Exception as e:
++    print(f"❌ FAILED: {e}")
++
++# Clear data
++cursor.execute('DELETE FROM __main___orderwithautopk')
++cursor.execute('DELETE FROM __main___autopkmodel')
++
++# Test 4: Multiple primary key changes
++print("\n=== Test 4: Multiple PK changes before save ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product()
++        order.product.sku = "temp-123"
++        order.product.sku = "final-456"  # Change again
++        order.product.name = "Final Product"
++        order.product.save()
++        order.save()
++        
++        saved_order = Order.objects.get(id=order.id)
++        assert saved_order.product_id == "final-456"
++        assert saved_order.product.name == "Final Product"
++        print("✅ PASS: Multiple PK changes handled correctly")
++        
++except Exception as e:
++    print(f"❌ FAILED: {e}")
++
++# Clear data
++cursor.execute('DELETE FROM __main___order')
++cursor.execute('DELETE FROM __main___product')
++
++# Test 5: Existing saved object reassignment
++print("\n=== Test 5: Reassigning to existing saved object ===")
++try:
++    with transaction.atomic():
++        # Create and save a product first
++        existing_product = Product(sku="existing-789", name="Existing Product")
++        existing_product.save()
++        
++        # Create order and assign the existing product
++        order = Order()
++        order.product = existing_product
++        order.save()
++        
++        saved_order = Order.objects.get(id=order.id)
++        assert saved_order.product_id == "existing-789"
++        assert saved_order.product.name == "Existing Product"
++        print("✅ PASS: Reassigning to existing saved object works")
++        
++except Exception as e:
++    print(f"❌ FAILED: {e}")
++
++print("\nAll comprehensive tests completed!")
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index 2428218696..1daed82179 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -933,7 +933,7 @@ class Model(metaclass=ModelBase):
+                         "%s() prohibited to prevent data loss due to unsaved "
+                         "related object '%s'." % (operation_name, field.name)
+                     )
+-                elif getattr(self, field.attname) is None:
++                elif getattr(self, field.attname) != obj.pk:
+                     # Use pk from related object if it has been saved after
+                     # an assignment.
+                     setattr(self, field.attname, obj.pk)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..a5c730f84a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,116 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, transaction, connection
++
++# Define models
++class Product(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Order(models.Model):
++    product = models.ForeignKey(Product, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables manually
++cursor = connection.cursor()
++
++# Create Product table
++cursor.execute('''
++    CREATE TABLE __main___product (
++        sku VARCHAR(50) PRIMARY KEY
++    )
++''')
++
++# Create Order table
++cursor.execute('''
++    CREATE TABLE __main___order (
++        id INTEGER PRIMARY KEY AUTOINCREMENT,
++        product_id VARCHAR(50) REFERENCES __main___product(sku)
++    )
++''')
++
++print("Testing the issue...")
++
++# Test case 1: The problematic case
++print("\n=== Test Case 1: Setting primary key after assignment (problematic) ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product()
++        print(f"Before setting sku - order.product_id: '{order.product_id}'")
++        order.product.sku = "foo"
++        print(f"After setting sku - order.product_id: '{order.product_id}'")
++        order.product.save()
++        print(f"After product.save() - order.product_id: '{order.product_id}'")
++        order.save()
++        print(f"After order.save() - order.product_id: '{order.product_id}'")
++        
++        # Check what's in the database
++        empty_product_orders = Order.objects.filter(product_id="")
++        matching_orders = Order.objects.filter(product=order.product)
++        
++        print(f"Orders with empty product_id: {empty_product_orders.count()}")
++        print(f"Orders matching the product: {matching_orders.count()}")
++        
++        if empty_product_orders.exists():
++            print("❌ ISSUE CONFIRMED: Order has empty product_id instead of 'foo'")
++        else:
++            print("✅ No issue found")
++            
++except Exception as e:
++    print(f"Transaction failed with error: {e}")
++
++# Clear data for next test
++cursor.execute('DELETE FROM __main___order')
++cursor.execute('DELETE FROM __main___product')
++
++# Test case 2: The working case
++print("\n=== Test Case 2: Setting primary key before assignment (working) ===")
++try:
++    with transaction.atomic():
++        order2 = Order()
++        order2.product = Product(sku="bar")
++        print(f"After assignment with sku - order2.product_id: '{order2.product_id}'")
++        order2.product.save()
++        print(f"After product.save() - order2.product_id: '{order2.product_id}'")
++        order2.save()
++        print(f"After order.save() - order2.product_id: '{order2.product_id}'")
++        
++        # Check what's in the database
++        matching_orders = Order.objects.filter(product=order2.product)
++        print(f"Orders matching the product: {matching_orders.count()}")
++        
++        if matching_orders.exists():
++            print("✅ This case works correctly")
++        else:
++            print("❌ Unexpected: This case should work")
++            
++except Exception as e:
++    print(f"Transaction failed with error: {e}")
++
++print("\nTest completed.")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..5a44227cba
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,137 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, transaction, connection
++
++# Define models
++class Product(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Order(models.Model):
++    product = models.ForeignKey(Product, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Category(models.Model):
++    name = models.CharField(primary_key=True, max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProductWithCategory(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE, null=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables manually
++cursor = connection.cursor()
++
++cursor.execute('''
++    CREATE TABLE __main___product (
++        sku VARCHAR(50) PRIMARY KEY
++    )
++''')
++
++cursor.execute('''
++    CREATE TABLE __main___order (
++        id INTEGER PRIMARY KEY AUTOINCREMENT,
++        product_id VARCHAR(50) REFERENCES __main___product(sku)
++    )
++''')
++
++cursor.execute('''
++    CREATE TABLE __main___category (
++        name VARCHAR(50) PRIMARY KEY
++    )
++''')
++
++cursor.execute('''
++    CREATE TABLE __main___productwithcategory (
++        sku VARCHAR(50) PRIMARY KEY,
++        category_id VARCHAR(50) REFERENCES __main___category(name)
++    )
++''')
++
++print("Testing edge cases...")
++
++# Test case 1: Multiple changes to the primary key
++print("\n=== Test Case 1: Multiple changes to primary key ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product()
++        order.product.sku = "first"
++        order.product.sku = "second"  # Change it again
++        order.product.save()
++        order.save()
++        
++        assert Order.objects.filter(product_id="second").exists()
++        print("✅ Multiple primary key changes handled correctly")
++        
++except Exception as e:
++    print(f"❌ Failed: {e}")
++
++# Clear data
++cursor.execute('DELETE FROM __main___order')
++cursor.execute('DELETE FROM __main___product')
++
++# Test case 2: Nullable foreign key
++print("\n=== Test Case 2: Nullable foreign key ===")
++try:
++    with transaction.atomic():
++        product = ProductWithCategory()
++        product.sku = "test-product"
++        product.category = Category()
++        product.category.name = "electronics"
++        product.category.save()
++        product.save()
++        
++        assert ProductWithCategory.objects.filter(category_id="electronics").exists()
++        print("✅ Nullable foreign key handled correctly")
++        
++except Exception as e:
++    print(f"❌ Failed: {e}")
++
++# Test case 3: Setting to None after assignment
++print("\n=== Test Case 3: Setting foreign key to None ===")
++try:
++    with transaction.atomic():
++        product = ProductWithCategory()
++        product.sku = "test-product-2"
++        product.category = Category(name="books")
++        product.category = None  # Set to None
++        product.save()
++        
++        assert ProductWithCategory.objects.filter(sku="test-product-2", category_id__isnull=True).exists()
++        print("✅ Setting foreign key to None handled correctly")
++        
++except Exception as e:
++    print(f"❌ Failed: {e}")
++
++print("\nEdge case testing completed.")
+diff --git a/test_none_case.py b/test_none_case.py
+new file mode 100644
+index 0000000000..2eab383aca
+--- /dev/null
++++ b/test_none_case.py
+@@ -0,0 +1,76 @@
++import os
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, transaction, connection
++
++class Product(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Order(models.Model):
++    product = models.ForeignKey(Product, on_delete=models.CASCADE, null=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++cursor = connection.cursor()
++
++cursor.execute('''
++    CREATE TABLE __main___product (
++        sku VARCHAR(50) PRIMARY KEY
++    )
++''')
++
++cursor.execute('''
++    CREATE TABLE __main___order (
++        id INTEGER PRIMARY KEY AUTOINCREMENT,
++        product_id VARCHAR(50) REFERENCES __main___product(sku)
++    )
++''')
++
++print("Testing None case...")
++
++# Test: Initially None foreign key field
++print("\n=== Test: Initially None foreign key (original behavior) ===")
++try:
++    with transaction.atomic():
++        order = Order()  # product is None initially
++        assert order.product is None
++        assert order.product_id is None
++        
++        # Later assign a product
++        product = Product(sku="test-product")
++        product.save()
++        order.product = product
++        order.save()
++        
++        saved_order = Order.objects.get(id=order.id)
++        assert saved_order.product_id == "test-product"
++        print("✅ PASS: None to assigned object transition works")
++        
++except Exception as e:
++    print(f"❌ FAILED: {e}")
++
++print("\nNone case test completed!")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..19b748c873
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,102 @@
++import os
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, transaction, connection
++
++# Exact models from PR description
++class Product(models.Model):
++    sku = models.CharField(primary_key=True, max_length=50)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Order(models.Model):
++    product = models.ForeignKey(Product, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++cursor = connection.cursor()
++
++cursor.execute('''
++    CREATE TABLE __main___product (
++        sku VARCHAR(50) PRIMARY KEY
++    )
++''')
++
++cursor.execute('''
++    CREATE TABLE __main___order (
++        id INTEGER PRIMARY KEY AUTOINCREMENT,
++        product_id VARCHAR(50) REFERENCES __main___product(sku)
++    )
++''')
++
++print("Testing exact PR scenario...")
++
++# Exact test case from PR description - should now work
++print("\n=== PR Test Case 1: The problematic case (should now work) ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product()
++        order.product.sku = "foo"
++        order.product.save()
++        order.save()
++        
++        # These assertions should now both pass
++        empty_orders = Order.objects.filter(product_id="").exists()
++        matching_orders = Order.objects.filter(product=order.product).exists()
++        
++        assert not empty_orders, "Should not have orders with empty product_id"
++        assert matching_orders, "Should have orders matching the product"
++        
++        print("✅ FIXED: Problematic case now works correctly!")
++        print(f"   - No orders with empty product_id: {not empty_orders}")
++        print(f"   - Orders matching product exist: {matching_orders}")
++        
++except Exception as e:
++    print(f"❌ FAILED: {e}")
++
++# Clear data
++cursor.execute('DELETE FROM __main___order')
++cursor.execute('DELETE FROM __main___product')
++
++# Exact test case from PR description - should still work
++print("\n=== PR Test Case 2: The working case (should still work) ===")
++try:
++    with transaction.atomic():
++        order = Order()
++        order.product = Product(sku="foo")
++        order.product.save()
++        order.save()
++        
++        matching_orders = Order.objects.filter(product=order.product).exists()
++        assert matching_orders, "Should have orders matching the product"
++        
++        print("✅ PASS: Working case still works correctly!")
++        print(f"   - Orders matching product exist: {matching_orders}")
++        
++except Exception as e:
++    print(f"❌ FAILED: {e}")
++
++print("\nPR scenario test completed!")

@@ -1,0 +1,478 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 9ce46e3f73..e0e9063295 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -976,6 +976,38 @@ class CharField(Field):
+                 )
+             ]
+         else:
++            # Check if any choice values exceed max_length
++            if self.choices:
++                def get_choice_values(choices):
++                    """Extract all choice values from choices (handling nested groups)."""
++                    values = []
++                    for choice in choices:
++                        if isinstance(choice, (list, tuple)) and len(choice) == 2:
++                            # Check if this is a group (first element is string, second is list/tuple)
++                            if isinstance(choice[1], (list, tuple)):
++                                # This is a group: (group_name, [(value, display), ...])
++                                values.extend(get_choice_values(choice[1]))
++                            else:
++                                # This is a regular choice: (value, display)
++                                values.append(choice[0])
++                        else:
++                            # Handle edge case of single values
++                            values.append(choice)
++                    return values
++
++                choice_values = get_choice_values(self.choices)
++                for value in choice_values:
++                    if isinstance(value, str) and len(value) > self.max_length:
++                        return [
++                            checks.Error(
++                                "Choice value '%s' (length %d) exceeds max_length (%d)." % (
++                                    value, len(value), self.max_length
++                                ),
++                                hint="Increase max_length or use shorter choice values.",
++                                obj=self,
++                                id='fields.E122',
++                            )
++                        ]
+             return []
+ 
+     def cast_db_type(self, connection):
+diff --git a/test_char_field_subclasses.py b/test_char_field_subclasses.py
+new file mode 100644
+index 0000000000..296f9417a6
+--- /dev/null
++++ b/test_char_field_subclasses.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class TestModel(models.Model):
++    # EmailField - should validate (inherits from CharField)
++    email_field = models.EmailField(
++        max_length=10,
++        choices=[('short@x.com', 'Short Email'), ('very_long_email@example.com', 'Long Email')],
++    )
++    
++    # SlugField - should validate (inherits from CharField)
++    slug_field = models.SlugField(
++        max_length=8,
++        choices=[('short', 'Short Slug'), ('very-long-slug', 'Long Slug')],
++    )
++    
++    # URLField - should validate (inherits from CharField)
++    url_field = models.URLField(
++        max_length=15,
++        choices=[('http://x.com', 'Short URL'), ('http://very-long-domain.com', 'Long URL')],
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test all fields
++fields_to_test = ['email_field', 'slug_field', 'url_field']
++
++for field_name in fields_to_test:
++    field = TestModel._meta.get_field(field_name)
++    errors = field.check()
++    print(f"\n{field_name} ({field.__class__.__name__}):")
++    print(f"  max_length: {field.max_length}")
++    print(f"  choices: {field.choices}")
++    print(f"  errors: {len(errors)}")
++    for error in errors:
++        print(f"    - {error}")
+diff --git a/test_comprehensive_choices.py b/test_comprehensive_choices.py
+new file mode 100644
+index 0000000000..915d882f88
+--- /dev/null
++++ b/test_comprehensive_choices.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class TestModel(models.Model):
++    # Test 1: Regular choices - should pass
++    status_ok = models.CharField(
++        max_length=10,
++        choices=[
++            ('short', 'Short'),
++            ('medium', 'Medium'),
++        ]
++    )
++    
++    # Test 2: Regular choices - should fail
++    status_fail = models.CharField(
++        max_length=5,
++        choices=[
++            ('short', 'Short'),
++            ('very_long_choice', 'Very Long'),
++        ]
++    )
++    
++    # Test 3: Grouped choices - should fail
++    category = models.CharField(
++        max_length=8,
++        choices=[
++            ('Group 1', [
++                ('option1', 'Option 1'),
++                ('very_long_option', 'Very Long Option'),
++            ]),
++            ('Group 2', [
++                ('option2', 'Option 2'),
++            ]),
++        ]
++    )
++    
++    # Test 4: No choices - should pass
++    no_choices = models.CharField(max_length=5)
++    
++    # Test 5: Integer choices - should pass (not strings)
++    int_choices = models.CharField(
++        max_length=2,
++        choices=[
++            (1, 'One'),
++            (2, 'Two'),
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test all fields
++fields_to_test = ['status_ok', 'status_fail', 'category', 'no_choices', 'int_choices']
++
++for field_name in fields_to_test:
++    field = TestModel._meta.get_field(field_name)
++    errors = field.check()
++    print(f"\n{field_name}:")
++    print(f"  max_length: {field.max_length}")
++    print(f"  choices: {field.choices}")
++    print(f"  errors: {len(errors)}")
++    for error in errors:
++        print(f"    - {error}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..7d3f2cbb7a
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class TestModel(models.Model):
++    # Test 1: Empty choices
++    empty_choices = models.CharField(
++        max_length=5,
++        choices=[]
++    )
++    
++    # Test 2: Choice value exactly at max_length (should pass)
++    exact_length = models.CharField(
++        max_length=5,
++        choices=[
++            ('12345', 'Exactly 5 chars'),
++        ]
++    )
++    
++    # Test 3: Choice value one char over max_length (should fail)
++    one_over = models.CharField(
++        max_length=5,
++        choices=[
++            ('123456', 'Six chars'),
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test all fields
++fields_to_test = ['empty_choices', 'exact_length', 'one_over']
++
++for field_name in fields_to_test:
++    field = TestModel._meta.get_field(field_name)
++    errors = field.check()
++    print(f"\n{field_name}:")
++    print(f"  max_length: {field.max_length}")
++    print(f"  choices: {field.choices}")
++    print(f"  errors: {len(errors)}")
++    for error in errors:
++        print(f"    - {error}")
+diff --git a/test_field_types.py b/test_field_types.py
+new file mode 100644
+index 0000000000..4d18a2f8db
+--- /dev/null
++++ b/test_field_types.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class TestModel(models.Model):
++    # CharField - should validate
++    char_field = models.CharField(
++        max_length=5,
++        choices=[('toolong', 'Too Long')],
++    )
++    
++    # IntegerField - should not validate (no max_length)
++    int_field = models.IntegerField(
++        choices=[(1, 'One'), (2, 'Two')],
++    )
++    
++    # TextField - should not validate (no max_length)
++    text_field = models.TextField(
++        choices=[('very_long_text_value', 'Long Text')],
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test all fields
++fields_to_test = ['char_field', 'int_field', 'text_field']
++
++for field_name in fields_to_test:
++    field = TestModel._meta.get_field(field_name)
++    errors = field.check()
++    print(f"\n{field_name} ({field.__class__.__name__}):")
++    print(f"  max_length: {getattr(field, 'max_length', 'N/A')}")
++    print(f"  choices: {field.choices}")
++    print(f"  errors: {len(errors)}")
++    for error in errors:
++        print(f"    - {error}")
+diff --git a/test_final_validation.py b/test_final_validation.py
+new file mode 100644
+index 0000000000..ae49c81ba9
+--- /dev/null
++++ b/test_final_validation.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++print("=== Final Validation Test ===")
++print("Testing the PR requirement: 'Add check to ensure max_length fits longest choice'")
++print()
++
++class TestModel(models.Model):
++    # This is the exact scenario described in the PR - should catch the error
++    # before attempting to save a record
++    status = models.CharField(
++        max_length=5,
++        choices=[
++            ('active', 'Active'),
++            ('inactive', 'Inactive'),  # 8 chars > 5 max_length
++            ('pending_approval', 'Pending Approval'),  # 16 chars > 5 max_length
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Run the check
++field = TestModel._meta.get_field('status')
++errors = field.check()
++
++print(f"Field: {field.name}")
++print(f"Type: {field.__class__.__name__}")
++print(f"max_length: {field.max_length}")
++print(f"choices: {field.choices}")
++print()
++
++if errors:
++    print("SUCCESS: Validation caught the issue!")
++    print(f"Number of errors: {len(errors)}")
++    for i, error in enumerate(errors, 1):
++        print(f"  Error {i}: {error}")
++    print()
++    print("This prevents the mistake from going unnoticed until save time.")
++else:
++    print("FAILURE: No validation errors found!")
++
++print()
++print("=== Testing choice value lengths ===")
++for value, display in field.choices:
++    status = "TOO LONG" if len(value) > field.max_length else "OK"
++    print(f"  '{value}' (length: {len(value)}) - {status}")
+diff --git a/test_max_length_choices.py b/test_max_length_choices.py
+new file mode 100644
+index 0000000000..fbc1fa1646
+--- /dev/null
++++ b/test_max_length_choices.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the max_length vs choices issue
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import checks
++
++# Test case: CharField with max_length=5 but choices containing longer values
++class TestModel(models.Model):
++    # This should trigger an error - max_length=5 but 'very_long_choice' is 16 chars
++    status = models.CharField(
++        max_length=5,
++        choices=[
++            ('short', 'Short Choice'),
++            ('very_long_choice', 'Very Long Choice'),
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Run system checks
++print("Running system checks...")
++errors = TestModel._meta.get_field('status').check()
++print(f"Current errors found: {len(errors)}")
++for error in errors:
++    print(f"  - {error}")
++
++print("\nTesting choice values:")
++for choice_value, choice_display in TestModel._meta.get_field('status').choices:
++    print(f"  '{choice_value}' (length: {len(choice_value)})")
++
++print(f"\nmax_length setting: {TestModel._meta.get_field('status').max_length}")

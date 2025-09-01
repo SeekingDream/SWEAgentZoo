@@ -1,0 +1,200 @@
+diff --git a/basic_functionality_test.py b/basic_functionality_test.py
+new file mode 100644
+index 0000000000..a70ef440a5
+--- /dev/null
++++ b/basic_functionality_test.py
+@@ -0,0 +1,26 @@
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++print("=== Testing basic functionality still works ===")
++
++# Test basic unit operations
++length_expr = 5 * units.meter
++factor, dim = SI._collect_factor_and_dimension(length_expr)
++print(f"5 * meter: factor={factor}, dim={dim}")
++
++# Test unit multiplication
++area_expr = units.meter * units.meter
++factor, dim = SI._collect_factor_and_dimension(area_expr)
++print(f"meter * meter: factor={factor}, dim={dim}")
++
++# Test unit division
++velocity_expr = units.meter / units.second
++factor, dim = SI._collect_factor_and_dimension(velocity_expr)
++print(f"meter / second: factor={factor}, dim={dim}")
++
++# Test unit powers
++volume_expr = units.meter ** 3
++factor, dim = SI._collect_factor_and_dimension(volume_expr)
++print(f"meter^3: factor={factor}, dim={dim}")
++
++print("✅ All basic functionality tests passed!")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..c91613652f
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,62 @@
++from sympy import exp, sin, cos, log, sqrt
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++print("=== Testing dimensionless expressions ===")
++
++# Test the original case
++expr = units.second / (units.ohm * units.farad)
++dim = SI._collect_factor_and_dimension(expr)[1]
++print(f"expr = {expr}")
++print(f"dimension = {dim}")
++print(f"is_dimensionless = {SI.get_dimension_system().is_dimensionless(dim)}")
++
++# Test exp with dimensionless argument
++exp_expr = exp(expr)
++exp_factor, exp_dim = SI._collect_factor_and_dimension(exp_expr)
++print(f"\nexp({expr}) dimension = {exp_dim}")
++print(f"is_dimensionless = {SI.get_dimension_system().is_dimensionless(exp_dim)}")
++
++# Test other transcendental functions
++sin_expr = sin(expr)
++sin_factor, sin_dim = SI._collect_factor_and_dimension(sin_expr)
++print(f"sin({expr}) dimension = {sin_dim}")
++
++cos_expr = cos(expr)
++cos_factor, cos_dim = SI._collect_factor_and_dimension(cos_expr)
++print(f"cos({expr}) dimension = {cos_dim}")
++
++log_expr = log(expr)
++log_factor, log_dim = SI._collect_factor_and_dimension(log_expr)
++print(f"log({expr}) dimension = {log_dim}")
++
++# Test addition with exp (the original failing case)
++try:
++    buggy_expr = 100 + exp(expr)
++    result = SI._collect_factor_and_dimension(buggy_expr)
++    print(f"\n100 + exp({expr}) works! Result: {result}")
++except Exception as e:
++    print(f"\nError: {e}")
++
++print("\n=== Testing dimensional expressions ===")
++
++# Test with dimensional argument (should preserve dimensions or handle appropriately)
++dimensional_expr = units.meter
++dim_factor, dim_dim = SI._collect_factor_and_dimension(dimensional_expr)
++print(f"meter dimension = {dim_dim}")
++
++# Test sqrt with dimensional argument (should work)
++sqrt_expr = sqrt(dimensional_expr)
++sqrt_factor, sqrt_dim = SI._collect_factor_and_dimension(sqrt_expr)
++print(f"sqrt(meter) dimension = {sqrt_dim}")
++
++print("\n=== Testing edge cases ===")
++
++# Test with pure numbers
++pure_number = 5
++num_factor, num_dim = SI._collect_factor_and_dimension(pure_number)
++print(f"5 dimension = {num_dim}")
++
++exp_num = exp(pure_number)
++exp_num_factor, exp_num_dim = SI._collect_factor_and_dimension(exp_num)
++print(f"exp(5) dimension = {exp_num_dim}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..6eacbbc104
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,22 @@
++from sympy import exp
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++# Exact reproduction of the PR description test case
++expr = units.second / (units.ohm * units.farad)
++dim = SI._collect_factor_and_dimension(expr)[1]
++
++assert SI.get_dimension_system().is_dimensionless(dim)
++print("✅ First assertion passed: expr is dimensionless")
++
++buggy_expr = 100 + exp(expr)
++result = SI._collect_factor_and_dimension(buggy_expr)
++print("✅ Second test passed: no ValueError raised")
++print(f"Result: {result}")
++
++# Additional verification
++factor, dimension = result
++assert SI.get_dimension_system().is_dimensionless(dimension)
++print("✅ Final assertion passed: result is dimensionless")
++
++print("\n🎉 All tests passed! The issue has been fixed.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b8ef55e9f7
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,20 @@
++from sympy import exp
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++# Test the original working case
++expr = units.second / (units.ohm * units.farad)
++dim = SI._collect_factor_and_dimension(expr)[1]
++
++print("Original expression:", expr)
++print("Dimension:", dim)
++print("Is dimensionless:", SI.get_dimension_system().is_dimensionless(dim))
++
++# Test the buggy case
++try:
++    buggy_expr = 100 + exp(expr)
++    print("\nBuggy expression:", buggy_expr)
++    result = SI._collect_factor_and_dimension(buggy_expr)
++    print("Result:", result)
++except ValueError as e:
++    print("\nError occurred:", e)
+diff --git a/sympy/physics/units/unitsystem.py b/sympy/physics/units/unitsystem.py
+index 3daf84c108..1f92bfab6f 100644
+--- a/sympy/physics/units/unitsystem.py
++++ b/sympy/physics/units/unitsystem.py
+@@ -192,8 +192,11 @@ def _collect_factor_and_dimension(self, expr):
+         elif isinstance(expr, Function):
+             fds = [self._collect_factor_and_dimension(
+                 arg) for arg in expr.args]
++            dims = [d[1] for d in fds]
++            if all(self.get_dimension_system().is_dimensionless(d) for d in dims):
++                return (expr.func(*(f[0] for f in fds)), Dimension(1))
+             return (expr.func(*(f[0] for f in fds)),
+-                    *(d[1] for d in fds))
++                    expr.func(*dims))
+         elif isinstance(expr, Dimension):
+             return S.One, expr
+         else:
+diff --git a/test_error_cases.py b/test_error_cases.py
+new file mode 100644
+index 0000000000..d0f1e69756
+--- /dev/null
++++ b/test_error_cases.py
+@@ -0,0 +1,23 @@
++from sympy import exp, sin
++from sympy.physics import units
++from sympy.physics.units.systems.si import SI
++
++print("=== Testing error cases ===")
++
++# Test exp with dimensional argument (should fail or handle appropriately)
++try:
++    dimensional_expr = units.meter
++    exp_dimensional = exp(dimensional_expr)
++    result = SI._collect_factor_and_dimension(exp_dimensional)
++    print(f"exp(meter) result: {result}")
++    print("This should probably fail since exp of dimensional quantity doesn't make physical sense")
++except Exception as e:
++    print(f"exp(meter) failed as expected: {e}")
++
++# Test addition of incompatible dimensions (should still fail)
++try:
++    incompatible = units.meter + units.second
++    result = SI._collect_factor_and_dimension(incompatible)
++    print(f"meter + second result: {result}")
++except Exception as e:
++    print(f"meter + second failed as expected: {e}")

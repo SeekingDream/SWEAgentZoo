@@ -1,0 +1,331 @@
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index b3cfc6723c..f6c4b7fc2f 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -163,7 +163,7 @@ class UserChangeForm(forms.ModelForm):
+         super().__init__(*args, **kwargs)
+         password = self.fields.get("password")
+         if password:
+-            password.help_text = password.help_text.format("../password/")
++            password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")
+         user_permissions = self.fields.get("user_permissions")
+         if user_permissions:
+             user_permissions.queryset = user_permissions.queryset.select_related(
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..c569cd7248
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the UserChangeForm fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import UserChangeForm
++from unittest.mock import Mock, patch
++
++def test_different_pk_types():
++    """Test UserChangeForm with different pk types (UUID, string, etc.)."""
++    
++    test_cases = [
++        123,  # integer pk
++        "22222222-3333-4444-5555-666677778888",  # UUID string
++        "user_123",  # string pk
++    ]
++    
++    for pk_value in test_cases:
++        print(f"\nTesting with pk: {pk_value}")
++        
++        # Create a mock user instance
++        mock_user = Mock()
++        mock_user.pk = pk_value
++        mock_user._state = Mock()
++        mock_user._state.adding = False
++        
++        # Mock the model_to_dict function to avoid database queries
++        with patch('django.forms.models.model_to_dict') as mock_model_to_dict:
++            mock_model_to_dict.return_value = {}
++            
++            # Create the form with the mock instance
++            form = UserChangeForm(instance=mock_user)
++            
++            # Check the password field help_text
++            password_field = form.fields.get('password')
++            if password_field:
++                print("Password field help_text:", password_field.help_text)
++                
++                # Check if it contains the correct path with the instance pk
++                expected_path = f"../../{pk_value}/password/"
++                if expected_path in password_field.help_text:
++                    print(f"✓ SUCCESS: Correctly formatted for pk {pk_value}")
++                else:
++                    print(f"✗ FAILURE: Incorrect formatting for pk {pk_value}")
++                    return False
++            else:
++                print("✗ FAILURE: Password field not found")
++                return False
++    
++    print("\n✓ SUCCESS: All pk types handled correctly")
++    return True
++
++if __name__ == '__main__':
++    success = test_different_pk_types()
++    sys.exit(0 if success else 1)
+diff --git a/test_form_initialization.py b/test_form_initialization.py
+new file mode 100644
+index 0000000000..10f85e77f0
+--- /dev/null
++++ b/test_form_initialization.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++"""
++Test the actual UserChangeForm initialization with our fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.contrib.auth.forms import UserChangeForm
++from unittest.mock import Mock, patch
++
++def test_form_init_with_instance():
++    """Test UserChangeForm.__init__ with a mock instance."""
++    
++    # Create a mock user instance
++    mock_user = Mock()
++    mock_user.pk = 456
++    mock_user._state = Mock()
++    mock_user._state.adding = False
++    
++    # Mock the model_to_dict function to avoid database queries
++    with patch('django.forms.models.model_to_dict') as mock_model_to_dict:
++        mock_model_to_dict.return_value = {}
++        
++        # Create the form with the mock instance
++        form = UserChangeForm(instance=mock_user)
++        
++        # Check the password field help_text
++        password_field = form.fields.get('password')
++        if password_field:
++            print("Password field help_text:", password_field.help_text)
++            
++            # Check if it contains the correct path with the instance pk
++            expected_path = "../../456/password/"
++            if expected_path in password_field.help_text:
++                print("✓ SUCCESS: Form initialization correctly formats password link with instance pk")
++                return True
++            else:
++                print("✗ FAILURE: Form initialization does not contain expected path:", expected_path)
++                return False
++        else:
++            print("✗ FAILURE: Password field not found")
++            return False
++
++if __name__ == '__main__':
++    success = test_form_init_with_instance()
++    sys.exit(0 if success else 1)
+diff --git a/test_userchangeform_fix.py b/test_userchangeform_fix.py
+new file mode 100644
+index 0000000000..5e83d27374
+--- /dev/null
++++ b/test_userchangeform_fix.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the UserChangeForm fix for to_field access.
++This simulates the scenario where UserAdmin is accessed via a to_field parameter.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.contrib.auth.forms import UserChangeForm
++
++def test_userchangeform_password_link():
++    """Test that the password reset link is correctly formatted."""
++    
++    # Create a test user
++    user = User(id=123, username='testuser', email='test@example.com')
++    
++    # Create the form with the user instance
++    form = UserChangeForm(instance=user)
++    
++    # Get the password field
++    password_field = form.fields.get('password')
++    
++    if password_field:
++        print("Password field help_text:", password_field.help_text)
++        
++        # Check if the help_text contains the correct path
++        expected_path = "../../123/password/"
++        if expected_path in password_field.help_text:
++            print("✓ SUCCESS: Password reset link contains correct path:", expected_path)
++            return True
++        else:
++            print("✗ FAILURE: Password reset link does not contain expected path:", expected_path)
++            return False
++    else:
++        print("✗ FAILURE: Password field not found")
++        return False
++
++if __name__ == '__main__':
++    success = test_userchangeform_password_link()
++    sys.exit(0 if success else 1)
+diff --git a/test_userchangeform_simple.py b/test_userchangeform_simple.py
+new file mode 100644
+index 0000000000..dfc08ee40f
+--- /dev/null
++++ b/test_userchangeform_simple.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++"""
++Simple test script to verify the UserChangeForm fix for to_field access.
++This tests the help_text formatting without requiring database access.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.contrib.auth.forms import UserChangeForm
++
++def test_userchangeform_password_link():
++    """Test that the password reset link is correctly formatted."""
++    
++    # Create a mock user instance with just the necessary attributes
++    class MockUser:
++        def __init__(self, pk):
++            self.pk = pk
++            self.id = pk
++    
++    user = MockUser(pk=123)
++    
++    # Create the form with minimal data to avoid database queries
++    try:
++        # We'll create the form without an instance first to get the base help_text
++        form_class = UserChangeForm
++        password_field = form_class.base_fields['password']
++        original_help_text = password_field.help_text
++        
++        print("Original help_text template:", repr(original_help_text))
++        
++        # Now simulate what happens in __init__ with our fix
++        # The original code would do: password.help_text.format("../password/")
++        # Our fix does: password.help_text.format(f"../../{self.instance.pk}/password/")
++        
++        old_formatted = original_help_text.format("../password/")
++        new_formatted = original_help_text.format(f"../../{user.pk}/password/")
++        
++        print("Old formatted help_text:", repr(old_formatted))
++        print("New formatted help_text:", repr(new_formatted))
++        
++        # Check if the new format contains the correct path
++        expected_path = "../../123/password/"
++        if expected_path in new_formatted:
++            print("✓ SUCCESS: Password reset link contains correct path:", expected_path)
++            return True
++        else:
++            print("✗ FAILURE: Password reset link does not contain expected path:", expected_path)
++            return False
++            
++    except Exception as e:
++        print("✗ FAILURE: Exception occurred:", str(e))
++        return False
++
++if __name__ == '__main__':
++    success = test_userchangeform_password_link()
++    sys.exit(0 if success else 1)

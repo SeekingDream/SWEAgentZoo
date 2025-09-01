@@ -1,0 +1,153 @@
+diff --git a/src/_pytest/_io/saferepr.py b/src/_pytest/_io/saferepr.py
+index 23af4d0bb..aa8573624 100644
+--- a/src/_pytest/_io/saferepr.py
++++ b/src/_pytest/_io/saferepr.py
+@@ -11,7 +11,6 @@ def _try_repr_or_str(obj):
+     except BaseException:
+         return '{}("{}")'.format(type(obj).__name__, obj)
+ 
+-
+ def _format_repr_exception(exc: BaseException, obj: Any) -> str:
+     try:
+         exc_info = _try_repr_or_str(exc)
+@@ -19,9 +18,20 @@ def _format_repr_exception(exc: BaseException, obj: Any) -> str:
+         raise
+     except BaseException as exc:
+         exc_info = "unpresentable exception ({})".format(_try_repr_or_str(exc))
++    try:
++        obj_class_name = obj.__class__.__name__
++    except (KeyboardInterrupt, SystemExit):
++        raise
++    except BaseException:
++        obj_class_name = "unpresentable"
++    try:
++        obj_id = id(obj)
++    except (KeyboardInterrupt, SystemExit):
++        raise
++    except BaseException:
++        obj_id = 0
+     return "<[{} raised in repr()] {} object at 0x{:x}>".format(
+-        exc_info, obj.__class__.__name__, id(obj)
+-    )
++        exc_info, obj_class_name, obj_id)
+ 
+ 
+ def _ellipsize(s: str, maxsize: int) -> str:
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..05ed28693
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,30 @@
++class ClassWithBadRepr:
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++class ClassWithBadGetattribute:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++
++class ClassWithBothBad:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++def test_bad_repr():
++    obj = ClassWithBadRepr()
++    obj.some_attr  # This should work fine
++
++def test_bad_getattribute():
++    obj = ClassWithBadGetattribute()
++    obj.some_attr  # This should fail but not cause INTERNALERROR
++
++def test_both_bad():
++    obj = ClassWithBothBad()
++    obj.some_attr  # This should fail but not cause INTERNALERROR
++
++if __name__ == "__main__":
++    test_bad_repr()
++    test_bad_getattribute()
++    test_both_bad()
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..34ac72165
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,40 @@
++"""Test to verify the fix for INTERNALERROR when exception in __repr__"""
++
++import pytest
++from _pytest._io.saferepr import saferepr
++
++class ClassWithBadReprAndGetattribute:
++    """Class that raises exceptions in both __repr__ and __getattribute__"""
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++def test_saferepr_handles_bad_repr_and_getattribute():
++    """Test that saferepr can handle objects with both bad __repr__ and __getattribute__"""
++    obj = ClassWithBadReprAndGetattribute()
++    
++    # This should not raise an exception, but return a safe representation
++    result = saferepr(obj)
++    
++    # The result should contain information about the repr exception
++    assert "raised in repr()" in result
++    assert "unpresentable" in result
++    assert "object at 0x" in result
++
++def test_original_issue_reproduction():
++    """Test the exact scenario from the original issue"""
++    class SomeClass:
++        def __getattribute__(self, attr):
++            raise RuntimeError("Error in __getattribute__")
++        def __repr__(self):
++            raise RuntimeError("Error in __repr__")
++    
++    # This should not cause an INTERNALERROR when pytest tries to format the exception
++    with pytest.raises(RuntimeError, match="Error in __getattribute__"):
++        SomeClass().attr
++
++if __name__ == "__main__":
++    test_saferepr_handles_bad_repr_and_getattribute()
++    test_original_issue_reproduction()
++    print("All tests passed!")
+diff --git a/test_normal_case.py b/test_normal_case.py
+new file mode 100644
+index 000000000..8298b46a1
+--- /dev/null
++++ b/test_normal_case.py
+@@ -0,0 +1,13 @@
++class NormalClass:
++    def __init__(self, value):
++        self.value = value
++    
++    def __repr__(self):
++        return f"NormalClass(value={self.value})"
++
++def test_normal():
++    obj = NormalClass(42)
++    obj.nonexistent_attr  # This should fail normally
++
++if __name__ == "__main__":
++    test_normal()
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 000000000..1f48208ef
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,11 @@
++class SomeClass:
++    def __getattribute__(self, attr):
++        raise RuntimeError("Error in __getattribute__")
++    def __repr__(self):
++        raise RuntimeError("Error in __repr__")
++
++def test():
++    SomeClass().attr
++
++if __name__ == "__main__":
++    test()

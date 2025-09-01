@@ -1,0 +1,202 @@
+diff --git a/django/db/models/fields/reverse_related.py b/django/db/models/fields/reverse_related.py
+index ccc2223a5f..65950590e2 100644
+--- a/django/db/models/fields/reverse_related.py
++++ b/django/db/models/fields/reverse_related.py
+@@ -310,7 +310,7 @@ class ManyToManyRel(ForeignObjectRel):
+     def identity(self):
+         return super().identity + (
+             self.through,
+-            self.through_fields,
++            make_hashable(self.through_fields),
+             self.db_constraint,
+         )
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..9f1d6c1b4f
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,115 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.fields.reverse_related import ManyToManyRel
++
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    
++    class Meta:
++        app_label = '__main__'
++
++def test_hashable_through_fields():
++    """Test that ManyToManyRel with through_fields can be hashed"""
++    
++    # Create a ManyToManyField with through_fields as a list
++    field = models.ManyToManyField(
++        to=Parent,
++        through=ManyToManyModel,
++        through_fields=['child', 'parent'],
++        related_name="test_relation"
++    )
++    
++    # Create the reverse relation
++    rel = ManyToManyRel(
++        field=field,
++        to=Parent,
++        through=ManyToManyModel,
++        through_fields=['child', 'parent'],  # This is a list - should be hashable now
++        related_name="test_relation"
++    )
++    
++    # Test that we can hash the relation (this would fail before the fix)
++    try:
++        hash_value = hash(rel)
++        print(f"✓ Successfully hashed ManyToManyRel: {hash_value}")
++        return True
++    except TypeError as e:
++        print(f"✗ Failed to hash ManyToManyRel: {e}")
++        return False
++
++def test_edge_cases():
++    """Test edge cases for through_fields"""
++    
++    # Test with None through_fields
++    field1 = models.ManyToManyField(to=Parent)
++    rel1 = ManyToManyRel(field=field1, to=Parent, through_fields=None)
++    
++    try:
++        hash(rel1)
++        print("✓ Successfully hashed ManyToManyRel with None through_fields")
++    except Exception as e:
++        print(f"✗ Failed with None through_fields: {e}")
++        return False
++    
++    # Test with empty list through_fields
++    field2 = models.ManyToManyField(to=Parent)
++    rel2 = ManyToManyRel(field=field2, to=Parent, through_fields=[])
++    
++    try:
++        hash(rel2)
++        print("✓ Successfully hashed ManyToManyRel with empty through_fields")
++    except Exception as e:
++        print(f"✗ Failed with empty through_fields: {e}")
++        return False
++    
++    return True
++
++if __name__ == '__main__':
++    print("Testing ManyToManyRel hashability fix...")
++    
++    success1 = test_hashable_through_fields()
++    success2 = test_edge_cases()
++    
++    if success1 and success2:
++        print("\n✓ All tests passed! The fix works correctly.")
++        sys.exit(0)
++    else:
++        print("\n✗ Some tests failed.")
++        sys.exit(1)
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..50901a744d
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        '__main__',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++        app_label = '__main__'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = '__main__'
++
++if __name__ == '__main__':
++    # This should trigger the error
++    from django.core.management import execute_from_command_line
++    execute_from_command_line(['manage.py', 'check'])

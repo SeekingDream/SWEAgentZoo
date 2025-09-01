@@ -1,0 +1,611 @@
+diff --git a/debug_sqf.py b/debug_sqf.py
+new file mode 100644
+index 0000000000..d18f6a18e2
+--- /dev/null
++++ b/debug_sqf.py
+@@ -0,0 +1,19 @@
++from sympy.polys import ring, ZZ
++from sympy import symbols, sqf_list, Poly
++
++# Test with Poly interface
++x_sym = symbols('x')
++expr = (x_sym**2 + 1) * (x_sym - 1)**2 * (x_sym - 2)**3 * (x_sym - 3)**3
++poly = Poly(expr, x_sym)
++
++print("Poly interface test:")
++result = poly.sqf_list()
++print(f"poly.sqf_list() result: {result}")
++
++# Test with high-level interface
++print("\nHigh-level test:")
++result2 = sqf_list(expr)
++print(f"sqf_list result: {result2}")
++
++# Let's also check what the expanded form looks like
++print(f"\nExpanded expression: {expr.expand()}")
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..e7149bcf6a
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,41 @@
++from sympy import symbols, sqf_list, expand
++
++x = symbols('x')
++
++print("=== COMPREHENSIVE TEST OF SQF_LIST FIX ===\n")
++
++# Original problem case from PR
++print("1. Original problem case from PR:")
++expr1 = (x**2 + 1) * (x - 1)**2 * (x - 2)**3 * (x - 3)**3
++result1 = sqf_list(expr1)
++print(f"Expression: {expr1}")
++print(f"Result: {result1}")
++print(f"Expected: factors with same multiplicity combined")
++print()
++
++# Verify the combined factor is correct
++print("2. Verification of combined factor:")
++combined_factor = x**2 - 5*x + 6
++expanded_check = expand((x-2) * (x-3))
++print(f"Combined factor: {combined_factor}")
++print(f"(x-2)*(x-3) expanded: {expanded_check}")
++print(f"Match: {combined_factor == expanded_check}")
++print()
++
++# Test case that was already working correctly
++print("3. Test case that was already working:")
++expr2 = x**5 - 2*x**4 - 2*x**3 + 4*x**2 + x - 2
++result2 = sqf_list(expr2)
++print(f"Expression: {expr2}")
++print(f"Result: {result2}")
++print()
++
++# Edge case with many factors of same multiplicity
++print("4. Edge case - many factors with same multiplicity:")
++expr3 = (x - 1)**4 * (x - 2)**4 * (x - 3)**4 * (x - 4)**4
++result3 = sqf_list(expr3)
++print(f"Expression: {expr3}")
++print(f"Result: {result3}")
++print()
++
++print("=== ALL TESTS COMPLETED ===")
+diff --git a/fix_sqf.py b/fix_sqf.py
+new file mode 100644
+index 0000000000..378b225972
+--- /dev/null
++++ b/fix_sqf.py
+@@ -0,0 +1,84 @@
++# Let's create a patch for the sqfreetools.py file
++import re
++
++# Read the original file
++with open('./sympy/polys/sqfreetools.py', 'r') as f:
++    content = f.read()
++
++# Find the dup_sqf_list function and modify it
++def_pattern = r'(def dup_sqf_list\(f, K, all=False\):.*?return coeff, result)'
++match = re.search(def_pattern, content, re.DOTALL)
++
++if match:
++    original_func = match.group(1)
++    
++    # Create the new function with post-processing
++    new_func = original_func.replace(
++        'return coeff, result',
++        '''# Combine factors with the same multiplicity
++    from collections import defaultdict
++    multiplicity_groups = defaultdict(list)
++    
++    for factor, mult in result:
++        multiplicity_groups[mult].append(factor)
++    
++    # Combine factors with same multiplicity by multiplication
++    combined_result = []
++    for mult in sorted(multiplicity_groups.keys()):
++        factors = multiplicity_groups[mult]
++        if len(factors) == 1:
++            combined_result.append((factors[0], mult))
++        else:
++            # Multiply all factors with the same multiplicity
++            combined_factor = factors[0]
++            for factor in factors[1:]:
++                combined_factor = dup_mul(combined_factor, factor, K)
++            combined_result.append((combined_factor, mult))
++    
++    return coeff, combined_result'''
++    )
++    
++    # Replace in content
++    content = content.replace(original_func, new_func)
++
++# Do the same for dmp_sqf_list
++def_pattern = r'(def dmp_sqf_list\(f, u, K, all=False\):.*?return coeff, result)'
++match = re.search(def_pattern, content, re.DOTALL)
++
++if match:
++    original_func = match.group(1)
++    
++    # Create the new function with post-processing
++    new_func = original_func.replace(
++        'return coeff, result',
++        '''# Combine factors with the same multiplicity
++    from collections import defaultdict
++    multiplicity_groups = defaultdict(list)
++    
++    for factor, mult in result:
++        multiplicity_groups[mult].append(factor)
++    
++    # Combine factors with same multiplicity by multiplication
++    combined_result = []
++    for mult in sorted(multiplicity_groups.keys()):
++        factors = multiplicity_groups[mult]
++        if len(factors) == 1:
++            combined_result.append((factors[0], mult))
++        else:
++            # Multiply all factors with the same multiplicity
++            combined_factor = factors[0]
++            for factor in factors[1:]:
++                combined_factor = dmp_mul(combined_factor, factor, u, K)
++            combined_result.append((combined_factor, mult))
++    
++    return coeff, combined_result'''
++    )
++    
++    # Replace in content
++    content = content.replace(original_func, new_func)
++
++# Write the modified content back
++with open('./sympy/polys/sqfreetools.py', 'w') as f:
++    f.write(content)
++
++print("Modified sqfreetools.py to combine factors with same multiplicity")
+diff --git a/fix_symbolic_factor.py b/fix_symbolic_factor.py
+new file mode 100644
+index 0000000000..21bb20f2e3
+--- /dev/null
++++ b/fix_symbolic_factor.py
+@@ -0,0 +1,49 @@
++import re
++
++# Read the original file
++with open('./sympy/polys/polytools.py', 'r') as f:
++    content = f.read()
++
++# Find the _symbolic_factor_list function and modify it to combine factors with same multiplicity
++def_pattern = r'(def _symbolic_factor_list\(expr, opt, method\):.*?return coeff, factors)'
++match = re.search(def_pattern, content, re.DOTALL)
++
++if match:
++    original_func = match.group(1)
++    
++    # Create the new function with post-processing for sqf method
++    new_func = original_func.replace(
++        'return coeff, factors',
++        '''# For square-free factorization, combine factors with the same multiplicity
++    if method == 'sqf':
++        from collections import defaultdict
++        multiplicity_groups = defaultdict(list)
++        
++        for factor, mult in factors:
++            multiplicity_groups[mult].append(factor)
++        
++        # Combine factors with same multiplicity by multiplication
++        combined_factors = []
++        for mult in sorted(multiplicity_groups.keys()):
++            factor_list = multiplicity_groups[mult]
++            if len(factor_list) == 1:
++                combined_factors.append((factor_list[0], mult))
++            else:
++                # Multiply all factors with the same multiplicity
++                from sympy import Mul
++                combined_factor = Mul(*factor_list)
++                combined_factors.append((combined_factor, mult))
++        
++        return coeff, combined_factors
++    
++    return coeff, factors'''
++    )
++    
++    # Replace in content
++    content = content.replace(original_func, new_func)
++
++# Write the modified content back
++with open('./sympy/polys/polytools.py', 'w') as f:
++    f.write(content)
++
++print("Modified _symbolic_factor_list to combine factors with same multiplicity for sqf method")
+diff --git a/fix_symbolic_factor_clean.py b/fix_symbolic_factor_clean.py
+new file mode 100644
+index 0000000000..7a11123eaa
+--- /dev/null
++++ b/fix_symbolic_factor_clean.py
+@@ -0,0 +1,49 @@
++import re
++
++# Read the original file
++with open('./sympy/polys/polytools.py', 'r') as f:
++    content = f.read()
++
++# Find the _symbolic_factor_list function and modify it to combine factors with same multiplicity
++def_pattern = r'(def _symbolic_factor_list\(expr, opt, method\):.*?return coeff, factors)'
++match = re.search(def_pattern, content, re.DOTALL)
++
++if match:
++    original_func = match.group(1)
++    
++    # Create the new function with post-processing for sqf method
++    new_func = original_func.replace(
++        'return coeff, factors',
++        '''# For square-free factorization, combine factors with the same multiplicity
++    if method == 'sqf':
++        from collections import defaultdict
++        multiplicity_groups = defaultdict(list)
++        
++        for factor, mult in factors:
++            multiplicity_groups[mult].append(factor)
++        
++        # Combine factors with same multiplicity by multiplication
++        combined_factors = []
++        for mult in sorted(multiplicity_groups.keys()):
++            factor_list = multiplicity_groups[mult]
++            if len(factor_list) == 1:
++                combined_factors.append((factor_list[0], mult))
++            else:
++                # Multiply all factors with the same multiplicity
++                # Use the already imported Mul from sympy.core
++                combined_factor = Mul(*factor_list)
++                combined_factors.append((combined_factor, mult))
++        
++        return coeff, combined_factors
++    
++    return coeff, factors'''
++    )
++    
++    # Replace in content
++    content = content.replace(original_func, new_func)
++
++# Write the modified content back
++with open('./sympy/polys/polytools.py', 'w') as f:
++    f.write(content)
++
++print("Modified _symbolic_factor_list to combine factors with same multiplicity for sqf method")
+diff --git a/fix_symbolic_factor_final.py b/fix_symbolic_factor_final.py
+new file mode 100644
+index 0000000000..b3987f8abe
+--- /dev/null
++++ b/fix_symbolic_factor_final.py
+@@ -0,0 +1,56 @@
++import re
++
++# Read the original file
++with open('./sympy/polys/polytools.py', 'r') as f:
++    content = f.read()
++
++# Find the _symbolic_factor_list function and modify it to combine factors with same multiplicity
++def_pattern = r'(def _symbolic_factor_list\(expr, opt, method\):.*?return coeff, factors)'
++match = re.search(def_pattern, content, re.DOTALL)
++
++if match:
++    original_func = match.group(1)
++    
++    # Create the new function with post-processing for sqf method
++    new_func = original_func.replace(
++        'return coeff, factors',
++        '''# For square-free factorization, combine factors with the same multiplicity
++    if method == 'sqf':
++        from collections import defaultdict
++        multiplicity_groups = defaultdict(list)
++        
++        for factor, mult in factors:
++            multiplicity_groups[mult].append(factor)
++        
++        # Combine factors with same multiplicity by multiplication
++        combined_factors = []
++        for mult in sorted(multiplicity_groups.keys()):
++            factor_list = multiplicity_groups[mult]
++            if len(factor_list) == 1:
++                combined_factors.append((factor_list[0], mult))
++            else:
++                # Multiply all factors with the same multiplicity
++                # Convert to expressions, multiply, then convert back if needed
++                if hasattr(factor_list[0], 'as_expr'):
++                    # These are Poly objects, convert to expressions
++                    expr_list = [f.as_expr() for f in factor_list]
++                    combined_expr = Mul(*expr_list)
++                    combined_factors.append((combined_expr, mult))
++                else:
++                    # These are already expressions
++                    combined_factor = Mul(*factor_list)
++                    combined_factors.append((combined_factor, mult))
++        
++        return coeff, combined_factors
++    
++    return coeff, factors'''
++    )
++    
++    # Replace in content
++    content = content.replace(original_func, new_func)
++
++# Write the modified content back
++with open('./sympy/polys/polytools.py', 'w') as f:
++    f.write(content)
++
++print("Modified _symbolic_factor_list to combine factors with same multiplicity for sqf method")
+diff --git a/fix_symbolic_factor_v2.py b/fix_symbolic_factor_v2.py
+new file mode 100644
+index 0000000000..839d8ea941
+--- /dev/null
++++ b/fix_symbolic_factor_v2.py
+@@ -0,0 +1,48 @@
++import re
++
++# Read the original file
++with open('./sympy/polys/polytools.py', 'r') as f:
++    content = f.read()
++
++# Find the _symbolic_factor_list function and modify it to combine factors with same multiplicity
++def_pattern = r'(def _symbolic_factor_list\(expr, opt, method\):.*?return coeff, factors)'
++match = re.search(def_pattern, content, re.DOTALL)
++
++if match:
++    original_func = match.group(1)
++    
++    # Create the new function with post-processing for sqf method
++    new_func = original_func.replace(
++        'return coeff, factors',
++        '''# For square-free factorization, combine factors with the same multiplicity
++    if method == 'sqf':
++        from collections import defaultdict
++        multiplicity_groups = defaultdict(list)
++        
++        for factor, mult in factors:
++            multiplicity_groups[mult].append(factor)
++        
++        # Combine factors with same multiplicity by multiplication
++        combined_factors = []
++        for mult in sorted(multiplicity_groups.keys()):
++            factor_list = multiplicity_groups[mult]
++            if len(factor_list) == 1:
++                combined_factors.append((factor_list[0], mult))
++            else:
++                # Multiply all factors with the same multiplicity
++                combined_factor = Mul(*factor_list)
++                combined_factors.append((combined_factor, mult))
++        
++        return coeff, combined_factors
++    
++    return coeff, factors'''
++    )
++    
++    # Replace in content
++    content = content.replace(original_func, new_func)
++
++# Write the modified content back
++with open('./sympy/polys/polytools.py', 'w') as f:
++    f.write(content)
++
++print("Modified _symbolic_factor_list to combine factors with same multiplicity for sqf method")
+diff --git a/sympy/polys/polytools.py b/sympy/polys/polytools.py
+index c9e77a901f..65b3fa9d49 100644
+--- a/sympy/polys/polytools.py
++++ b/sympy/polys/polytools.py
+@@ -5950,6 +5950,35 @@ def _symbolic_factor_list(expr, opt, method):
+ 
+                 factors.append((_factors_product(other), exp))
+ 
++    # For square-free factorization, combine factors with the same multiplicity
++    if method == 'sqf':
++        from collections import defaultdict
++        multiplicity_groups = defaultdict(list)
++        
++        for factor, mult in factors:
++            multiplicity_groups[mult].append(factor)
++        
++        # Combine factors with same multiplicity by multiplication
++        combined_factors = []
++        for mult in sorted(multiplicity_groups.keys()):
++            factor_list = multiplicity_groups[mult]
++            if len(factor_list) == 1:
++                combined_factors.append((factor_list[0], mult))
++            else:
++                # Multiply all factors with the same multiplicity
++                # Convert to expressions, multiply, then convert back if needed
++                if hasattr(factor_list[0], 'as_expr'):
++                    # These are Poly objects, convert to expressions
++                    expr_list = [f.as_expr() for f in factor_list]
++                    combined_expr = Mul(*expr_list)
++                    combined_factors.append((combined_expr, mult))
++                else:
++                    # These are already expressions
++                    combined_factor = Mul(*factor_list)
++                    combined_factors.append((combined_factor, mult))
++        
++        return coeff, combined_factors
++    
+     return coeff, factors
+ 
+ 
+diff --git a/sympy/polys/sqfreetools.py b/sympy/polys/sqfreetools.py
+index 1783a7744a..07f86543ba 100644
+--- a/sympy/polys/sqfreetools.py
++++ b/sympy/polys/sqfreetools.py
+@@ -332,7 +332,27 @@ def dup_sqf_list(f, K, all=False):
+ 
+         i += 1
+ 
+-    return coeff, result
++    # Combine factors with the same multiplicity
++    from collections import defaultdict
++    multiplicity_groups = defaultdict(list)
++    
++    for factor, mult in result:
++        multiplicity_groups[mult].append(factor)
++    
++    # Combine factors with same multiplicity by multiplication
++    combined_result = []
++    for mult in sorted(multiplicity_groups.keys()):
++        factors = multiplicity_groups[mult]
++        if len(factors) == 1:
++            combined_result.append((factors[0], mult))
++        else:
++            # Multiply all factors with the same multiplicity
++            combined_factor = factors[0]
++            for factor in factors[1:]:
++                combined_factor = dup_mul(combined_factor, factor, K)
++            combined_result.append((combined_factor, mult))
++    
++    return coeff, combined_result
+ 
+ 
+ def dup_sqf_list_include(f, K, all=False):
+@@ -420,7 +440,27 @@ def dmp_sqf_list(f, u, K, all=False):
+ 
+         i += 1
+ 
+-    return coeff, result
++    # Combine factors with the same multiplicity
++    from collections import defaultdict
++    multiplicity_groups = defaultdict(list)
++    
++    for factor, mult in result:
++        multiplicity_groups[mult].append(factor)
++    
++    # Combine factors with same multiplicity by multiplication
++    combined_result = []
++    for mult in sorted(multiplicity_groups.keys()):
++        factors = multiplicity_groups[mult]
++        if len(factors) == 1:
++            combined_result.append((factors[0], mult))
++        else:
++            # Multiply all factors with the same multiplicity
++            combined_factor = factors[0]
++            for factor in factors[1:]:
++                combined_factor = dmp_mul(combined_factor, factor, u, K)
++            combined_result.append((combined_factor, mult))
++    
++    return coeff, combined_result
+ 
+ 
+ def dmp_sqf_list_include(f, u, K, all=False):
+diff --git a/test_coefficients.py b/test_coefficients.py
+new file mode 100644
+index 0000000000..7b250a50ff
+--- /dev/null
++++ b/test_coefficients.py
+@@ -0,0 +1,19 @@
++from sympy import symbols, sqf_list
++
++x = symbols('x')
++
++# Test with coefficient
++expr = 2 * (x - 1)**2 * (x - 2)**3 * (x - 3)**3
++result = sqf_list(expr)
++print("Test with coefficient:")
++print(f"Expression: {expr}")
++print(f"sqf_list result: {result}")
++print()
++
++# Verify the result
++coeff, factors = result
++print("Verification:")
++print(f"Coefficient: {coeff}")
++for factor, mult in factors:
++    print(f"Factor: {factor}, Multiplicity: {mult}")
++    print(f"Expanded: {factor.expand()}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..9359ea2ca0
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,35 @@
++from sympy import symbols, sqf_list
++
++x = symbols('x')
++
++# Test case 1: Multiple factors with same multiplicity
++expr1 = (x - 1)**2 * (x - 2)**2 * (x - 3)**2
++result1 = sqf_list(expr1)
++print("Test case 1 - three factors with multiplicity 2:")
++print(f"Expression: {expr1}")
++print(f"sqf_list result: {result1}")
++print()
++
++# Test case 2: Mixed multiplicities
++expr2 = (x - 1) * (x - 2)**2 * (x - 3)**2 * (x - 4)**3 * (x - 5)**3
++result2 = sqf_list(expr2)
++print("Test case 2 - mixed multiplicities:")
++print(f"Expression: {expr2}")
++print(f"sqf_list result: {result2}")
++print()
++
++# Test case 3: Single factor (should not change)
++expr3 = (x - 1)**3
++result3 = sqf_list(expr3)
++print("Test case 3 - single factor:")
++print(f"Expression: {expr3}")
++print(f"sqf_list result: {result3}")
++print()
++
++# Test case 4: No repeated factors (should not change)
++expr4 = (x - 1) * (x - 2) * (x - 3)
++result4 = sqf_list(expr4)
++print("Test case 4 - no repeated factors:")
++print(f"Expression: {expr4}")
++print(f"sqf_list result: {result4}")
++print()
+diff --git a/test_sqf_issue.py b/test_sqf_issue.py
+new file mode 100644
+index 0000000000..f4c1b0be87
+--- /dev/null
++++ b/test_sqf_issue.py
+@@ -0,0 +1,23 @@
++from sympy import symbols, sqf_list
++
++x = symbols('x')
++
++# Test case from the PR description
++expr1 = (x**2 + 1) * (x - 1)**2 * (x - 2)**3 * (x - 3)**3
++result1 = sqf_list(expr1)
++print("Test case 1:")
++print(f"Expression: {expr1}")
++print(f"sqf_list result: {result1}")
++print()
++
++# Expected: factors with same multiplicity should be combined
++# Current: (1, [(x**2 + 1, 1), (x - 1, 2), (x - 3, 3), (x - 2, 3)])
++# Expected: (1, [(x**2 + 1, 1), (x - 1, 2), ((x-2)*(x-3), 3)])
++
++# Test case 2 from PR (this one works correctly)
++expr2 = x**5 - 2*x**4 - 2*x**3 + 4*x**2 + x - 2
++result2 = sqf_list(expr2)
++print("Test case 2:")
++print(f"Expression: {expr2}")
++print(f"sqf_list result: {result2}")
++print()
+diff --git a/test_symbolic_processing.py b/test_symbolic_processing.py
+new file mode 100644
+index 0000000000..2f17319848
+--- /dev/null
++++ b/test_symbolic_processing.py
+@@ -0,0 +1,20 @@
++from sympy import symbols, sqf_list, Poly, expand
++
++x = symbols('x')
++
++# Test 1: Individual factors processed separately
++expr1 = (x - 2)**3 * (x - 3)**3
++print("Test 1 - separate factors:")
++print(f"Expression: {expr1}")
++print(f"sqf_list result: {sqf_list(expr1)}")
++
++# Test 2: Expanded form processed as single polynomial
++expr2 = expand((x - 2)**3 * (x - 3)**3)
++print(f"\nTest 2 - expanded form:")
++print(f"Expression: {expr2}")
++print(f"sqf_list result: {sqf_list(expr2)}")
++
++# Test 3: Using Poly directly
++poly = Poly(expr2, x)
++print(f"\nTest 3 - Poly interface:")
++print(f"poly.sqf_list() result: {poly.sqf_list()}")

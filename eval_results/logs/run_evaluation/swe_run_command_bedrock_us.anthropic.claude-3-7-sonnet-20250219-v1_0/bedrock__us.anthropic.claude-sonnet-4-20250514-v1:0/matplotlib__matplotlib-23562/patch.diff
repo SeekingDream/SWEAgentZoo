@@ -1,0 +1,218 @@
+diff --git a/lib/mpl_toolkits/mplot3d/art3d.py b/lib/mpl_toolkits/mplot3d/art3d.py
+index 8fe6e7a9c1..e1a1508607 100644
+--- a/lib/mpl_toolkits/mplot3d/art3d.py
++++ b/lib/mpl_toolkits/mplot3d/art3d.py
+@@ -811,8 +811,10 @@ class Poly3DCollection(PolyCollection):
+                  in enumerate(zip(xyzlist, cface, cedge))),
+                 key=lambda x: x[0], reverse=True)
+ 
+-            _, segments_2d, self._facecolors2d, self._edgecolors2d, idxs = \
++            _, segments_2d, facecolors2d_tuple, edgecolors2d_tuple, idxs = \
+                 zip(*z_segments_2d)
++            self._facecolors2d = np.array(facecolors2d_tuple)
++            self._edgecolors2d = np.array(edgecolors2d_tuple)
+         else:
+             segments_2d = []
+             self._facecolors2d = np.empty((0, 4))
+@@ -867,10 +869,18 @@ class Poly3DCollection(PolyCollection):
+         self.stale = True
+ 
+     def get_facecolor(self):
+-        return self._facecolors2d
++        # Return _facecolors2d if available (after projection), otherwise fall back to 3D colors
++        if hasattr(self, "_facecolors2d"):
++            return self._facecolors2d
++        else:
++            return super().get_facecolor()
+ 
+     def get_edgecolor(self):
+-        return self._edgecolors2d
++        # Return _edgecolors2d if available (after projection), otherwise fall back to 3D colors
++        if hasattr(self, "_edgecolors2d"):
++            return self._edgecolors2d
++        else:
++            return super().get_edgecolor()
+ 
+ 
+ def poly_collection_2d_to_3d(col, zs=0, zdir='z'):
+diff --git a/test_alias.py b/test_alias.py
+new file mode 100644
+index 0000000000..ca0abe8029
+--- /dev/null
++++ b/test_alias.py
+@@ -0,0 +1,25 @@
++import numpy as np
++import matplotlib.pyplot as plt
++from mpl_toolkits.mplot3d import Axes3D
++
++y, x = np.ogrid[1:10:100j, 1:10:100j]
++z2 = np.cos(x)**3 - np.sin(y)**2
++fig = plt.figure()
++ax = fig.add_subplot(111, projection='3d')
++r = ax.plot_surface(x, y, z2, cmap='hot')
++
++print("Testing get_facecolor()...")
++try:
++    colors1 = r.get_facecolor()
++    print("get_facecolor() works, shape:", colors1.shape)
++except Exception as e:
++    print("get_facecolor() error:", e)
++
++print("Testing get_facecolors()...")
++try:
++    colors2 = r.get_facecolors()
++    print("get_facecolors() works, shape:", colors2.shape)
++except Exception as e:
++    print("get_facecolors() error:", e)
++
++plt.close('all')
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..ca3c79bf66
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,57 @@
++import numpy as np
++import matplotlib.pyplot as plt
++from mpl_toolkits.mplot3d import Axes3D
++
++# Test 1: Original issue - get_facecolor before projection
++print("Test 1: get_facecolor before projection")
++y, x = np.ogrid[1:10:100j, 1:10:100j]
++z2 = np.cos(x)**3 - np.sin(y)**2
++fig = plt.figure()
++ax = fig.add_subplot(111, projection='3d')
++r = ax.plot_surface(x, y, z2, cmap='hot')
++
++try:
++    colors = r.get_facecolor()
++    print("Success! Got facecolors shape:", colors.shape)
++except Exception as e:
++    print("Error:", e)
++
++# Test 2: get_edgecolor before projection
++print("\nTest 2: get_edgecolor before projection")
++try:
++    edge_colors = r.get_edgecolor()
++    print("Success! Got edgecolors shape:", edge_colors.shape)
++except Exception as e:
++    print("Error:", e)
++
++# Test 3: After drawing (which should trigger projection)
++print("\nTest 3: After drawing")
++plt.draw()
++try:
++    colors_after = r.get_facecolor()
++    print("Success! Got facecolors after draw, shape:", colors_after.shape)
++except Exception as e:
++    print("Error:", e)
++
++# Test 4: Direct Poly3DCollection creation
++print("\nTest 4: Direct Poly3DCollection creation")
++from mpl_toolkits.mplot3d.art3d import Poly3DCollection
++
++# Create a simple triangle
++verts = [[(0, 0, 0), (1, 0, 0), (0.5, 1, 0)]]
++poly = Poly3DCollection(verts)
++
++try:
++    colors = poly.get_facecolor()
++    print("Success! Got facecolors from direct creation, shape:", colors.shape)
++except Exception as e:
++    print("Error:", e)
++
++try:
++    edge_colors = poly.get_edgecolor()
++    print("Success! Got edgecolors from direct creation, shape:", edge_colors.shape)
++except Exception as e:
++    print("Error:", e)
++
++plt.close('all')
++print("\nAll tests completed!")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..1aa6c0b393
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,59 @@
++import numpy as np
++import matplotlib.pyplot as plt
++from mpl_toolkits.mplot3d import Axes3D
++from mpl_toolkits.mplot3d.art3d import Poly3DCollection
++
++print("=== Final Comprehensive Test ===")
++
++# Test 1: Original issue from PR
++print("\n1. Original PR issue test:")
++y, x = np.ogrid[1:10:100j, 1:10:100j]
++z2 = np.cos(x)**3 - np.sin(y)**2
++fig = plt.figure()
++ax = fig.add_subplot(111, projection='3d')
++r = ax.plot_surface(x, y, z2, cmap='hot')
++
++try:
++    colors = r.get_facecolors()
++    print("✓ r.get_facecolors() works, shape:", colors.shape)
++except Exception as e:
++    print("✗ r.get_facecolors() failed:", e)
++
++try:
++    colors = r.get_facecolor()
++    print("✓ r.get_facecolor() works, shape:", colors.shape)
++except Exception as e:
++    print("✗ r.get_facecolor() failed:", e)
++
++# Test 2: Direct Poly3DCollection
++print("\n2. Direct Poly3DCollection test:")
++verts = [[(0, 0, 0), (1, 0, 0), (0.5, 1, 0)]]
++poly = Poly3DCollection(verts)
++
++try:
++    colors = poly.get_facecolor()
++    print("✓ Direct poly.get_facecolor() works, shape:", colors.shape)
++except Exception as e:
++    print("✗ Direct poly.get_facecolor() failed:", e)
++
++try:
++    colors = poly.get_edgecolor()
++    print("✓ Direct poly.get_edgecolor() works, shape:", colors.shape)
++except Exception as e:
++    print("✗ Direct poly.get_edgecolor() failed:", e)
++
++# Test 3: After projection
++print("\n3. After projection test:")
++fig2 = plt.figure()
++ax2 = fig2.add_subplot(111, projection='3d')
++ax2.add_collection3d(poly)
++plt.draw()
++
++try:
++    colors = poly.get_facecolor()
++    print("✓ After projection poly.get_facecolor() works, shape:", colors.shape)
++except Exception as e:
++    print("✗ After projection poly.get_facecolor() failed:", e)
++
++plt.close('all')
++print("\n=== All tests completed! ===")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..035633444a
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,16 @@
++import numpy as np
++import matplotlib.tri as mtri
++import matplotlib.pyplot as plt
++from mpl_toolkits.mplot3d import Axes3D
++
++y,x = np.ogrid[1:10:100j, 1:10:100j]
++z2 = np.cos(x)**3 - np.sin(y)**2
++fig = plt.figure()
++ax = fig.add_subplot(111, projection='3d')
++r = ax.plot_surface(x,y,z2, cmap='hot')
++print("Trying to get facecolors...")
++try:
++    colors = r.get_facecolors()
++    print("Success! Got facecolors:", colors.shape)
++except AttributeError as e:
++    print("Error:", e)

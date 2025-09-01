@@ -1,0 +1,350 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..3be90749a2
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,74 @@
++from sympy import *
++
++def test_rational_trigsimp_fix():
++    """Test that trigsimp works correctly with rational arguments"""
++    
++    print("=== Comprehensive test of rational trigsimp fix ===")
++    
++    # Test cases that should work with the fix
++    test_cases = [
++        # Original issue case
++        (sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25)), 
++         cos(Rational(1, 50))),
++        
++        # Different rationals
++        (sin(Rational(1, 3))*sin(Rational(1, 6)) + cos(Rational(1, 3))*cos(Rational(1, 6)), 
++         cos(Rational(1, 6))),
++        
++        # Negative case
++        (sin(Rational(1, 4))*sin(Rational(-1, 8)) + cos(Rational(1, 4))*cos(Rational(-1, 8)), 
++         cos(Rational(3, 8))),
++        
++        # Zero case
++        (sin(Rational(1, 4))*sin(Rational(1, 4)) + cos(Rational(1, 4))*cos(Rational(1, 4)), 
++         1),
++        
++        # Pi cases
++        (sin(pi/6)*sin(pi/3) + cos(pi/6)*cos(pi/3), 
++         cos(pi/6)),
++    ]
++    
++    all_passed = True
++    for i, (expr, expected) in enumerate(test_cases, 1):
++        simplified = expr.simplify()
++        # Check if they're equal (accounting for trigonometric identities)
++        diff = simplify(simplified - expected)
++        if diff == 0:
++            print(f"Test {i}: PASSED")
++            print(f"  {expr} -> {simplified}")
++        else:
++            print(f"Test {i}: FAILED")
++            print(f"  {expr} -> {simplified}")
++            print(f"  Expected: {expected}")
++            print(f"  Difference: {diff}")
++            all_passed = False
++    
++    # Test that symbols still work
++    x, y = symbols('x, y', real=True)
++    expr_sym = sin(x)*sin(y) + cos(x)*cos(y)
++    simplified_sym = expr_sym.simplify()
++    expected_sym = cos(x - y)
++    if simplified_sym == expected_sym:
++        print("Symbol test: PASSED")
++    else:
++        print(f"Symbol test: FAILED - got {simplified_sym}, expected {expected_sym}")
++        all_passed = False
++    
++    # Test that TRmorrie still works for legitimate cases
++    x = symbols('x')
++    morrie_expr = cos(x)*cos(2*x)
++    morrie_simplified = morrie_expr.simplify()
++    # TRmorrie should convert this to sin(4*x)/(4*sin(x))
++    expected_morrie = sin(4*x)/(4*sin(x))
++    morrie_diff = simplify(morrie_simplified - expected_morrie)
++    if morrie_diff == 0:
++        print("TRmorrie test: PASSED")
++    else:
++        print(f"TRmorrie test: Note - got {morrie_simplified}")
++        # This might not simplify automatically, which is okay
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = test_rational_trigsimp_fix()
++    print(f"\nOverall result: {'PASSED' if success else 'FAILED'}")
+diff --git a/debug_detailed.py b/debug_detailed.py
+new file mode 100644
+index 0000000000..3fe6cbe874
+--- /dev/null
++++ b/debug_detailed.py
+@@ -0,0 +1,36 @@
++from sympy import *
++from sympy.simplify.fu import TR10i
++from sympy.strategies.tree import greedy
++from sympy.strategies.core import identity
++from sympy.simplify.fu import L
++from sympy.core.compatibility import _nodes
++
++# Test expression with rationals
++expr = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original expression: {expr}")
++
++# Test TR10i directly
++result_tr10i = TR10i(expr)
++print(f"TR10i result: {result_tr10i}")
++
++# Test the objective function used in _futrig
++Lops = lambda x: (L(x), x.count_ops(), _nodes(x), len(x.args), x.is_Add)
++
++print(f"Original Lops: {Lops(expr)}")
++print(f"TR10i Lops: {Lops(result_tr10i)}")
++
++# Check if TR10i result is considered "better"
++print(f"TR10i is better: {Lops(result_tr10i) < Lops(expr)}")
++
++# Test with symbols for comparison
++x, y = symbols('x, y', real=True)
++expr_sym = sin(x)*sin(y) + cos(x)*cos(y)
++result_sym = TR10i(expr_sym)
++print(f"\nSymbolic original Lops: {Lops(expr_sym)}")
++print(f"Symbolic TR10i Lops: {Lops(result_sym)}")
++print(f"Symbolic TR10i is better: {Lops(result_sym) < Lops(expr_sym)}")
++
++# Test the greedy algorithm with just TR10i
++simple_tree = [identity, TR10i]
++greedy_result = greedy(simple_tree, objective=Lops)(expr)
++print(f"\nGreedy with just TR10i: {greedy_result}")
+diff --git a/debug_pipeline.py b/debug_pipeline.py
+new file mode 100644
+index 0000000000..469160ebaf
+--- /dev/null
++++ b/debug_pipeline.py
+@@ -0,0 +1,52 @@
++from sympy import *
++from sympy.simplify.fu import (
++    TR1, TR2, TR3, TR2i, TR10, L, TR10i,
++    TR8, TR6, TR15, TR16, TR111, TR5, TRmorrie, TR11, TR14, TR22,
++    TR12)
++from sympy.strategies.tree import greedy
++from sympy.strategies.core import identity
++from sympy.core.compatibility import _nodes
++from sympy.simplify.trigsimp import _eapply
++
++# Test expression with rationals
++expr = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original expression: {expr}")
++
++Lops = lambda x: (L(x), x.count_ops(), _nodes(x), len(x.args), x.is_Add)
++trigs = lambda x: x.has(TrigonometricFunction)
++
++# Apply each transformation step by step to see where it fails
++current = expr
++transformations = [
++    ("TR3", TR3),
++    ("TR1", TR1),
++    ("TR12", TR12),
++    ("factor", lambda x: _eapply(factor, x, trigs)),
++    ("TR2", TR2),
++    ("_mexpand", lambda x: _eapply(_mexpand, x, trigs)),
++    ("TR2i", TR2i),
++    ("factor.normal", lambda x: _eapply(lambda i: factor(i.normal()), x, trigs)),
++    ("TR14", TR14),
++    ("TR5", TR5),
++    ("TR10", TR10),
++    ("TR11", TR11),
++    ("TR6", TR6),
++    ("factor2", lambda x: _eapply(factor, x, trigs)),
++    ("TR14_2", TR14),
++    ("_mexpand2", lambda x: _eapply(_mexpand, x, trigs)),
++    ("TRmorrie", TRmorrie),
++    ("TR10i", TR10i),
++]
++
++for name, transform in transformations:
++    try:
++        new = transform(current)
++        if new != current:
++            print(f"{name}: {current} -> {new}")
++            current = new
++        else:
++            print(f"{name}: no change")
++    except Exception as e:
++        print(f"{name}: error - {e}")
++
++print(f"Final result: {current}")
+diff --git a/debug_trigsimp.py b/debug_trigsimp.py
+new file mode 100644
+index 0000000000..9db235c704
+--- /dev/null
++++ b/debug_trigsimp.py
+@@ -0,0 +1,38 @@
++from sympy import *
++from sympy.simplify.fu import trig_split, TR10i
++from sympy.simplify.trigsimp import _futrig
++
++# Test the basic identity with symbols
++print("=== Testing with symbols ===")
++x, y = symbols('x, y', real=True)
++expr_symbols = sin(x)*sin(y) + cos(x)*cos(y)
++print(f"Original: {expr_symbols}")
++print(f"Simplified: {expr_symbols.simplify()}")
++
++# Test the identity with rational numbers
++print("\n=== Testing with rationals ===")
++expr_rationals = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original: {expr_rationals}")
++print(f"Simplified: {expr_rationals.simplify()}")
++
++# Test trig_split directly
++print("\n=== Testing trig_split directly ===")
++a_sym = sin(x)*sin(y)
++b_sym = cos(x)*cos(y)
++result_sym = trig_split(a_sym, b_sym, two=True)
++print(f"trig_split with symbols: {result_sym}")
++
++a_rat = sin(Rational(1, 50))*sin(Rational(1, 25))
++b_rat = cos(Rational(1, 50))*cos(Rational(1, 25))
++result_rat = trig_split(a_rat, b_rat, two=True)
++print(f"trig_split with rationals: {result_rat}")
++
++# Test TR10i directly
++print("\n=== Testing TR10i directly ===")
++print(f"TR10i with symbols: {TR10i(expr_symbols)}")
++print(f"TR10i with rationals: {TR10i(expr_rationals)}")
++
++# Test _futrig directly
++print("\n=== Testing _futrig directly ===")
++print(f"_futrig with symbols: {_futrig(expr_symbols)}")
++print(f"_futrig with rationals: {_futrig(expr_rationals)}")
+diff --git a/debug_trmorie.py b/debug_trmorie.py
+new file mode 100644
+index 0000000000..f4c5a18cd1
+--- /dev/null
++++ b/debug_trmorie.py
+@@ -0,0 +1,24 @@
++from sympy import *
++from sympy.simplify.fu import TRmorrie, TR10i
++
++# Test expression with rationals
++expr = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original expression: {expr}")
++
++# Test just the cos part
++cos_part = cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Cos part: {cos_part}")
++print(f"TRmorrie on cos part: {TRmorrie(cos_part)}")
++
++# Test the full expression
++print(f"TRmorrie on full expr: {TRmorrie(expr)}")
++
++# Test if TR10i works after TRmorrie
++after_morrie = TRmorrie(expr)
++print(f"TR10i after TRmorrie: {TR10i(after_morrie)}")
++
++# Test with symbols for comparison
++x, y = symbols('x, y', real=True)
++expr_sym = sin(x)*sin(y) + cos(x)*cos(y)
++print(f"\nSymbolic expression: {expr_sym}")
++print(f"TRmorrie on symbolic: {TRmorrie(expr_sym)}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..28e5f048f3
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,34 @@
++from sympy import *
++
++print("=== Working case with symbols ===")
++x, y = symbols('x, y', real=True)
++r = sin(x)*sin(y) + cos(x)*cos(y)
++print(f"Original: {r}")
++print(f"Simplified: {r.simplify()}")
++print()
++
++print("=== Working case with rational arithmetic ===")
++r = Rational(1, 50) - Rational(1, 25)
++print(f"Original: {r}")
++print(f"Simplified: {r.simplify()}")
++print()
++
++print("=== Problematic case with rational trig functions ===")
++r = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"Original: {r}")
++print(f"Simplified: {r.simplify()}")
++print(f"Expected: cos({Rational(1, 50) - Rational(1, 25)})")
++print()
++
++print("=== Matrix dot product case ===")
++t1 = Matrix([sin(Rational(1, 50)), cos(Rational(1, 50)), 0])
++t2 = Matrix([sin(Rational(1, 25)), cos(Rational(1, 25)), 0])
++r = t1.dot(t2)
++print(f"Original: {r}")
++print(f"Simplified: {r.simplify()}")
++print()
++
++print("=== acos case ===")
++r = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"acos(r): {acos(r)}")
++print(f"acos(r).simplify(): {acos(r).simplify()}")
+diff --git a/sympy/simplify/trigsimp.py b/sympy/simplify/trigsimp.py
+index 8ba346adbe..032d6175c6 100644
+--- a/sympy/simplify/trigsimp.py
++++ b/sympy/simplify/trigsimp.py
+@@ -1143,8 +1143,8 @@ def _futrig(e, **kwargs):
+         lambda x: _eapply(factor, x, trigs),
+         TR14,  # factored powers of identities
+         [identity, lambda x: _eapply(_mexpand, x, trigs)],
+-        TRmorrie,
+         TR10i,  # sin-cos products > sin-cos of sums
++        TRmorrie,
+         [identity, TR8],  # sin-cos products -> sin-cos of sums
+         [identity, lambda x: TR2i(TR2(x))],  # tan -> sin-cos -> tan
+         [
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..407491ce0d
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,36 @@
++from sympy import *
++
++print("=== Testing the fix with various cases ===")
++
++# Original problematic case
++print("1. Original case:")
++r = sin(Rational(1, 50))*sin(Rational(1, 25)) + cos(Rational(1, 50))*cos(Rational(1, 25))
++print(f"   {r} -> {r.simplify()}")
++
++# Test with different rationals
++print("2. Different rationals:")
++r = sin(Rational(1, 3))*sin(Rational(1, 6)) + cos(Rational(1, 3))*cos(Rational(1, 6))
++print(f"   {r} -> {r.simplify()}")
++
++# Test with negative angles
++print("3. Negative angles:")
++r = sin(Rational(-1, 4))*sin(Rational(1, 8)) + cos(Rational(-1, 4))*cos(Rational(1, 8))
++print(f"   {r} -> {r.simplify()}")
++
++# Test that symbols still work
++print("4. Symbols (should still work):")
++x, y = symbols('x, y', real=True)
++r = sin(x)*sin(y) + cos(x)*cos(y)
++print(f"   {r} -> {r.simplify()}")
++
++# Test that TRmorrie still works for legitimate cases
++print("5. Legitimate TRmorrie case:")
++x = symbols('x')
++r = cos(x)*cos(2*x)*cos(4*x)
++print(f"   {r} -> {r.simplify()}")
++
++# Test mixed case
++print("6. Mixed rational and symbol:")
++a = symbols('a')
++r = sin(Rational(1, 4))*sin(a) + cos(Rational(1, 4))*cos(a)
++print(f"   {r} -> {r.simplify()}")

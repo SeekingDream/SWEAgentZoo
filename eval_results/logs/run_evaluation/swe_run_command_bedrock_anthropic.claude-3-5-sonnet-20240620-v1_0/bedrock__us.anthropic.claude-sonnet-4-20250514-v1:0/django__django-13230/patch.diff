@@ -1,0 +1,652 @@
+diff --git a/django/contrib/syndication/views.py b/django/contrib/syndication/views.py
+index 68ffb0bfe0..a1b444a9e3 100644
+--- a/django/contrib/syndication/views.py
++++ b/django/contrib/syndication/views.py
+@@ -199,6 +199,16 @@ class Feed:
+             if updateddate and is_naive(updateddate):
+                 updateddate = make_aware(updateddate, tz)
+ 
++
++            # Get extra kwargs first to check for conflicts
++            extra_kwargs = self.item_extra_kwargs(item)
++            
++            # Add comments if not already in extra_kwargs and item_comments method exists
++            if 'comments' not in extra_kwargs:
++                comments = self._get_dynamic_attr('item_comments', item)
++                if comments is not None:
++                    extra_kwargs['comments'] = comments
++
+             feed.add_item(
+                 title=title,
+                 link=link,
+@@ -214,6 +224,6 @@ class Feed:
+                 author_link=author_link,
+                 categories=self._get_dynamic_attr('item_categories', item),
+                 item_copyright=self._get_dynamic_attr('item_copyright', item),
+-                **self.item_extra_kwargs(item)
++                **extra_kwargs
+             )
+         return feed
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..8be77e3ff4
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++
++# Final comprehensive test for item_comments functionality
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++
++class ComprehensiveFeed(Feed):
++    title = "Comprehensive Test Feed"
++    link = "/test/"
++    description = "Testing all comment scenarios"
++    
++    def items(self):
++        return [
++            {'title': 'Item with comments method', 'description': 'Desc 1', 'id': 1},
++            {'title': 'Item with None comments', 'description': 'Desc 2', 'id': 2},
++            {'title': 'Item with extra kwargs', 'description': 'Desc 3', 'id': 3},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return f"/item/{item['id']}/"
++    
++    def item_comments(self, item):
++        # Only provide comments for item 1
++        if item['id'] == 1:
++            return f"http://example.com/comments/{item['id']}"
++        return None
++    
++    def item_extra_kwargs(self, item):
++        # Only provide comments via extra_kwargs for item 3
++        if item['id'] == 3:
++            return {'comments': f"http://example.com/extra-comments/{item['id']}"}
++        return {}
++
++# Create a mock site object
++class MockSite:
++    domain = 'testserver'
++    name = 'testserver'
++
++# Mock the get_current_site function
++import django.contrib.sites.shortcuts
++original_get_current_site = django.contrib.sites.shortcuts.get_current_site
++django.contrib.sites.shortcuts.get_current_site = lambda request: MockSite()
++
++try:
++    feed = ComprehensiveFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'testserver'
++    request.META['SERVER_NAME'] = 'testserver'
++    request.META['SERVER_PORT'] = '80'
++    request.path = '/test/feed/'
++
++    response = feed(request)
++    print("=== FINAL COMPREHENSIVE TEST ===")
++    print("Feed generated successfully!")
++    
++    content = response.content.decode('utf-8')
++    
++    # Count comment elements
++    comment_count = content.count('<comments>')
++    print(f"Total comment elements found: {comment_count}")
++    
++    # Check specific scenarios
++    if 'http://example.com/comments/1' in content:
++        print("[OK] Item 1: Comments from item_comments method")
++    else:
++        print("[FAIL] Item 1: Missing comments from item_comments method")
++        
++    if 'http://example.com/extra-comments/3' in content:
++        print("[OK] Item 3: Comments from item_extra_kwargs")
++    else:
++        print("[FAIL] Item 3: Missing comments from item_extra_kwargs")
++        
++    # Item 2 should not have comments
++    item2_start = content.find('<title>Item with None comments</title>')
++    item2_end = content.find('</item>', item2_start)
++    item2_section = content[item2_start:item2_end] if item2_start != -1 and item2_end != -1 else ""
++    
++    if '<comments>' not in item2_section:
++        print("[OK] Item 2: No comments (as expected)")
++    else:
++        print("[FAIL] Item 2: Unexpected comments found")
++    
++    print(f"\nExpected: 2 comment elements, Found: {comment_count}")
++    if comment_count == 2:
++        print("[SUCCESS] All tests passed!")
++    else:
++        print("[FAILURE] Test count mismatch!")
++        
++    print("\nFeed content:")
++    print(content)
++    
++except Exception as e:
++    print(f"Error in comprehensive test: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    django.contrib.sites.shortcuts.get_current_site = original_get_current_site
+diff --git a/test_atom_comments.py b/test_atom_comments.py
+new file mode 100644
+index 0000000000..d2f79afcf8
+--- /dev/null
++++ b/test_atom_comments.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++# Test script to verify item_comments functionality with Atom feeds
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from django.utils import feedgenerator
++
++class TestAtomFeed(Feed):
++    feed_type = feedgenerator.Atom1Feed  # Use Atom instead of RSS
++    title = "Test Atom Feed"
++    link = "/test/"
++    description = "Test atom feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return f"/item/{item['title'].lower().replace(' ', '-')}/"
++    
++    def item_comments(self, item):
++        return item['comments']
++
++# Create a mock site object
++class MockSite:
++    domain = 'testserver'
++    name = 'testserver'
++
++# Mock the get_current_site function
++import django.contrib.sites.shortcuts
++original_get_current_site = django.contrib.sites.shortcuts.get_current_site
++django.contrib.sites.shortcuts.get_current_site = lambda request: MockSite()
++
++try:
++    feed = TestAtomFeed()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'testserver'
++    request.META['SERVER_NAME'] = 'testserver'
++    request.META['SERVER_PORT'] = '80'
++    request.path = '/test/feed/'
++
++    response = feed(request)
++    print("Atom feed generated successfully!")
++    print("Content type:", response['Content-Type'])
++    
++    content = response.content.decode('utf-8')
++    if 'comments' in content.lower():
++        print("[OK] Comments found in Atom feed content")
++    else:
++        print("[INFO] Comments not found in Atom feed content (may not be supported in Atom format)")
++        
++    print("\nAtom feed content:")
++    print(content)
++    
++except Exception as e:
++    print(f"Error generating Atom feed: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    django.contrib.sites.shortcuts.get_current_site = original_get_current_site
+diff --git a/test_comments.py b/test_comments.py
+new file mode 100644
+index 0000000000..0b05c02f06
+--- /dev/null
++++ b/test_comments.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python3
++
++# Test script to verify item_comments functionality
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from django.utils import feedgenerator
++
++class TestFeed(Feed):
++    title = "Test Feed"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments': 'http://example.com/comments/1'},
++            {'title': 'Item 2', 'description': 'Description 2', 'comments': 'http://example.com/comments/2'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return f"/item/{item['title'].lower().replace(' ', '-')}/"
++    
++    def item_comments(self, item):
++        return item['comments']
++
++# Create a mock site object to avoid database dependency
++class MockSite:
++    domain = 'testserver'
++    name = 'testserver'
++
++# Test the current implementation
++feed = TestFeed()
++request = HttpRequest()
++request.META['HTTP_HOST'] = 'testserver'
++request.META['SERVER_NAME'] = 'testserver'
++request.META['SERVER_PORT'] = '80'
++request.path = '/test/feed/'
++
++# Mock the get_current_site function
++import django.contrib.sites.shortcuts
++original_get_current_site = django.contrib.sites.shortcuts.get_current_site
++django.contrib.sites.shortcuts.get_current_site = lambda request: MockSite()
++
++try:
++    response = feed(request)
++    print("Feed generated successfully!")
++    print("Content type:", response['Content-Type'])
++    
++    # Check if comments are in the generated feed
++    content = response.content.decode('utf-8')
++    if 'comments' in content.lower():
++        print("[OK] Comments found in feed content")
++    else:
++        print("[FAIL] Comments NOT found in feed content")
++        
++    # Print a portion of the content to see what's generated
++    print("\nFeed content preview:")
++    print(content[:1000] + "..." if len(content) > 1000 else content)
++    
++except Exception as e:
++    print(f"Error generating feed: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    # Restore original function
++    django.contrib.sites.shortcuts.get_current_site = original_get_current_site
+diff --git a/test_comments_edge_cases.py b/test_comments_edge_cases.py
+new file mode 100644
+index 0000000000..4eb18af290
+--- /dev/null
++++ b/test_comments_edge_cases.py
+@@ -0,0 +1,115 @@
++#!/usr/bin/env python3
++
++# Test script to verify item_comments functionality with edge cases
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++from django.utils import feedgenerator
++
++class TestFeedWithMixedComments(Feed):
++    title = "Test Feed"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments': 'http://example.com/comments/1'},
++            {'title': 'Item 2', 'description': 'Description 2', 'comments': None},  # None comments
++            {'title': 'Item 3', 'description': 'Description 3'},  # No comments key
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return f"/item/{item['title'].lower().replace(' ', '-')}/"
++    
++    def item_comments(self, item):
++        return item.get('comments')  # Returns None if not present
++
++class TestFeedWithoutCommentsMethod(Feed):
++    title = "Test Feed Without Comments Method"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return f"/item/{item['title'].lower().replace(' ', '-')}/"
++    
++    # No item_comments method defined
++
++# Create a mock site object to avoid database dependency
++class MockSite:
++    domain = 'testserver'
++    name = 'testserver'
++
++# Mock the get_current_site function
++import django.contrib.sites.shortcuts
++original_get_current_site = django.contrib.sites.shortcuts.get_current_site
++django.contrib.sites.shortcuts.get_current_site = lambda request: MockSite()
++
++def test_feed(feed_class, test_name):
++    print(f"\n=== Testing {test_name} ===")
++    feed = feed_class()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'testserver'
++    request.META['SERVER_NAME'] = 'testserver'
++    request.META['SERVER_PORT'] = '80'
++    request.path = '/test/feed/'
++
++    try:
++        response = feed(request)
++        print("Feed generated successfully!")
++        
++        # Check if comments are in the generated feed
++        content = response.content.decode('utf-8')
++        comment_count = content.count('<comments>')
++        print(f"Number of comment elements found: {comment_count}")
++        
++        # Print the content to see what's generated
++        print("Feed content:")
++        print(content)
++        
++    except Exception as e:
++        print(f"Error generating feed: {e}")
++        import traceback
++        traceback.print_exc()
++
++try:
++    test_feed(TestFeedWithMixedComments, "Feed with mixed comments")
++    test_feed(TestFeedWithoutCommentsMethod, "Feed without item_comments method")
++    
++finally:
++    # Restore original function
++    django.contrib.sites.shortcuts.get_current_site = original_get_current_site
+diff --git a/test_comments_precedence.py b/test_comments_precedence.py
+new file mode 100644
+index 0000000000..3acfc29096
+--- /dev/null
++++ b/test_comments_precedence.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python3
++
++# Test script to verify precedence when both item_comments and item_extra_kwargs provide comments
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++
++class TestFeedWithBothMethods(Feed):
++    title = "Test Feed with Both Methods"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return f"/item/{item['title'].lower().replace(' ', '-')}/"
++    
++    def item_comments(self, item):
++        # This should NOT be used since item_extra_kwargs provides comments
++        return 'http://example.com/comments/from-method'
++    
++    def item_extra_kwargs(self, item):
++        # This should take precedence
++        return {'comments': 'http://example.com/comments/from-extra-kwargs'}
++
++# Create a mock site object
++class MockSite:
++    domain = 'testserver'
++    name = 'testserver'
++
++# Mock the get_current_site function
++import django.contrib.sites.shortcuts
++original_get_current_site = django.contrib.sites.shortcuts.get_current_site
++django.contrib.sites.shortcuts.get_current_site = lambda request: MockSite()
++
++try:
++    feed = TestFeedWithBothMethods()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'testserver'
++    request.META['SERVER_NAME'] = 'testserver'
++    request.META['SERVER_PORT'] = '80'
++    request.path = '/test/feed/'
++
++    response = feed(request)
++    print("Feed generated successfully with both methods!")
++    
++    content = response.content.decode('utf-8')
++    if 'from-extra-kwargs' in content:
++        print("[OK] item_extra_kwargs takes precedence over item_comments method")
++    elif 'from-method' in content:
++        print("[UNEXPECTED] item_comments method was used instead of item_extra_kwargs")
++    else:
++        print("[FAIL] No comments found")
++        
++    print("\nFeed content:")
++    print(content)
++    
++except Exception as e:
++    print(f"Error generating feed: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    django.contrib.sites.shortcuts.get_current_site = original_get_current_site
+diff --git a/test_item_extra_kwargs.py b/test_item_extra_kwargs.py
+new file mode 100644
+index 0000000000..d06eaff100
+--- /dev/null
++++ b/test_item_extra_kwargs.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++# Test script to verify that item_extra_kwargs still works for comments
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.syndication',
++        ],
++        ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.syndication.views import Feed
++from django.http import HttpRequest
++
++class TestFeedWithExtraKwargs(Feed):
++    title = "Test Feed with Extra Kwargs"
++    link = "/test/"
++    description = "Test feed description"
++    
++    def items(self):
++        return [
++            {'title': 'Item 1', 'description': 'Description 1', 'comments': 'http://example.com/comments/1'},
++        ]
++    
++    def item_title(self, item):
++        return item['title']
++    
++    def item_description(self, item):
++        return item['description']
++    
++    def item_link(self, item):
++        return f"/item/{item['title'].lower().replace(' ', '-')}/"
++    
++    def item_extra_kwargs(self, item):
++        # The old way of adding comments via item_extra_kwargs
++        return {'comments': item.get('comments')}
++
++# Create a mock site object
++class MockSite:
++    domain = 'testserver'
++    name = 'testserver'
++
++# Mock the get_current_site function
++import django.contrib.sites.shortcuts
++original_get_current_site = django.contrib.sites.shortcuts.get_current_site
++django.contrib.sites.shortcuts.get_current_site = lambda request: MockSite()
++
++try:
++    feed = TestFeedWithExtraKwargs()
++    request = HttpRequest()
++    request.META['HTTP_HOST'] = 'testserver'
++    request.META['SERVER_NAME'] = 'testserver'
++    request.META['SERVER_PORT'] = '80'
++    request.path = '/test/feed/'
++
++    response = feed(request)
++    print("Feed generated successfully using item_extra_kwargs!")
++    
++    content = response.content.decode('utf-8')
++    if 'comments' in content.lower():
++        print("[OK] Comments found in feed content via item_extra_kwargs")
++    else:
++        print("[FAIL] Comments NOT found in feed content")
++        
++    print("\nFeed content:")
++    print(content)
++    
++except Exception as e:
++    print(f"Error generating feed: {e}")
++    import traceback
++    traceback.print_exc()
++finally:
++    django.contrib.sites.shortcuts.get_current_site = original_get_current_site

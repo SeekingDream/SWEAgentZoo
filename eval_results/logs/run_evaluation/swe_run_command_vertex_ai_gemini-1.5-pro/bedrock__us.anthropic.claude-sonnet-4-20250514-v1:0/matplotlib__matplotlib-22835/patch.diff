@@ -1,0 +1,246 @@
+diff --git a/final_integration_test.py b/final_integration_test.py
+new file mode 100644
+index 0000000000..2dfed5ea15
+--- /dev/null
++++ b/final_integration_test.py
+@@ -0,0 +1,55 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++def test_interactive_boundary_norm():
++    """
++    Test the exact scenario from the PR description to ensure the bug is fixed.
++    This simulates what happens when a user hovers over an image with BoundaryNorm.
++    """
++    print("Testing the exact PR scenario...")
++    
++    # Exact code from the PR description
++    fig, ax = plt.subplots()
++    norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++    X = np.random.randn(10, 10)
++    pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++    
++    # Simulate mouse hover at different positions
++    print("Simulating mouse hover at different positions...")
++    
++    for i in range(3):
++        for j in range(3):
++            try:
++                # This is what gets called when hovering over the image
++                cursor_data = pc.format_cursor_data(X[i, j])
++                print(f"  Position ({i},{j}): {cursor_data} ✓")
++            except Exception as e:
++                print(f"  Position ({i},{j}): FAILED - {e}")
++                return False
++    
++    print("✓ All hover positions work correctly!")
++    
++    # Test edge cases that might occur during interaction
++    print("Testing edge cases...")
++    
++    # Test with boundary values
++    boundary_values = [-4, -2, 0, 2, 4]
++    for val in boundary_values:
++        try:
++            cursor_data = pc.format_cursor_data(val)
++            print(f"  Boundary value {val}: {cursor_data} ✓")
++        except Exception as e:
++            print(f"  Boundary value {val}: FAILED - {e}")
++            return False
++    
++    print("✓ All edge cases work correctly!")
++    print("✓ PR bug is fixed - BoundaryNorm no longer crashes on mouse hover!")
++    return True
++
++if __name__ == "__main__":
++    success = test_interactive_boundary_norm()
++    if success:
++        print("\n🎉 SUCCESS: The bug described in the PR has been fixed!")
++    else:
++        print("\n❌ FAILURE: The bug still exists!")
+diff --git a/lib/matplotlib/artist.py b/lib/matplotlib/artist.py
+index 1f33b9d3ec..eab54a400e 100644
+--- a/lib/matplotlib/artist.py
++++ b/lib/matplotlib/artist.py
+@@ -1304,10 +1304,14 @@ class Artist:
+             normed = self.norm(data)
+             if np.isfinite(normed):
+                 # Midpoints of neighboring color intervals.
+-                neighbors = self.norm.inverse(
+-                    (int(self.norm(data) * n) + np.array([0, 1])) / n)
+-                delta = abs(neighbors - data).max()
+-                g_sig_digits = cbook._g_sig_digits(data, delta)
++                try:
++                    neighbors = self.norm.inverse(
++                        (int(self.norm(data) * n) + np.array([0, 1])) / n)
++                    delta = abs(neighbors - data).max()
++                    g_sig_digits = cbook._g_sig_digits(data, delta)
++                except ValueError:
++                    # Some norms (e.g., BoundaryNorm) are not invertible
++                    g_sig_digits = 3  # Use default precision
+             else:
+                 g_sig_digits = 3  # Consistent with default below.
+             return "[{:-#.{}g}]".format(data, g_sig_digits)
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..9309f9067f
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,19 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++# Reproduce the bug
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++# Try to trigger the format_cursor_data method
++# This would normally be called when hovering over the image
++try:
++    # Simulate what happens when hovering - format_cursor_data gets called
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print("No error occurred, cursor_data:", cursor_data)
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/test_boundary_norm_cursor.py b/test_boundary_norm_cursor.py
+new file mode 100644
+index 0000000000..f0bdbf9c1d
+--- /dev/null
++++ b/test_boundary_norm_cursor.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++def test_boundary_norm_cursor_data():
++    """Test that format_cursor_data works with BoundaryNorm (issue #...)"""
++    fig, ax = plt.subplots()
++    norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++    X = np.random.randn(10, 10)
++    pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++    
++    # This should not raise a ValueError
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    
++    # Should return a formatted string with the data value
++    assert cursor_data.startswith('[')
++    assert cursor_data.endswith(']')
++    
++    # Test with various data types
++    cursor_data_int = pc.format_cursor_data(1)
++    assert cursor_data_int == '[1.00]'
++    
++    cursor_data_float = pc.format_cursor_data(1.5)
++    assert cursor_data_float == '[1.50]'
++    
++    print("BoundaryNorm cursor data test passed!")
++
++if __name__ == "__main__":
++    test_boundary_norm_cursor_data()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..7bcf2bea8e
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,34 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("Testing edge cases...")
++
++# Test 1: BoundaryNorm with infinite values
++print("\n1. Testing BoundaryNorm with infinite values:")
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.array([[np.inf, -np.inf, np.nan, 1.0]])
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++for i, val in enumerate([np.inf, -np.inf, np.nan, 1.0]):
++    try:
++        cursor_data = pc.format_cursor_data(val)
++        print(f"   Value {val}: SUCCESS - cursor_data = {cursor_data}")
++    except Exception as e:
++        print(f"   Value {val}: FAILED - {e}")
++
++# Test 2: BoundaryNorm with very small boundaries
++print("\n2. Testing BoundaryNorm with small boundaries:")
++fig2, ax2 = plt.subplots()
++norm2 = mpl.colors.BoundaryNorm([0, 0.1], 256)
++X2 = np.array([[0.05]])
++pc2 = ax2.imshow(X2, cmap='RdBu_r', norm=norm2)
++
++try:
++    cursor_data = pc2.format_cursor_data(0.05)
++    print(f"   SUCCESS: cursor_data = {cursor_data}")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++print("\nEdge case tests completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..e2ca70ec0e
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,56 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("Testing BoundaryNorm fix...")
++
++# Test 1: BoundaryNorm (the original bug case)
++print("\n1. Testing BoundaryNorm:")
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++try:
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print(f"   SUCCESS: cursor_data = {cursor_data}")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++# Test 2: Regular Normalize (should still work as before)
++print("\n2. Testing regular Normalize:")
++fig2, ax2 = plt.subplots()
++norm2 = mpl.colors.Normalize(vmin=-2, vmax=2)
++pc2 = ax2.imshow(X, cmap='RdBu_r', norm=norm2)
++
++try:
++    cursor_data2 = pc2.format_cursor_data(X[0, 0])
++    print(f"   SUCCESS: cursor_data = {cursor_data2}")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++# Test 3: LogNorm (should still work as before)
++print("\n3. Testing LogNorm:")
++fig3, ax3 = plt.subplots()
++X_positive = np.abs(X) + 0.1  # Make sure all values are positive for LogNorm
++norm3 = mpl.colors.LogNorm(vmin=0.1, vmax=10)
++pc3 = ax3.imshow(X_positive, cmap='RdBu_r', norm=norm3)
++
++try:
++    cursor_data3 = pc3.format_cursor_data(X_positive[0, 0])
++    print(f"   SUCCESS: cursor_data = {cursor_data3}")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++# Test 4: Test with masked data
++print("\n4. Testing with masked data:")
++X_masked = np.ma.masked_array(X, mask=np.zeros_like(X, dtype=bool))
++X_masked.mask[0, 0] = True  # Mask one element
++
++try:
++    cursor_data4 = pc.format_cursor_data(X_masked[0, 0])
++    print(f"   SUCCESS: cursor_data = {cursor_data4}")
++except Exception as e:
++    print(f"   FAILED: {e}")
++
++print("\nAll tests completed!")

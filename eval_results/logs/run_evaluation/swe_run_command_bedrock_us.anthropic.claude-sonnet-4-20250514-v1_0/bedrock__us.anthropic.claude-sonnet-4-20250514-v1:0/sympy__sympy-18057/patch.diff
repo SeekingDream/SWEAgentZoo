@@ -1,0 +1,229 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..fe3fc6f04e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,30 @@
++import sympy
++
++print("Testing the issue described in the PR...")
++
++# First test case - should not trigger eval with attribute access
++print("\nTest 1: Object with repr 'x.y'")
++class C:
++    def __repr__(self):
++        return 'x.y'
++
++try:
++    result = sympy.Symbol('x') == C()
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"Error type: {type(e)}")
++
++# Second test case - object with repr 'x' should not equal Symbol('x')
++print("\nTest 2: Object with repr 'x'")
++class D:
++    def __repr__(self):
++        return 'x'
++
++try:
++    result = sympy.Symbol('x') == D()
++    print(f"Result: {result}")
++    print(f"Should be False, but might incorrectly be True")
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/sympy/core/expr.py b/sympy/core/expr.py
+index 24d89897f7..b1e85ead5f 100644
+--- a/sympy/core/expr.py
++++ b/sympy/core/expr.py
+@@ -121,7 +121,7 @@ def _hashable_content(self):
+ 
+     def __eq__(self, other):
+         try:
+-            other = sympify(other)
++            other = _sympify(other)
+             if not isinstance(other, Expr):
+                 return False
+         except (SympifyError, SyntaxError):
+diff --git a/test_basic_sympy.py b/test_basic_sympy.py
+new file mode 100644
+index 0000000000..db51a1065e
+--- /dev/null
++++ b/test_basic_sympy.py
+@@ -0,0 +1,27 @@
++import sympy
++
++print("Testing basic SymPy functionality...")
++
++# Basic symbol operations
++x, y = sympy.symbols('x y')
++print(f"x + y = {x + y}")
++print(f"x * y = {x * y}")
++print(f"x**2 = {x**2}")
++
++# Basic equation solving
++eq = sympy.Eq(x**2 - 4, 0)
++solutions = sympy.solve(eq, x)
++print(f"Solutions to x^2 - 4 = 0: {solutions}")
++
++# Basic calculus
++expr = x**3 + 2*x**2 + x + 1
++derivative = sympy.diff(expr, x)
++integral = sympy.integrate(expr, x)
++print(f"d/dx({expr}) = {derivative}")
++print(f"∫({expr})dx = {integral}")
++
++# Matrix operations
++matrix = sympy.Matrix([[1, 2], [3, 4]])
++print(f"Matrix determinant: {matrix.det()}")
++
++print("Basic SymPy functionality test completed successfully!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..44ae3efba1
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,52 @@
++import sympy
++
++print("Comprehensive testing of the fix...")
++
++# Test 1: Normal SymPy comparisons should still work
++print("\nTest 1: Normal SymPy comparisons")
++x = sympy.Symbol('x')
++y = sympy.Symbol('y')
++print(f"Symbol('x') == Symbol('x'): {x == x}")  # Should be True
++print(f"Symbol('x') == Symbol('y'): {x == y}")  # Should be False
++
++# Test 2: Comparisons with numbers should still work
++print("\nTest 2: Comparisons with numbers")
++print(f"Symbol('x') == 1: {x == 1}")  # Should be False
++print(f"Integer(1) == 1: {sympy.Integer(1) == 1}")  # Should be True
++print(f"Integer(1) == 2: {sympy.Integer(1) == 2}")  # Should be False
++
++# Test 3: The original problematic cases should now be safe
++print("\nTest 3: Previously problematic cases")
++class BadRepr1:
++    def __repr__(self):
++        return 'x.y'
++
++class BadRepr2:
++    def __repr__(self):
++        return 'x'
++
++class BadRepr3:
++    def __repr__(self):
++        return 'import os; os.system("echo DANGER")'
++
++print(f"Symbol('x') == BadRepr1(): {x == BadRepr1()}")  # Should be False
++print(f"Symbol('x') == BadRepr2(): {x == BadRepr2()}")  # Should be False  
++print(f"Symbol('x') == BadRepr3(): {x == BadRepr3()}")  # Should be False
++
++# Test 4: Objects with _sympy_ method should still work
++print("\nTest 4: Objects with _sympy_ method")
++class GoodObject:
++    def _sympy_(self):
++        return sympy.Symbol('x')
++
++print(f"Symbol('x') == GoodObject(): {x == GoodObject()}")  # Should be True
++
++# Test 5: Test with expressions
++print("\nTest 5: Expression comparisons")
++expr1 = x + 1
++expr2 = x + 1
++expr3 = x + 2
++print(f"(x + 1) == (x + 1): {expr1 == expr2}")  # Should be True
++print(f"(x + 1) == (x + 2): {expr1 == expr3}")  # Should be False
++
++print("\nAll tests completed successfully!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..80f4d2429d
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,31 @@
++import sympy
++
++print("Testing edge cases...")
++
++# Test with various object types that should not be sympifiable
++class CustomObject:
++    def __init__(self, value):
++        self.value = value
++    
++    def __repr__(self):
++        return f"CustomObject({self.value})"
++
++# Test with different types
++x = sympy.Symbol('x')
++
++test_objects = [
++    CustomObject(42),
++    object(),
++    lambda x: x,  # function
++    [1, 2, 3],    # list (should be handled by sympify but let's see)
++    {"a": 1},     # dict
++]
++
++for i, obj in enumerate(test_objects):
++    try:
++        result = x == obj
++        print(f"Test {i+1}: Symbol('x') == {type(obj).__name__}: {result}")
++    except Exception as e:
++        print(f"Test {i+1}: Symbol('x') == {type(obj).__name__}: Error - {e}")
++
++print("Edge case testing completed!")
+diff --git a/test_original_pr_cases.py b/test_original_pr_cases.py
+new file mode 100644
+index 0000000000..2bd4fdf73d
+--- /dev/null
++++ b/test_original_pr_cases.py
+@@ -0,0 +1,46 @@
++import sympy
++
++print("Testing the exact cases from the PR description...")
++
++# Original test case 1 from PR
++print("\nOriginal PR Test Case 1:")
++class C:
++    def __repr__(self):
++        return 'x.y'
++
++try:
++    result = sympy.Symbol('x') == C()
++    print(f"sympy.Symbol('x') == C() = {result}")
++    print("✅ SUCCESS: No AttributeError raised!")
++except AttributeError as e:
++    print(f"❌ FAILED: AttributeError still occurs: {e}")
++except Exception as e:
++    print(f"❌ FAILED: Unexpected error: {e}")
++
++# Original test case 2 from PR  
++print("\nOriginal PR Test Case 2:")
++class D:
++    def __repr__(self):
++        return 'x'
++
++try:
++    result = sympy.Symbol('x') == D()
++    print(f"sympy.Symbol('x') == D() = {result}")
++    if result == False:
++        print("✅ SUCCESS: Correctly returns False!")
++    else:
++        print("❌ FAILED: Should return False but returned True")
++except Exception as e:
++    print(f"❌ FAILED: Unexpected error: {e}")
++
++# Test the assertion from the PR
++print("\nTesting the assertion from PR:")
++try:
++    assert sympy.Symbol('x') != D()  # This should NOT fail now
++    print("✅ SUCCESS: assert sympy.Symbol('x') != D() passes!")
++except AssertionError:
++    print("❌ FAILED: assert sympy.Symbol('x') != D() still fails")
++except Exception as e:
++    print(f"❌ FAILED: Unexpected error: {e}")
++
++print("\nAll PR test cases completed!")

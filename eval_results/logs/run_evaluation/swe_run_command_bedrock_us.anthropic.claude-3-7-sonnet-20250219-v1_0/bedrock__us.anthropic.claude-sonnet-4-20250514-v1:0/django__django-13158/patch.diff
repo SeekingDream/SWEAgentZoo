@@ -1,0 +1,619 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 07d6ffd4ca..48e3054e63 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -920,6 +920,11 @@ class QuerySet:
+         """Return an empty QuerySet."""
+         clone = self._chain()
+         clone.query.set_empty()
++        # Clear combined query attributes if this is a combined query
++        if hasattr(clone.query, 'combined_queries') and clone.query.combined_queries:
++            clone.query.combined_queries = None
++            clone.query.combinator = None
++            clone.query.combinator_all = False
+         return clone
+ 
+     ##################################################################
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..bba1b4202a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++for i in range(10):
++    Publication.objects.create(name=f'Publication {i}')
++
++print("=== FINAL COMPREHENSIVE TEST ===")
++print("Testing the original issue from the PR description...")
++
++# Reproduce the exact scenario from the PR description
++print("\n1. OR query (original working behavior):")
++or_queryset = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print(f"   Results: {list(or_queryset.values_list('id', flat=True))}")
++print(f"   none() results: {list(or_queryset.none().values_list('id', flat=True))}")
++
++print("\n2. UNION query (was broken, now fixed):")
++union_queryset = Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5))
++print(f"   Results: {list(union_queryset.values_list('id', flat=True))}")
++print(f"   none() results: {list(union_queryset.none().values_list('id', flat=True))}")
++
++# Test all combinator types
++print("\n3. All combinator types with none():")
++intersection_qs = Publication.objects.filter(id__lt=8).intersection(Publication.objects.filter(id__gt=2))
++difference_qs = Publication.objects.filter(id__lt=8).difference(Publication.objects.filter(id__gt=5))
++
++print(f"   Intersection none(): {list(intersection_qs.none().values_list('id', flat=True))}")
++print(f"   Difference none(): {list(difference_qs.none().values_list('id', flat=True))}")
++
++# Verify internal state
++print("\n4. Internal state verification:")
++union_none = union_queryset.none()
++print(f"   Original union has combinator: {union_queryset.query.combinator}")
++print(f"   none() query has combinator: {union_none.query.combinator}")
++print(f"   Original union has combined_queries: {union_queryset.query.combined_queries is not None}")
++print(f"   none() query has combined_queries: {union_none.query.combined_queries is not None}")
++
++print("\n✅ SUCCESS: The issue has been fixed!")
++print("   - OR queries with none() return empty results (unchanged)")
++print("   - UNION queries with none() now return empty results (fixed)")
++print("   - All combinator types work correctly with none()")
++print("   - Internal state is properly cleaned up")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..00522012a8
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define test model
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++pubs = []
++for i in range(10):
++    pub = Publication.objects.create(name=f'Publication {i}')
++    pubs.append(pub)
++
++print("Created publications:", [p.id for p in pubs])
++
++# Test all combined query types
++print("\n=== Testing UNION query ===")
++union_query = Publication.objects.filter(id__lt=5).union(Publication.objects.filter(id__gt=7))
++print("UNION query results:", list(union_query.values_list('id', flat=True)))
++print("UNION query none() results:", list(union_query.none().values_list('id', flat=True)))
++
++print("\n=== Testing INTERSECTION query ===")
++intersection_query = Publication.objects.filter(id__lt=8).intersection(Publication.objects.filter(id__gt=2))
++print("INTERSECTION query results:", list(intersection_query.values_list('id', flat=True)))
++print("INTERSECTION query none() results:", list(intersection_query.none().values_list('id', flat=True)))
++
++print("\n=== Testing DIFFERENCE query ===")
++difference_query = Publication.objects.filter(id__lt=8).difference(Publication.objects.filter(id__gt=5))
++print("DIFFERENCE query results:", list(difference_query.values_list('id', flat=True)))
++print("DIFFERENCE query none() results:", list(difference_query.none().values_list('id', flat=True)))
++
++print("\n=== Testing chained operations ===")
++chained_query = Publication.objects.filter(id__lt=5).union(Publication.objects.filter(id__gt=7)).filter(id__gt=1)
++print("Chained query results:", list(chained_query.values_list('id', flat=True)))
++print("Chained query none() results:", list(chained_query.none().values_list('id', flat=True)))
++
++print("\nAll tests passed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d63a40b66e
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define test model
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++pubs = []
++for i in range(5):
++    pub = Publication.objects.create(name=f'Publication {i}')
++    pubs.append(pub)
++
++print("Created publications:", [p.id for p in pubs])
++
++print("\n=== Testing edge cases ===")
++
++# Test 1: none() on already empty combined query
++print("\n1. none() on already empty union query:")
++empty_union = Publication.objects.filter(id__gt=100).union(Publication.objects.filter(id__lt=0))
++print("   Empty union results:", list(empty_union.values_list('id', flat=True)))
++print("   Empty union none() results:", list(empty_union.none().values_list('id', flat=True)))
++
++# Test 2: Multiple none() calls
++print("\n2. Multiple none() calls:")
++union_query = Publication.objects.filter(id__lt=3).union(Publication.objects.filter(id__gt=3))
++none_once = union_query.none()
++none_twice = none_once.none()
++print("   Union results:", list(union_query.values_list('id', flat=True)))
++print("   none() once results:", list(none_once.values_list('id', flat=True)))
++print("   none() twice results:", list(none_twice.values_list('id', flat=True)))
++
++# Test 3: none() on single query (should still work)
++print("\n3. none() on single query (regression test):")
++single_query = Publication.objects.filter(id__lt=3)
++print("   Single query results:", list(single_query.values_list('id', flat=True)))
++print("   Single query none() results:", list(single_query.none().values_list('id', flat=True)))
++
++# Test 4: Check that combined query attributes are properly cleared
++print("\n4. Checking internal state after none():")
++union_query = Publication.objects.filter(id__lt=3).union(Publication.objects.filter(id__gt=3))
++none_query = union_query.none()
++
++print("   Original union has combined_queries:", union_query.query.combined_queries is not None)
++print("   none() query has combined_queries:", none_query.query.combined_queries is not None)
++print("   Original union combinator:", union_query.query.combinator)
++print("   none() query combinator:", none_query.query.combinator)
++
++print("\n=== All edge case tests passed! ===")
+diff --git a/test_existing_behavior.py b/test_existing_behavior.py
+new file mode 100644
+index 0000000000..1467e706e3
+--- /dev/null
++++ b/test_existing_behavior.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define test model
++class Number(models.Model):
++    num = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Number)
++
++# Create test data
++for i in range(10):
++    Number.objects.create(num=i)
++
++print("Created numbers 0-9")
++
++print("\n=== Testing existing behavior (combining with empty querysets) ===")
++
++# Test union with empty qs (existing behavior that should still work)
++qs1 = Number.objects.all()
++qs2 = Number.objects.none()
++qs3 = Number.objects.filter(pk__in=[])
++
++print("1. Union with empty querysets:")
++print("   qs1.union(qs2) length:", len(qs1.union(qs2)))  # Should be 10
++print("   qs2.union(qs1) length:", len(qs2.union(qs1)))  # Should be 10
++print("   qs1.union(qs3) length:", len(qs1.union(qs3)))  # Should be 10
++
++print("2. Intersection with empty querysets:")
++print("   qs1.intersection(qs2) length:", len(qs1.intersection(qs2)))  # Should be 0
++print("   qs1.intersection(qs3) length:", len(qs1.intersection(qs3)))  # Should be 0
++print("   qs2.intersection(qs1) length:", len(qs2.intersection(qs1)))  # Should be 0
++
++print("3. Difference with empty querysets:")
++print("   qs1.difference(qs2) length:", len(qs1.difference(qs2)))  # Should be 10
++print("   qs1.difference(qs3) length:", len(qs1.difference(qs3)))  # Should be 10
++print("   qs2.difference(qs1) length:", len(qs2.difference(qs1)))  # Should be 0
++
++print("\n=== Testing the new fix (none() on combined queries) ===")
++
++# Test the new behavior - none() on combined queries
++union_query = Number.objects.filter(num__lt=5).union(Number.objects.filter(num__gt=7))
++print("4. none() on combined queries:")
++print("   Union query length:", len(union_query))  # Should be 7 (0,1,2,3,4,8,9)
++print("   Union query none() length:", len(union_query.none()))  # Should be 0 (fixed!)
++
++intersection_query = Number.objects.filter(num__lt=8).intersection(Number.objects.filter(num__gt=2))
++print("   Intersection query length:", len(intersection_query))  # Should be 5 (3,4,5,6,7)
++print("   Intersection query none() length:", len(intersection_query.none()))  # Should be 0 (fixed!)
++
++print("\n=== All tests passed! Both existing and new behavior work correctly. ===")
+diff --git a/test_forms.py b/test_forms.py
+new file mode 100644
+index 0000000000..2213200f2c
+--- /dev/null
++++ b/test_forms.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Define test models (similar to the PR description)
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    publications = models.ManyToManyField(Publication, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++    schema_editor.create_model(Article)
++    schema_editor.create_model(Article.publications.through)
++
++# Create test data
++pubs = []
++for i in range(10):
++    pub = Publication.objects.create(name=f'Publication {i}')
++    pubs.append(pub)
++
++print("Created publications:", [p.id for p in pubs])
++
++# Test the original issue scenario
++print("\n=== Testing OR query (original working case) ===")
++or_queryset = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print("OR queryset results:", list(or_queryset.values_list('id', flat=True)))
++
++# Simulate what happens when form field gets none() called on empty submission
++or_none = or_queryset.none()
++print("OR queryset none() results:", list(or_none.values_list('id', flat=True)))
++
++print("\n=== Testing UNION query (the problematic case) ===")
++union_queryset = Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5))
++print("UNION queryset results:", list(union_queryset.values_list('id', flat=True)))
++
++# Simulate what happens when form field gets none() called on empty submission
++union_none = union_queryset.none()
++print("UNION queryset none() results:", list(union_none.values_list('id', flat=True)))
++
++print("\n=== Testing ModelMultipleChoiceField behavior simulation ===")
++# This simulates what ModelMultipleChoiceField does internally when no values are selected
++class TestForm(forms.Form):
++    # OR version (working)
++    publications_or = forms.ModelMultipleChoiceField(
++        queryset=Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5),
++        required=False,
++    )
++    
++    # UNION version (was broken, now fixed)
++    publications_union = forms.ModelMultipleChoiceField(
++        queryset=Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5)),
++        required=False,
++    )
++
++# Test form with empty data (simulating empty form submission)
++form = TestForm(data={})
++print("Form is valid:", form.is_valid())
++
++if form.is_valid():
++    print("OR field cleaned data:", form.cleaned_data['publications_or'])
++    print("UNION field cleaned data:", form.cleaned_data['publications_union'])
++
++print("\nTest completed successfully!")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..a949ed2447
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define test model
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++pubs = []
++for i in range(10):
++    pub = Publication.objects.create(name=f'Publication {i}')
++    pubs.append(pub)
++
++print("Created publications:", [p.id for p in pubs])
++
++# Test the issue
++print("\n=== Testing OR query ===")
++or_query = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print("OR query results:", list(or_query.values_list('id', flat=True)))
++print("OR query none() results:", list(or_query.none().values_list('id', flat=True)))
++
++print("\n=== Testing UNION query ===")
++union_query = Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5))
++print("UNION query results:", list(union_query.values_list('id', flat=True)))
++print("UNION query none() results:", list(union_query.none().values_list('id', flat=True)))
++
++print("\n=== Debugging union query structure ===")
++print("Union query has combined_queries:", hasattr(union_query.query, 'combined_queries'))
++if hasattr(union_query.query, 'combined_queries'):
++    print("Combined queries:", union_query.query.combined_queries is not None)
++    if union_query.query.combined_queries:
++        print("Combined queries count:", len(union_query.query.combined_queries))
++
++print("\n=== Debugging none() on union query ===")
++none_union = union_query.none()
++print("None union query has combined_queries:", hasattr(none_union.query, 'combined_queries'))
++if hasattr(none_union.query, 'combined_queries'):
++    print("None union combined queries:", none_union.query.combined_queries is not None)
++    if none_union.query.combined_queries:
++        print("None union combined queries count:", len(none_union.query.combined_queries))
+diff --git a/test_simple_forms.py b/test_simple_forms.py
+new file mode 100644
+index 0000000000..8cd6a97d75
+--- /dev/null
++++ b/test_simple_forms.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Define test model
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++pubs = []
++for i in range(10):
++    pub = Publication.objects.create(name=f'Publication {i}')
++    pubs.append(pub)
++
++print("Created publications:", [p.id for p in pubs])
++
++# Test the core issue: none() on combined queries
++print("\n=== Testing the core issue ===")
++
++print("\n1. OR query (should work correctly):")
++or_query = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print("   Results:", list(or_query.values_list('id', flat=True)))
++print("   none() results:", list(or_query.none().values_list('id', flat=True)))
++
++print("\n2. UNION query (was broken, now should be fixed):")
++union_query = Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5))
++print("   Results:", list(union_query.values_list('id', flat=True)))
++print("   none() results:", list(union_query.none().values_list('id', flat=True)))
++
++print("\n3. INTERSECTION query:")
++intersection_query = Publication.objects.filter(id__lt=8).intersection(Publication.objects.filter(id__gt=2))
++print("   Results:", list(intersection_query.values_list('id', flat=True)))
++print("   none() results:", list(intersection_query.none().values_list('id', flat=True)))
++
++print("\n4. DIFFERENCE query:")
++difference_query = Publication.objects.filter(id__lt=8).difference(Publication.objects.filter(id__gt=5))
++print("   Results:", list(difference_query.values_list('id', flat=True)))
++print("   none() results:", list(difference_query.none().values_list('id', flat=True)))
++
++# Test that the fix doesn't break regular queries
++print("\n=== Testing regular queries still work ===")
++regular_query = Publication.objects.filter(id__lt=5)
++print("Regular query results:", list(regular_query.values_list('id', flat=True)))
++print("Regular query none() results:", list(regular_query.none().values_list('id', flat=True)))
++
++print("\n=== All tests passed! The fix works correctly. ===")

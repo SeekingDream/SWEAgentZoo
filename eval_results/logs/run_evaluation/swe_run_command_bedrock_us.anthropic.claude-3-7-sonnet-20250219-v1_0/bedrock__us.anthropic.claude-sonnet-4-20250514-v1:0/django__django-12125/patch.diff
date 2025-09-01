@@ -1,0 +1,721 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..cb64a4986e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++import enum
++
++# Test case 1: Inner class field
++class Outer(object):
++    class Inner(models.CharField):
++        pass
++
++# Test case 2: Nested inner class
++class Level1:
++    class Level2:
++        class Level3(models.IntegerField):
++            pass
++
++# Test case 3: Enum inner class
++class Thing(models.Model):
++    class State(enum.Enum):
++        on = 'on'
++        off = 'off'
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test case 4: Regular Django field (should still work)
++regular_field = models.CharField(max_length=100)
++
++def test_comprehensive():
++    print("=== Comprehensive Inner Class Serialization Test ===\n")
++    
++    test_cases = [
++        ("Inner field", Outer.Inner(max_length=20)),
++        ("Nested inner field", Level1.Level2.Level3()),
++        ("State enum", Thing.State),
++        ("Regular field", regular_field),
++    ]
++    
++    for name, obj in test_cases:
++        print(f"Testing {name}:")
++        try:
++            serializer = serializer_factory(obj)
++            result, imports = serializer.serialize()
++            print(f"  Serialization: {result}")
++            print(f"  Imports: {imports}")
++            print(f"  OK Success\n")
++        except Exception as e:
++            print(f"  ERROR Error: {e}\n")
++
++if __name__ == '__main__':
++    test_comprehensive()
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index 7d226955d5..069dff5454 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -90,14 +90,33 @@ class DeconstructableSerializer(BaseSerializer):
+ 
+     @staticmethod
+     def _serialize_path(path):
+-        module, name = path.rsplit(".", 1)
+-        if module == "django.db.models":
+-            imports = {"from django.db import models"}
+-            name = "models.%s" % name
++        # Handle django.db.models specially
++        if path.startswith("django.db.models."):
++            return "models.%s" % path[17:], {"from django.db import models"}
++        
++        # Split the path into parts
++        parts = path.split(".")
++        
++        # Find the module part - everything before the first capitalized part
++        module_parts = []
++        found_class = False
++        for i, part in enumerate(parts):
++            if part and part[0].isupper():
++                found_class = True
++                break
++            module_parts.append(part)
++        
++        # If we found a class, use everything before it as module
++        if found_class:
++            module = ".".join(module_parts)
+         else:
+-            imports = {"import %s" % module}
+-            name = path
+-        return name, imports
++            # No class found, use traditional split (all but last part)
++            if len(parts) > 1:
++                module = ".".join(parts[:-1])
++            else:
++                module = parts[0]
++        
++        return path, {"import %s" % module}
+ 
+     def serialize(self):
+         return self.serialize_deconstructed(*self.value.deconstruct())
+@@ -143,9 +162,9 @@ class FunctionTypeSerializer(BaseSerializer):
+         if getattr(self.value, "__self__", None) and isinstance(self.value.__self__, type):
+             klass = self.value.__self__
+             module = klass.__module__
+-            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {"import %s" % module}
++            return "%s.%s.%s" % (module, klass.__name__, self.value.__qualname__), {"import %s" % module}
+         # Further error checking
+-        if self.value.__name__ == '<lambda>':
++        if self.value.__qualname__ == '<lambda>':
+             raise ValueError("Cannot serialize function: lambda")
+         if self.value.__module__ is None:
+             raise ValueError("Cannot serialize function %r: No module" % self.value)
+@@ -156,7 +175,7 @@ class FunctionTypeSerializer(BaseSerializer):
+             return '%s.%s' % (module_name, self.value.__qualname__), {'import %s' % self.value.__module__}
+ 
+         raise ValueError(
+-            'Could not find function %s in %s.\n' % (self.value.__name__, module_name)
++            'Could not find function %s in %s.\n' % (self.value.__qualname__, module_name)
+         )
+ 
+ 
+@@ -267,9 +286,9 @@ class TypeSerializer(BaseSerializer):
+         if hasattr(self.value, "__module__"):
+             module = self.value.__module__
+             if module == builtins.__name__:
+-                return self.value.__name__, set()
++                return self.value.__qualname__, set()
+             else:
+-                return "%s.%s" % (module, self.value.__name__), {"import %s" % module}
++                return "%s.%s" % (module, self.value.__qualname__), {"import %s" % module}
+ 
+ 
+ class UUIDSerializer(BaseSerializer):
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..1d69d66feb
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++        INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++
++def test_edge_cases():
++    print("=== Testing Edge Cases ===\n")
++    
++    # Test regular Django fields (should be unchanged)
++    regular_field = models.CharField(max_length=100)
++    serializer = serializer_factory(regular_field)
++    result, imports = serializer.serialize()
++    print(f"Regular field: {result}")
++    print(f"Imports: {imports}")
++    assert "models.CharField" in result
++    assert "from django.db import models" in imports
++    print("PASS: Regular Django field works correctly\n")
++    
++    # Test built-in types
++    builtin_type = str
++    serializer = serializer_factory(builtin_type)
++    result, imports = serializer.serialize()
++    print(f"Built-in type: {result}")
++    print(f"Imports: {imports}")
++    assert result == "str"
++    assert len(imports) == 0
++    print("PASS: Built-in type works correctly\n")
++    
++    # Test module-level class
++    class ModuleLevel:
++        pass
++    
++    serializer = serializer_factory(ModuleLevel)
++    result, imports = serializer.serialize()
++    print(f"Module-level class: {result}")
++    print(f"Imports: {imports}")
++    assert "ModuleLevel" in result
++    assert "import __main__" in imports
++    print("PASS: Module-level class works correctly\n")
++    
++    print("All edge cases passed!")
++
++if __name__ == '__main__':
++    test_edge_cases()
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..c4fb2a6120
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python3
++"""
++Final verification that the fix addresses the issue described in the PR.
++
++Before the fix:
++- Inner classes were serialized as just their name (e.g., "Inner" instead of "Outer.Inner")
++- This caused incorrect migration files
++
++After the fix:
++- Inner classes are correctly serialized with their full qualified name
++- Migration files will contain the correct references
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++        INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++import enum
++
++print("=" * 60)
++print("DJANGO INNER CLASS SERIALIZATION FIX VERIFICATION")
++print("=" * 60)
++
++# Reproduce the exact examples from the PR description
++print("\n1. TESTING: Inner class field (from PR description)")
++print("-" * 50)
++
++class Outer(object):
++    class Inner(models.CharField):
++        pass
++
++class A(models.Model):
++    field = Outer.Inner(max_length=20)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test the field serialization
++field_instance = Outer.Inner(max_length=20)
++serializer = serializer_factory(field_instance)
++result, imports = serializer.serialize()
++
++print(f"Field serialization: {result}")
++print(f"Imports: {imports}")
++
++# Check if it contains the correct qualified name
++if "Outer.Inner" in result:
++    print("SUCCESS SUCCESS: Contains 'Outer.Inner' (not just 'Inner')")
++else:
++    print("FAILURE FAILURE: Missing 'Outer.Inner'")
++
++print("\n2. TESTING: Enum inner class (from PR description)")  
++print("-" * 50)
++
++class Thing(models.Model):
++    class State(enum.Enum):
++        on = 'on'
++        off = 'off'
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test the enum serialization
++state_enum = Thing.State
++serializer = serializer_factory(state_enum)
++result, imports = serializer.serialize()
++
++print(f"Enum serialization: {result}")
++print(f"Imports: {imports}")
++
++# Check if it contains the correct qualified name
++if "Thing.State" in result:
++    print("SUCCESS SUCCESS: Contains 'Thing.State' (not just 'State')")
++else:
++    print("FAILURE FAILURE: Missing 'Thing.State'")
++
++print("\n3. TESTING: Migration generation simulation")
++print("-" * 50)
++
++# Simulate what would appear in a migration file
++migration_field_line = f"('field', {result}),"
++print(f"Migration field line would be:")
++print(f"    {migration_field_line}")
++
++if "Thing.State" in migration_field_line:
++    print("SUCCESS SUCCESS: Migration would contain correct qualified name")
++else:
++    print("FAILURE FAILURE: Migration would contain incorrect reference")
++
++print("\n" + "=" * 60)
++print("VERIFICATION COMPLETE")
++print("=" * 60)
+diff --git a/migration_test.py b/migration_test.py
+new file mode 100644
+index 0000000000..28ec56ade7
+--- /dev/null
++++ b/migration_test.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'testapp',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++import enum
++
++# Create a test app module
++import types
++testapp = types.ModuleType('testapp')
++testapp.models = types.ModuleType('testapp.models')
++sys.modules['testapp'] = testapp
++sys.modules['testapp.models'] = testapp.models
++
++# Define models in the test app
++class Outer(object):
++    class Inner(models.CharField):
++        pass
++
++class Thing(models.Model):
++    class State(enum.Enum):
++        on = 'on'
++        off = 'off'
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Add to the testapp.models module
++testapp.models.Outer = Outer
++testapp.models.Thing = Thing
++
++# Create a migration operation
++operation = CreateModel(
++    name='TestModel',
++    fields=[
++        ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++        ('inner_field', Outer.Inner(max_length=20)),
++        ('state_field', Thing.State),
++    ],
++)
++
++# Test migration writing
++print("=== Migration Generation Test ===\n")
++
++try:
++    writer = MigrationWriter(None)
++    operation_string, imports = writer._write_operation(operation)
++    
++    print("Generated migration operation:")
++    print(operation_string)
++    print("\nImports:")
++    for imp in sorted(imports):
++        print(f"  {imp}")
++    
++    # Check if the serialization is correct
++    if 'testapp.models.Outer.Inner' in operation_string:
++        print("\n✓ Inner class field correctly serialized!")
++    else:
++        print("\n✗ Inner class field NOT correctly serialized!")
++        
++    if 'testapp.models.Thing.State' in operation_string:
++        print("✓ Enum inner class correctly serialized!")
++    else:
++        print("✗ Enum inner class NOT correctly serialized!")
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/simple_migration_test.py b/simple_migration_test.py
+new file mode 100644
+index 0000000000..7ee5fe58b2
+--- /dev/null
++++ b/simple_migration_test.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++import enum
++
++# Test the exact scenario from the PR description
++class Outer(object):
++    class Inner(models.CharField):
++        pass
++
++class A(models.Model):
++    field = Outer.Inner(max_length=20)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test EnumField scenario
++class Thing(models.Model):
++    class State(enum.Enum):
++        on = 'on'
++        off = 'off'
++    
++    class Meta:
++        app_label = '__main__'
++
++def test_pr_scenarios():
++    print("=== Testing PR Description Scenarios ===\n")
++    
++    # Test 1: Inner field class serialization
++    print("1. Testing Outer.Inner field:")
++    inner_field = Outer.Inner(max_length=20)
++    serializer = serializer_factory(inner_field)
++    result, imports = serializer.serialize()
++    print(f"   Result: {result}")
++    print(f"   Imports: {imports}")
++    
++    expected_result = "__main__.Outer.Inner(max_length=20)"
++    if expected_result in result:
++        print("   PASS PASS: Correctly includes 'Outer.Inner' in path")
++    else:
++        print("   FAIL FAIL: Missing 'Outer.Inner' in path")
++    
++    expected_import = "import __main__"
++    if expected_import in str(imports):
++        print("   PASS PASS: Correct import statement")
++    else:
++        print("   FAIL FAIL: Incorrect import statement")
++    
++    print()
++    
++    # Test 2: Enum inner class serialization  
++    print("2. Testing Thing.State enum:")
++    state_enum = Thing.State
++    serializer = serializer_factory(state_enum)
++    result, imports = serializer.serialize()
++    print(f"   Result: {result}")
++    print(f"   Imports: {imports}")
++    
++    expected_result = "__main__.Thing.State"
++    if expected_result in result:
++        print("   PASS PASS: Correctly includes 'Thing.State' in path")
++    else:
++        print("   FAIL FAIL: Missing 'Thing.State' in path")
++    
++    expected_import = "import __main__"
++    if expected_import in str(imports):
++        print("   PASS PASS: Correct import statement")
++    else:
++        print("   FAIL FAIL: Incorrect import statement")
++
++if __name__ == '__main__':
++    test_pr_scenarios()
+diff --git a/temp_fix.py b/temp_fix.py
+new file mode 100644
+index 0000000000..044236fbf7
+--- /dev/null
++++ b/temp_fix.py
+@@ -0,0 +1,45 @@
++import re
++
++def _serialize_path(path):
++    """
++    Serialize a dotted path, handling inner classes correctly.
++    """
++    # Handle django.db.models specially
++    if path.startswith("django.db.models."):
++        return "models.%s" % path[17:], {"from django.db import models"}
++    
++    # Split the path into parts
++    parts = path.split(".")
++    
++    # Find the module part - typically everything before the first capitalized part
++    # that looks like a class name
++    module_parts = []
++    for i, part in enumerate(parts):
++        # If this part starts with uppercase, it's likely a class
++        if part and part[0].isupper():
++            break
++        module_parts.append(part)
++    
++    # If we didn't find any uppercase parts, fall back to all but last
++    if not module_parts:
++        module_parts = parts[:-1]
++    
++    # If we still don't have module parts, use the whole path as module
++    if not module_parts:
++        module_parts = parts
++    
++    module = ".".join(module_parts)
++    return path, {"import %s" % module}
++
++# Test the function
++test_cases = [
++    "django.db.models.CharField",
++    "__main__.Outer.Inner", 
++    "__main__.Thing.State",
++    "myapp.models.MyModel.InnerClass",
++    "some.module.function"
++]
++
++for case in test_cases:
++    result = _serialize_path(case)
++    print(f"{case} -> {result}")
+diff --git a/temp_fix2.py b/temp_fix2.py
+new file mode 100644
+index 0000000000..db2e039387
+--- /dev/null
++++ b/temp_fix2.py
+@@ -0,0 +1,45 @@
++import re
++
++def _serialize_path(path):
++    """
++    Serialize a dotted path, handling inner classes correctly.
++    """
++    # Handle django.db.models specially
++    if path.startswith("django.db.models."):
++        return "models.%s" % path[17:], {"from django.db import models"}
++    
++    # Split the path into parts
++    parts = path.split(".")
++    
++    # Find the module part - typically everything before the first capitalized part
++    # that looks like a class name
++    module_parts = []
++    for i, part in enumerate(parts):
++        # If this part starts with uppercase, it's likely a class
++        if part and part[0].isupper():
++            break
++        module_parts.append(part)
++    
++    # If we didn't find any uppercase parts, assume all but the last part is module
++    if not module_parts and len(parts) > 1:
++        module_parts = parts[:-1]
++    elif not module_parts:
++        # Single part, treat as module
++        module_parts = parts
++    
++    module = ".".join(module_parts)
++    return path, {"import %s" % module}
++
++# Test the function
++test_cases = [
++    "django.db.models.CharField",
++    "__main__.Outer.Inner", 
++    "__main__.Thing.State",
++    "myapp.models.MyModel.InnerClass",
++    "some.module.function",
++    "single_module"
++]
++
++for case in test_cases:
++    result = _serialize_path(case)
++    print(f"{case} -> {result}")
+diff --git a/test_inner_class_issue.py b/test_inner_class_issue.py
+new file mode 100644
+index 0000000000..9517ea3471
+--- /dev/null
++++ b/test_inner_class_issue.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the inner class serialization issue
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++
++# Test case 1: Inner class field
++class Outer(object):
++    class Inner(models.CharField):
++        pass
++
++class A(models.Model):
++    field = Outer.Inner(max_length=20)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test case 2: Enum inner class (similar to the real-world case)
++import enum
++
++class Thing(models.Model):
++    class State(enum.Enum):
++        on = 'on'
++        off = 'off'
++    
++    # We'll test the State enum serialization
++    class Meta:
++        app_label = '__main__'
++
++def test_serialization():
++    print("Testing inner class serialization...")
++    
++    # Test the Inner field class
++    inner_field = Outer.Inner(max_length=20)
++    serializer = serializer_factory(inner_field)
++    result, imports = serializer.serialize()
++    print(f"Inner field serialization: {result}")
++    print(f"Imports: {imports}")
++    
++    # Test the State enum class
++    state_enum = Thing.State
++    serializer = serializer_factory(state_enum)
++    result, imports = serializer.serialize()
++    print(f"State enum serialization: {result}")
++    print(f"Imports: {imports}")
++
++if __name__ == '__main__':
++    test_serialization()

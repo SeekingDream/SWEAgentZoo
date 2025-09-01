@@ -1,0 +1,117 @@
+diff --git a/lib/matplotlib/colors.py b/lib/matplotlib/colors.py
+index 2d3072da04..f1025bd836 100644
+--- a/lib/matplotlib/colors.py
++++ b/lib/matplotlib/colors.py
+@@ -727,9 +727,9 @@ class Colormap:
+                 xa = xa.astype(int)
+         # Set the over-range indices before the under-range;
+         # otherwise the under-range values get converted to over-range.
+-        xa[xa > self.N - 1] = self._i_over
+-        xa[xa < 0] = self._i_under
+-        xa[mask_bad] = self._i_bad
++        xa[xa > self.N - 1] = np.array(self._i_over).astype(xa.dtype)
++        xa[xa < 0] = np.array(self._i_under).astype(xa.dtype)
++        xa[mask_bad] = np.array(self._i_bad).astype(xa.dtype)
+ 
+         lut = self._lut
+         if bytes:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..6ceaea8cbf
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,13 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++# Enable all warnings to see the deprecation warnings
++warnings.filterwarnings('always')
++
++print("Testing NumPy 1.24 deprecation warnings...")
++print("NumPy version:", np.__version__)
++
++# This should trigger the deprecation warnings
++result = plt.get_cmap()(np.empty((0, ), dtype=np.uint8))
++print("Test completed.")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..b1b2627fbe
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,33 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++# Enable all warnings
++warnings.filterwarnings('always')
++
++print("Testing edge cases that trigger the modified code paths...")
++print("NumPy version:", np.__version__)
++
++cmap = plt.get_cmap()
++
++# Test cases that should trigger the modified lines
++test_cases = [
++    # Test with values that will be out of range (> N-1)
++    np.array([1000], dtype=np.uint16),  # Large value
++    np.array([-1], dtype=np.int16),     # Negative value  
++    np.array([np.nan], dtype=np.float64),  # NaN (bad value)
++    np.array([np.inf], dtype=np.float64),  # Inf (bad value)
++    np.array([-np.inf], dtype=np.float64), # -Inf (bad value)
++    # Test with masked arrays
++    np.ma.array([0.5], mask=[True]),    # Masked value (bad)
++]
++
++for i, test_input in enumerate(test_cases):
++    print(f"Test {i+1}: {test_input} (dtype={test_input.dtype})")
++    try:
++        result = cmap(test_input)
++        print(f"  Success: result={result}")
++    except Exception as e:
++        print(f"  Error: {e}")
++
++print("Edge case tests completed.")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..c9888ca2b8
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,36 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import warnings
++
++# Enable all warnings to see any potential issues
++warnings.filterwarnings('always')
++
++print("Testing the fix with various input types...")
++print("NumPy version:", np.__version__)
++
++# Test with different dtypes
++test_cases = [
++    np.empty((0,), dtype=np.uint8),
++    np.empty((0,), dtype=np.int8),
++    np.empty((0,), dtype=np.uint16),
++    np.empty((0,), dtype=np.int16),
++    np.empty((0,), dtype=np.uint32),
++    np.empty((0,), dtype=np.int32),
++    np.empty((0,), dtype=np.float32),
++    np.empty((0,), dtype=np.float64),
++    np.array([0, 1, 2], dtype=np.uint8),
++    np.array([-1, 0, 1], dtype=np.int8),
++    np.array([0.0, 0.5, 1.0], dtype=np.float32),
++]
++
++cmap = plt.get_cmap()
++
++for i, test_input in enumerate(test_cases):
++    print(f"Test {i+1}: dtype={test_input.dtype}, shape={test_input.shape}")
++    try:
++        result = cmap(test_input)
++        print(f"  Success: result shape={result.shape}, dtype={result.dtype}")
++    except Exception as e:
++        print(f"  Error: {e}")
++
++print("All tests completed.")

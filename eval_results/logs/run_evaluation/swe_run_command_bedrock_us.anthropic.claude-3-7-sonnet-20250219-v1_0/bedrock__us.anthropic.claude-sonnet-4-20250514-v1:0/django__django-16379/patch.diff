@@ -1,0 +1,251 @@
+diff --git a/django/core/cache/backends/filebased.py b/django/core/cache/backends/filebased.py
+index 631da49444..a8c4d6e96c 100644
+--- a/django/core/cache/backends/filebased.py
++++ b/django/core/cache/backends/filebased.py
+@@ -86,14 +86,13 @@ class FileBasedCache(BaseCache):
+         except FileNotFoundError:
+             # The file may have been removed by another process.
+             return False
+-        return True
+-
+     def has_key(self, key, version=None):
+         fname = self._key_to_file(key, version)
+-        if os.path.exists(fname):
++        try:
+             with open(fname, "rb") as f:
+                 return not self._is_expired(f)
+-        return False
++        except FileNotFoundError:
++            return False
+ 
+     def _cull(self):
+         """
+diff --git a/test_has_key_fix.py b/test_has_key_fix.py
+new file mode 100644
+index 0000000000..4753ba857b
+--- /dev/null
++++ b/test_has_key_fix.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import threading
++import time
++
++# Add Django to path (assuming we're in Django source)
++sys.path.insert(0, '.')
++
++from django.core.cache.backends.filebased import FileBasedCache
++
++def test_has_key_functionality():
++    """Test that has_key works correctly in normal cases"""
++    print("Testing normal has_key functionality...")
++    
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Test 1: Non-existent key
++        assert cache.has_key('nonexistent') == False, "Non-existent key should return False"
++        
++        # Test 2: Existing valid key
++        cache.set('valid_key', 'test_value', timeout=60)
++        assert cache.has_key('valid_key') == True, "Valid key should return True"
++        
++        # Test 3: Expired key
++        cache.set('expired_key', 'test_value', timeout=0.001)
++        time.sleep(0.01)  # Wait for expiration
++        assert cache.has_key('expired_key') == False, "Expired key should return False"
++        
++    print("✓ Normal functionality tests passed")
++
++def test_race_condition_fix():
++    """Test that the race condition is fixed"""
++    print("Testing race condition fix...")
++    
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Set multiple keys that will expire quickly
++        for i in range(10):
++            cache.set(f'test_key_{i}', f'test_value_{i}', timeout=0.001)
++        
++        time.sleep(0.01)  # Ensure all keys are expired
++        
++        errors = []
++        
++        def check_has_key_worker(worker_id):
++            """Worker function that repeatedly calls has_key"""
++            try:
++                for i in range(50):
++                    for j in range(10):
++                        result = cache.has_key(f'test_key_{j}')
++                        # Should always return False for expired keys
++                        if result != False:
++                            errors.append(f"Worker {worker_id}: Expected False, got {result}")
++                    time.sleep(0.001)
++            except Exception as e:
++                errors.append(f"Worker {worker_id}: Exception occurred: {e}")
++        
++        # Start multiple threads to try to trigger race condition
++        threads = []
++        for i in range(5):
++            thread = threading.Thread(target=check_has_key_worker, args=(i,))
++            threads.append(thread)
++            thread.start()
++        
++        # Wait for all threads to complete
++        for thread in threads:
++            thread.join()
++        
++        if errors:
++            print("✗ Race condition test failed:")
++            for error in errors:
++                print(f"  {error}")
++            return False
++        else:
++            print("✓ Race condition test passed - no FileNotFoundError exceptions")
++            return True
++
++if __name__ == "__main__":
++    try:
++        test_has_key_functionality()
++        test_race_condition_fix()
++        print("\n✓ All tests passed! The race condition fix is working correctly.")
++    except Exception as e:
++        print(f"\n✗ Test failed with exception: {e}")
++        sys.exit(1)
+diff --git a/test_race_condition.py b/test_race_condition.py
+new file mode 100644
+index 0000000000..7d6a964500
+--- /dev/null
++++ b/test_race_condition.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++import os
++import tempfile
++import threading
++import time
++from django.core.cache.backends.filebased import FileBasedCache
++
++def test_race_condition():
++    # Create a temporary directory for cache
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Set a cache entry with very short timeout (expired immediately)
++        cache.set('test_key', 'test_value', timeout=0.001)
++        time.sleep(0.01)  # Ensure it's expired
++        
++        # Function to call has_key repeatedly
++        def check_has_key():
++            try:
++                for i in range(100):
++                    result = cache.has_key('test_key')
++                    time.sleep(0.001)
++            except FileNotFoundError as e:
++                print(f"Race condition detected: {e}")
++                return True
++            return False
++        
++        # Start multiple threads to trigger race condition
++        threads = []
++        for i in range(10):
++            thread = threading.Thread(target=check_has_key)
++            threads.append(thread)
++            thread.start()
++        
++        # Wait for all threads to complete
++        for thread in threads:
++            thread.join()
++        
++        print("Test completed")
++
++if __name__ == "__main__":
++    test_race_condition()
+diff --git a/test_specific_race_condition.py b/test_specific_race_condition.py
+new file mode 100644
+index 0000000000..71fc2a738c
+--- /dev/null
++++ b/test_specific_race_condition.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import threading
++import time
++
++sys.path.insert(0, '.')
++from django.core.cache.backends.filebased import FileBasedCache
++
++def test_pr_scenario():
++    """Test the specific scenario described in the PR"""
++    print("Testing the specific PR scenario...")
++    
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Simulate the get_or_set -> add -> has_key scenario
++        def simulate_get_or_set(key, default_value):
++            """Simulate the get_or_set method behavior"""
++            # This mimics the logic in get_or_set that calls add, which calls has_key
++            try:
++                # First try to get the value
++                value = cache.get(key)
++                if value is not None:
++                    return value
++                
++                # If not found, try to add it (this calls has_key internally)
++                success = cache.add(key, default_value, timeout=60)
++                if success:
++                    return default_value
++                else:
++                    # If add failed, get the existing value
++                    return cache.get(key, default_value)
++            except Exception as e:
++                print(f"Exception in simulate_get_or_set: {e}")
++                raise
++        
++        # Set up an expired cache entry
++        cache.set('test_key', 'old_value', timeout=0.001)
++        time.sleep(0.01)  # Ensure it's expired
++        
++        results = []
++        exceptions = []
++        
++        def worker(worker_id):
++            try:
++                for i in range(20):
++                    result = simulate_get_or_set('test_key', f'new_value_{worker_id}_{i}')
++                    results.append(result)
++                    time.sleep(0.001)
++            except Exception as e:
++                exceptions.append(f"Worker {worker_id}: {e}")
++        
++        # Start multiple threads to simulate concurrent access
++        threads = []
++        for i in range(5):
++            thread = threading.Thread(target=worker, args=(i,))
++            threads.append(thread)
++            thread.start()
++        
++        # Wait for all threads
++        for thread in threads:
++            thread.join()
++        
++        if exceptions:
++            print("✗ Exceptions occurred:")
++            for exc in exceptions:
++                print(f"  {exc}")
++            return False
++        else:
++            print(f"✓ No exceptions occurred. Got {len(results)} results.")
++            return True
++
++if __name__ == "__main__":
++    if test_pr_scenario():
++        print("✓ PR scenario test passed!")
++    else:
++        print("✗ PR scenario test failed!")
++        sys.exit(1)

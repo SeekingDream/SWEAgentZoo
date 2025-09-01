@@ -1,0 +1,445 @@
+diff --git a/django/db/models/fields/related.py b/django/db/models/fields/related.py
+index febaadbb5b..ddacd2ac99 100644
+--- a/django/db/models/fields/related.py
++++ b/django/db/models/fields/related.py
+@@ -1180,6 +1180,12 @@ class ManyToManyField(RelatedField):
+         if symmetrical is None:
+             symmetrical = (to == RECURSIVE_RELATIONSHIP_CONSTANT)
+ 
++        # Prevent related_name on symmetrical ManyToManyFields
++        if symmetrical and related_name is not None:
++            raise ValueError(
++                "Cannot specify related_name on a symmetrical ManyToManyField."
++            )
++
+         if through is not None and db_table is not None:
+             raise ValueError(
+                 'Cannot specify a db_table if an intermediary model is used.'
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..a55279a392
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,166 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the ManyToManyField symmetrical related_name validation.
++
++This test verifies that the fix prevents developers from defining a related_name
++on symmetrical ManyToManyFields, as described in the PR.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++def test_case(description, should_fail, model_definition):
++    """Helper function to test a model definition."""
++    print(f"\nTesting: {description}")
++    try:
++        exec(model_definition)
++        if should_fail:
++            print("❌ FAIL: Expected an exception but none was raised")
++            return False
++        else:
++            print("✅ PASS: Model created successfully")
++            return True
++    except ValueError as e:
++        if should_fail and "Cannot specify related_name on a symmetrical ManyToManyField" in str(e):
++            print(f"✅ PASS: Correctly caught exception: {e}")
++            return True
++        else:
++            print(f"❌ FAIL: Unexpected ValueError: {e}")
++            return False
++    except Exception as e:
++        print(f"❌ FAIL: Unexpected exception: {e}")
++        return False
++
++# Test cases
++test_cases = [
++    # Cases that should FAIL (raise ValueError)
++    (
++        "Explicit symmetrical=True with related_name",
++        True,
++        """
++class TestModel1(models.Model):
++    friends = models.ManyToManyField('self', symmetrical=True, related_name='friend_of')
++    class Meta:
++        app_label = 'test'
++        """
++    ),
++    (
++        "Self-referential (implicit symmetrical=True) with related_name",
++        True,
++        """
++class TestModel2(models.Model):
++    friends = models.ManyToManyField('self', related_name='friend_of')
++    class Meta:
++        app_label = 'test'
++        """
++    ),
++    (
++        "Self-referential with empty string related_name",
++        True,
++        """
++class TestModel3(models.Model):
++    friends = models.ManyToManyField('self', related_name='')
++    class Meta:
++        app_label = 'test'
++        """
++    ),
++    
++    # Cases that should PASS (work normally)
++    (
++        "Explicit symmetrical=False with related_name",
++        False,
++        """
++class TestModel4(models.Model):
++    friends = models.ManyToManyField('self', symmetrical=False, related_name='friend_of')
++    class Meta:
++        app_label = 'test'
++        """
++    ),
++    (
++        "Self-referential without related_name",
++        False,
++        """
++class TestModel5(models.Model):
++    friends = models.ManyToManyField('self')
++    class Meta:
++        app_label = 'test'
++        """
++    ),
++    (
++        "Self-referential with explicit related_name=None",
++        False,
++        """
++class TestModel6(models.Model):
++    friends = models.ManyToManyField('self', related_name=None)
++    class Meta:
++        app_label = 'test'
++        """
++    ),
++    (
++        "Symmetrical=True with related_query_name but no related_name",
++        False,
++        """
++class TestModel7(models.Model):
++    friends = models.ManyToManyField('self', symmetrical=True, related_query_name='friend_query')
++    class Meta:
++        app_label = 'test'
++        """
++    ),
++    (
++        "Normal M2M between different models with related_name",
++        False,
++        """
++class TestModelA(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++class TestModelB(models.Model):
++    friends = models.ManyToManyField(TestModelA, related_name='friend_of')
++    class Meta:
++        app_label = 'test'
++        """
++    ),
++]
++
++print("=" * 80)
++print("COMPREHENSIVE TEST: ManyToManyField symmetrical related_name validation")
++print("=" * 80)
++
++passed = 0
++total = len(test_cases)
++
++for description, should_fail, model_def in test_cases:
++    if test_case(description, should_fail, model_def):
++        passed += 1
++
++print("\n" + "=" * 80)
++print(f"RESULTS: {passed}/{total} tests passed")
++if passed == total:
++    print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++else:
++    print("❌ Some tests failed. Please review the implementation.")
++print("=" * 80)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..bd68dd09a2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++print("Testing edge cases...")
++
++# Test case 1: Symmetrical=False with related_name (should work)
++try:
++    class TestModel1(models.Model):
++        friends = models.ManyToManyField('self', symmetrical=False, related_name='friend_of')
++        class Meta:
++            app_label = 'test'
++    print("GOOD: symmetrical=False with related_name works fine")
++except Exception as e:
++    print(f"ERROR: symmetrical=False with related_name should work: {e}")
++
++# Test case 2: Symmetrical=True with related_query_name but no related_name (should work)
++try:
++    class TestModel2(models.Model):
++        friends = models.ManyToManyField('self', symmetrical=True, related_query_name='friend_query')
++        class Meta:
++            app_label = 'test'
++    print("GOOD: symmetrical=True with related_query_name (no related_name) works fine")
++except Exception as e:
++    print(f"ERROR: symmetrical=True with related_query_name should work: {e}")
++
++# Test case 3: Symmetrical=True with both related_name and related_query_name (should fail)
++try:
++    class TestModel3(models.Model):
++        friends = models.ManyToManyField('self', symmetrical=True, related_name='friend_of', related_query_name='friend_query')
++        class Meta:
++            app_label = 'test'
++    print("ERROR: Should have raised an exception for symmetrical=True with related_name")
++except Exception as e:
++    print(f"GOOD: Caught exception for symmetrical=True with related_name: {e}")
++
++# Test case 4: Empty string related_name (should be treated as None)
++try:
++    class TestModel4(models.Model):
++        friends = models.ManyToManyField('self', symmetrical=True, related_name='')
++        class Meta:
++            app_label = 'test'
++    print("ERROR: Should have raised an exception for symmetrical=True with empty related_name")
++except Exception as e:
++    print(f"GOOD: Caught exception for symmetrical=True with empty related_name: {e}")
++
++print("Edge case testing completed.")
+diff --git a/test_m2m_symmetrical.py b/test_m2m_symmetrical.py
+new file mode 100644
+index 0000000000..9b9c4285cf
+--- /dev/null
++++ b/test_m2m_symmetrical.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++print("Testing ManyToManyField with symmetrical=True and related_name...")
++
++# Test case 1: Explicit symmetrical=True with related_name
++try:
++    class TestModel1(models.Model):
++        friends = models.ManyToManyField('self', symmetrical=True, related_name='friend_of')
++        class Meta:
++            app_label = 'test'
++    print("ERROR: Should have raised an exception for explicit symmetrical=True with related_name")
++except Exception as e:
++    print(f"GOOD: Caught exception for explicit symmetrical=True: {e}")
++
++# Test case 2: Self-referential (implicit symmetrical=True) with related_name
++try:
++    class TestModel2(models.Model):
++        friends = models.ManyToManyField('self', related_name='friend_of')
++        class Meta:
++            app_label = 'test'
++    print("ERROR: Should have raised an exception for self-referential with related_name")
++except Exception as e:
++    print(f"GOOD: Caught exception for self-referential: {e}")
++
++# Test case 3: Normal M2M with related_name (should work)
++try:
++    class TestModel3(models.Model):
++        pass
++        class Meta:
++            app_label = 'test'
++    
++    class TestModel4(models.Model):
++        friends = models.ManyToManyField(TestModel3, related_name='friend_of')
++        class Meta:
++            app_label = 'test'
++    print("GOOD: Normal M2M with related_name works fine")
++except Exception as e:
++    print(f"ERROR: Normal M2M should work: {e}")
++
++# Test case 4: Self-referential without related_name (should work)
++try:
++    class TestModel5(models.Model):
++        friends = models.ManyToManyField('self')
++        class Meta:
++            app_label = 'test'
++    print("GOOD: Self-referential without related_name works fine")
++except Exception as e:
++    print(f"ERROR: Self-referential without related_name should work: {e}")
++
++print("Test completed.")
+diff --git a/test_none_related_name.py b/test_none_related_name.py
+new file mode 100644
+index 0000000000..4e00dca96a
+--- /dev/null
++++ b/test_none_related_name.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++print("Testing related_name=None case...")
++
++# Test case: Symmetrical=True with explicit related_name=None (should work)
++try:
++    class TestModel(models.Model):
++        friends = models.ManyToManyField('self', symmetrical=True, related_name=None)
++        class Meta:
++            app_label = 'test'
++    print("GOOD: symmetrical=True with explicit related_name=None works fine")
++except Exception as e:
++    print(f"ERROR: symmetrical=True with explicit related_name=None should work: {e}")
++
++print("None related_name test completed.")
+diff --git a/test_normal_m2m.py b/test_normal_m2m.py
+new file mode 100644
+index 0000000000..cb89b9ceec
+--- /dev/null
++++ b/test_normal_m2m.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++print("Testing normal M2M between different models with related_name...")
++
++# Define the models separately
++class TestModelA(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++try:
++    class TestModelB(models.Model):
++        friends = models.ManyToManyField(TestModelA, related_name='friend_of')
++        class Meta:
++            app_label = 'test'
++    print("✅ PASS: Normal M2M between different models with related_name works fine")
++except Exception as e:
++    print(f"❌ FAIL: Normal M2M should work: {e}")

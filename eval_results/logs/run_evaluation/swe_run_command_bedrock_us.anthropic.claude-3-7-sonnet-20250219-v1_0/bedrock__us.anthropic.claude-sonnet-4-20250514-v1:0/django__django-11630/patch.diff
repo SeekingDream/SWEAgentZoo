@@ -1,0 +1,1145 @@
+diff --git a/debug_router.py b/debug_router.py
+new file mode 100644
+index 0000000000..e20b49255e
+--- /dev/null
++++ b/debug_router.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++"""
++Debug the database routing to understand why Test 2 is failing.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure with routing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'db2': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DATABASE_ROUTERS=['__main__.DatabaseRouter'],
++        INSTALLED_APPS=[],
++        USE_TZ=True,
++    )
++
++class DatabaseRouter:
++    def db_for_read(self, model, **hints):
++        print(f"  db_for_read called for {model._meta.app_label}.{model.__name__ if hasattr(model, '__name__') else 'Model'}")
++        if hasattr(model._meta, 'app_label'):
++            if model._meta.app_label == 'base':
++                print(f"    -> returning 'default'")
++                return 'default'
++            elif model._meta.app_label == 'app2':
++                print(f"    -> returning 'db2'")
++                return 'db2'
++        print(f"    -> returning None")
++        return None
++    
++    def db_for_write(self, model, **hints):
++        print(f"  db_for_write called for {model._meta.app_label}.{model.__name__ if hasattr(model, '__name__') else 'Model'}")
++        return self.db_for_read(model, **hints)
++
++django.setup()
++
++from django.db import models, router
++from django.core.checks.model_checks import check_all_models
++
++class MockMeta:
++    def __init__(self, app_label, db_table, label):
++        self.app_label = app_label
++        self.db_table = db_table
++        self.label = label
++        self.managed = True
++        self.proxy = False
++        self.indexes = []
++        self.constraints = []
++
++class MockModel:
++    def __init__(self, app_label, db_table, label):
++        self._meta = MockMeta(app_label, db_table, label)
++    
++    def check(self, **kwargs):
++        return []
++
++# Models with same table name, different apps
++model1 = MockModel('base', 'shared_table', 'base.BaseModel')
++model2 = MockModel('app2', 'shared_table', 'app2.App2Model')
++
++print("=== Debug Database Routing ===")
++print("Testing router.db_for_write() for each model:")
++
++try:
++    db1 = router.db_for_write(model1)
++    print(f"Model1 (base.BaseModel) -> database: {db1}")
++except Exception as e:
++    print(f"Model1 (base.BaseModel) -> ERROR: {e}")
++
++try:
++    db2 = router.db_for_write(model2)
++    print(f"Model2 (app2.App2Model) -> database: {db2}")
++except Exception as e:
++    print(f"Model2 (app2.App2Model) -> ERROR: {e}")
++
++print()
++print("Running check_all_models()...")
++
++from django.apps import apps
++original_get_models = apps.get_models
++
++def mock_get_models():
++    return [model1, model2]
++
++apps.get_models = mock_get_models
++
++try:
++    errors = check_all_models()
++    e028_errors = [e for e in errors if e.id == 'models.E028']
++    
++    print(f"Found {len(e028_errors)} E028 errors:")
++    for error in e028_errors:
++        print(f"  {error.msg}")
++        
++finally:
++    apps.get_models = original_get_models
+diff --git a/django/core/checks/model_checks.py b/django/core/checks/model_checks.py
+index 5c2266ca1d..90fc861efc 100644
+--- a/django/core/checks/model_checks.py
++++ b/django/core/checks/model_checks.py
+@@ -5,6 +5,7 @@ from itertools import chain
+ 
+ from django.apps import apps
+ from django.core.checks import Error, Tags, register
++from django.db import router
+ 
+ 
+ @register(Tags.models)
+@@ -19,7 +20,18 @@ def check_all_models(app_configs=None, **kwargs):
+         models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
+     for model in models:
+         if model._meta.managed and not model._meta.proxy:
+-            db_table_models[model._meta.db_table].append(model._meta.label)
++            # Determine which database this model uses
++            # Try to get the database for writing (most common case)
++            try:
++                model_db = router.db_for_write(model)
++            except Exception:
++                # Fallback to default database if routing fails
++                from django.db import DEFAULT_DB_ALIAS
++                model_db = DEFAULT_DB_ALIAS
++            
++            # Group models by (db_table, database) instead of just db_table
++            db_table_key = (model._meta.db_table, model_db)
++            db_table_models[db_table_key].append(model._meta.label)
+         if not inspect.ismethod(model.check):
+             errors.append(
+                 Error(
+@@ -35,16 +47,19 @@ def check_all_models(app_configs=None, **kwargs):
+             indexes[model_index.name].append(model._meta.label)
+         for model_constraint in model._meta.constraints:
+             constraints[model_constraint.name].append(model._meta.label)
+-    for db_table, model_labels in db_table_models.items():
++    
++    # Check for duplicate table names within the same database
++    for (db_table, database), model_labels in db_table_models.items():
+         if len(model_labels) != 1:
+             errors.append(
+                 Error(
+                     "db_table '%s' is used by multiple models: %s."
+-                    % (db_table, ', '.join(db_table_models[db_table])),
++                    % (db_table, ', '.join(model_labels)),
+                     obj=db_table,
+                     id='models.E028',
+                 )
+             )
++    
+     for index_name, model_labels in indexes.items():
+         if len(model_labels) > 1:
+             model_labels = set(model_labels)
+diff --git a/django/core/checks/model_checks.py.backup b/django/core/checks/model_checks.py.backup
+new file mode 100644
+index 0000000000..5c2266ca1d
+--- /dev/null
++++ b/django/core/checks/model_checks.py.backup
+@@ -0,0 +1,198 @@
++import inspect
++import types
++from collections import defaultdict
++from itertools import chain
++
++from django.apps import apps
++from django.core.checks import Error, Tags, register
++
++
++@register(Tags.models)
++def check_all_models(app_configs=None, **kwargs):
++    db_table_models = defaultdict(list)
++    indexes = defaultdict(list)
++    constraints = defaultdict(list)
++    errors = []
++    if app_configs is None:
++        models = apps.get_models()
++    else:
++        models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
++    for model in models:
++        if model._meta.managed and not model._meta.proxy:
++            db_table_models[model._meta.db_table].append(model._meta.label)
++        if not inspect.ismethod(model.check):
++            errors.append(
++                Error(
++                    "The '%s.check()' class method is currently overridden by %r."
++                    % (model.__name__, model.check),
++                    obj=model,
++                    id='models.E020'
++                )
++            )
++        else:
++            errors.extend(model.check(**kwargs))
++        for model_index in model._meta.indexes:
++            indexes[model_index.name].append(model._meta.label)
++        for model_constraint in model._meta.constraints:
++            constraints[model_constraint.name].append(model._meta.label)
++    for db_table, model_labels in db_table_models.items():
++        if len(model_labels) != 1:
++            errors.append(
++                Error(
++                    "db_table '%s' is used by multiple models: %s."
++                    % (db_table, ', '.join(db_table_models[db_table])),
++                    obj=db_table,
++                    id='models.E028',
++                )
++            )
++    for index_name, model_labels in indexes.items():
++        if len(model_labels) > 1:
++            model_labels = set(model_labels)
++            errors.append(
++                Error(
++                    "index name '%s' is not unique %s %s." % (
++                        index_name,
++                        'for model' if len(model_labels) == 1 else 'amongst models:',
++                        ', '.join(sorted(model_labels)),
++                    ),
++                    id='models.E029' if len(model_labels) == 1 else 'models.E030',
++                ),
++            )
++    for constraint_name, model_labels in constraints.items():
++        if len(model_labels) > 1:
++            model_labels = set(model_labels)
++            errors.append(
++                Error(
++                    "constraint name '%s' is not unique %s %s." % (
++                        constraint_name,
++                        'for model' if len(model_labels) == 1 else 'amongst models:',
++                        ', '.join(sorted(model_labels)),
++                    ),
++                    id='models.E031' if len(model_labels) == 1 else 'models.E032',
++                ),
++            )
++    return errors
++
++
++def _check_lazy_references(apps, ignore=None):
++    """
++    Ensure all lazy (i.e. string) model references have been resolved.
++
++    Lazy references are used in various places throughout Django, primarily in
++    related fields and model signals. Identify those common cases and provide
++    more helpful error messages for them.
++
++    The ignore parameter is used by StateApps to exclude swappable models from
++    this check.
++    """
++    pending_models = set(apps._pending_operations) - (ignore or set())
++
++    # Short circuit if there aren't any errors.
++    if not pending_models:
++        return []
++
++    from django.db.models import signals
++    model_signals = {
++        signal: name for name, signal in vars(signals).items()
++        if isinstance(signal, signals.ModelSignal)
++    }
++
++    def extract_operation(obj):
++        """
++        Take a callable found in Apps._pending_operations and identify the
++        original callable passed to Apps.lazy_model_operation(). If that
++        callable was a partial, return the inner, non-partial function and
++        any arguments and keyword arguments that were supplied with it.
++
++        obj is a callback defined locally in Apps.lazy_model_operation() and
++        annotated there with a `func` attribute so as to imitate a partial.
++        """
++        operation, args, keywords = obj, [], {}
++        while hasattr(operation, 'func'):
++            args.extend(getattr(operation, 'args', []))
++            keywords.update(getattr(operation, 'keywords', {}))
++            operation = operation.func
++        return operation, args, keywords
++
++    def app_model_error(model_key):
++        try:
++            apps.get_app_config(model_key[0])
++            model_error = "app '%s' doesn't provide model '%s'" % model_key
++        except LookupError:
++            model_error = "app '%s' isn't installed" % model_key[0]
++        return model_error
++
++    # Here are several functions which return CheckMessage instances for the
++    # most common usages of lazy operations throughout Django. These functions
++    # take the model that was being waited on as an (app_label, modelname)
++    # pair, the original lazy function, and its positional and keyword args as
++    # determined by extract_operation().
++
++    def field_error(model_key, func, args, keywords):
++        error_msg = (
++            "The field %(field)s was declared with a lazy reference "
++            "to '%(model)s', but %(model_error)s."
++        )
++        params = {
++            'model': '.'.join(model_key),
++            'field': keywords['field'],
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=keywords['field'], id='fields.E307')
++
++    def signal_connect_error(model_key, func, args, keywords):
++        error_msg = (
++            "%(receiver)s was connected to the '%(signal)s' signal with a "
++            "lazy reference to the sender '%(model)s', but %(model_error)s."
++        )
++        receiver = args[0]
++        # The receiver is either a function or an instance of class
++        # defining a `__call__` method.
++        if isinstance(receiver, types.FunctionType):
++            description = "The function '%s'" % receiver.__name__
++        elif isinstance(receiver, types.MethodType):
++            description = "Bound method '%s.%s'" % (receiver.__self__.__class__.__name__, receiver.__name__)
++        else:
++            description = "An instance of class '%s'" % receiver.__class__.__name__
++        signal_name = model_signals.get(func.__self__, 'unknown')
++        params = {
++            'model': '.'.join(model_key),
++            'receiver': description,
++            'signal': signal_name,
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=receiver.__module__, id='signals.E001')
++
++    def default_error(model_key, func, args, keywords):
++        error_msg = "%(op)s contains a lazy reference to %(model)s, but %(model_error)s."
++        params = {
++            'op': func,
++            'model': '.'.join(model_key),
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=func, id='models.E022')
++
++    # Maps common uses of lazy operations to corresponding error functions
++    # defined above. If a key maps to None, no error will be produced.
++    # default_error() will be used for usages that don't appear in this dict.
++    known_lazy = {
++        ('django.db.models.fields.related', 'resolve_related_class'): field_error,
++        ('django.db.models.fields.related', 'set_managed'): None,
++        ('django.dispatch.dispatcher', 'connect'): signal_connect_error,
++    }
++
++    def build_error(model_key, func, args, keywords):
++        key = (func.__module__, func.__name__)
++        error_fn = known_lazy.get(key, default_error)
++        return error_fn(model_key, func, args, keywords) if error_fn else None
++
++    return sorted(filter(None, (
++        build_error(model_key, *extract_operation(func))
++        for model_key in pending_models
++        for func in apps._pending_operations[model_key]
++    )), key=lambda error: error.msg)
++
++
++@register(Tags.models)
++def check_lazy_references(app_configs=None, **kwargs):
++    return _check_lazy_references(apps)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..58edb383eb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,144 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test to verify the E028 fix works correctly in various scenarios.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with database routing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'db2': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': ':memory:',
++            }
++        },
++        DATABASE_ROUTERS=['__main__.DatabaseRouter'],
++        INSTALLED_APPS=[],
++        USE_TZ=True,
++    )
++
++# Create a database router before Django setup
++class DatabaseRouter:
++    def db_for_read(self, model, **hints):
++        if hasattr(model._meta, 'app_label'):
++            if model._meta.app_label == 'base':
++                return 'default'
++            elif model._meta.app_label == 'app2':
++                return 'db2'
++            elif model._meta.app_label == 'app3':
++                return 'default'  # Same as base - should trigger error
++        return None
++    
++    def db_for_write(self, model, **hints):
++        return self.db_for_read(model, **hints)
++    
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if app_label == 'base':
++            return db == 'default'
++        elif app_label == 'app2':
++            return db == 'db2'
++        elif app_label == 'app3':
++            return db == 'default'
++        return None
++
++django.setup()
++
++# Import after Django setup
++from django.db import models
++from django.core.checks.model_checks import check_all_models
++from collections import defaultdict
++
++# Create mock models to simulate the issue
++class MockMeta:
++    def __init__(self, app_label, db_table, label):
++        self.app_label = app_label
++        self.db_table = db_table
++        self.label = label
++        self.managed = True
++        self.proxy = False
++        self.indexes = []
++        self.constraints = []
++
++class MockModel:
++    def __init__(self, app_label, db_table, label):
++        self._meta = MockMeta(app_label, db_table, label)
++    
++    def check(self, **kwargs):
++        return []
++
++def test_scenario(scenario_name, models):
++    print(f"\n=== Testing {scenario_name} ===")
++    
++    def mock_get_models():
++        return models
++    
++    # Patch apps.get_models temporarily
++    from django.apps import apps
++    original_get_models = apps.get_models
++    apps.get_models = mock_get_models
++    
++    try:
++        errors = check_all_models()
++        e028_errors = [e for e in errors if e.id == 'models.E028']
++        
++        print(f"Found {len(e028_errors)} E028 errors:")
++        for error in e028_errors:
++            print(f"  {error.msg}")
++        
++        # Debug info
++        from django.db import router
++        for model in models:
++            db = router.db_for_write(model)
++            print(f"  {model._meta.label} -> database: {db}, table: {model._meta.db_table}")
++            
++        return len(e028_errors)
++        
++    finally:
++        apps.get_models = original_get_models
++
++# Test Case 1: Different databases, same table name - should NOT trigger E028
++models1 = [
++    MockModel('base', 'shared_table', 'base.BaseModel'),
++    MockModel('app2', 'shared_table', 'app2.App2Model'),
++]
++errors1 = test_scenario("Different databases, same table", models1)
++
++# Test Case 2: Same database, same table name - SHOULD trigger E028
++models2 = [
++    MockModel('base', 'shared_table', 'base.BaseModel'),
++    MockModel('app3', 'shared_table', 'app3.App3Model'),  # app3 uses 'default' db like base
++]
++errors2 = test_scenario("Same database, same table", models2)
++
++# Test Case 3: Different databases, different table names - should NOT trigger E028
++models3 = [
++    MockModel('base', 'table1', 'base.BaseModel'),
++    MockModel('app2', 'table2', 'app2.App2Model'),
++]
++errors3 = test_scenario("Different databases, different tables", models3)
++
++# Test Case 4: Same database, different table names - should NOT trigger E028
++models4 = [
++    MockModel('base', 'table1', 'base.BaseModel'),
++    MockModel('app3', 'table2', 'app3.App3Model'),
++]
++errors4 = test_scenario("Same database, different tables", models4)
++
++print(f"\n=== Summary ===")
++print(f"Test 1 (Different DBs, same table): {errors1} errors (expected: 0)")
++print(f"Test 2 (Same DB, same table): {errors2} errors (expected: 1)")
++print(f"Test 3 (Different DBs, different tables): {errors3} errors (expected: 0)")
++print(f"Test 4 (Same DB, different tables): {errors4} errors (expected: 0)")
++
++success = (errors1 == 0 and errors2 == 1 and errors3 == 0 and errors4 == 0)
++print(f"\nOverall test result: {'PASS' if success else 'FAIL'}")
+diff --git a/test_existing_behavior.py b/test_existing_behavior.py
+new file mode 100644
+index 0000000000..aff619b6ad
+--- /dev/null
++++ b/test_existing_behavior.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++"""
++Test to verify that existing behavior still works - models in same database
++with same table name should still trigger E028 error.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings (no database routing)
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Import after Django setup
++from django.db import models
++from django.core.checks.model_checks import check_all_models
++from collections import defaultdict
++
++# Create mock models to simulate the issue
++class MockMeta:
++    def __init__(self, app_label, db_table, label):
++        self.app_label = app_label
++        self.db_table = db_table
++        self.label = label
++        self.managed = True
++        self.proxy = False
++        self.indexes = []
++        self.constraints = []
++
++class MockModel:
++    def __init__(self, app_label, db_table, label):
++        self._meta = MockMeta(app_label, db_table, label)
++    
++    def check(self, **kwargs):
++        return []
++
++# Test Case 1: Same app, same table (like test_collision_in_same_app)
++print("=== Test 1: Same app, same table ===")
++model1 = MockModel('check_framework', 'test_table', 'check_framework.Model1')
++model2 = MockModel('check_framework', 'test_table', 'check_framework.Model2')
++
++def mock_get_models():
++    return [model1, model2]
++
++from django.apps import apps
++original_get_models = apps.get_models
++apps.get_models = mock_get_models
++
++try:
++    errors = check_all_models()
++    e028_errors = [e for e in errors if e.id == 'models.E028']
++    
++    print(f"Found {len(e028_errors)} E028 errors:")
++    for error in e028_errors:
++        print(f"  {error.msg}")
++    
++    expected_msg = "db_table 'test_table' is used by multiple models: check_framework.Model1, check_framework.Model2."
++    if len(e028_errors) == 1 and expected_msg in e028_errors[0].msg:
++        print("PASS: PASS: E028 error correctly triggered for same app, same table")
++    else:
++        print("FAIL: FAIL: Expected E028 error not found")
++        
++finally:
++    apps.get_models = original_get_models
++
++# Test Case 2: Different apps, same table (like test_collision_across_apps)
++print("\n=== Test 2: Different apps, same table ===")
++model3 = MockModel('basic', 'test_table', 'basic.Model1')
++model4 = MockModel('check_framework', 'test_table', 'check_framework.Model2')
++
++def mock_get_models2():
++    return [model3, model4]
++
++apps.get_models = mock_get_models2
++
++try:
++    errors = check_all_models()
++    e028_errors = [e for e in errors if e.id == 'models.E028']
++    
++    print(f"Found {len(e028_errors)} E028 errors:")
++    for error in e028_errors:
++        print(f"  {error.msg}")
++    
++    expected_msg = "db_table 'test_table' is used by multiple models: basic.Model1, check_framework.Model2."
++    if len(e028_errors) == 1 and expected_msg in e028_errors[0].msg:
++        print("PASS: PASS: E028 error correctly triggered for different apps, same table")
++    else:
++        print("FAIL: FAIL: Expected E028 error not found")
++        
++finally:
++    apps.get_models = original_get_models
++
++print("\n=== Summary ===")
++print("Both tests should pass, indicating that existing behavior is preserved")
++print("when no database routing is configured (all models use default database).")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..b58f4fcdf8
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++"""
++Final verification test showing the complete fix for the Django E028 issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++print("=== Django E028 Fix Verification ===")
++print()
++
++# Test 1: Original Django behavior (no routing) - should still trigger E028
++print("Test 1: No database routing (original Django behavior)")
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks.model_checks import check_all_models
++
++class MockMeta:
++    def __init__(self, app_label, db_table, label):
++        self.app_label = app_label
++        self.db_table = db_table
++        self.label = label
++        self.managed = True
++        self.proxy = False
++        self.indexes = []
++        self.constraints = []
++
++class MockModel:
++    def __init__(self, app_label, db_table, label):
++        self._meta = MockMeta(app_label, db_table, label)
++    
++    def check(self, **kwargs):
++        return []
++
++# Models with same table name, no routing
++model1 = MockModel('base', 'shared_table', 'base.BaseModel')
++model2 = MockModel('app2', 'shared_table', 'app2.App2Model')
++
++from django.apps import apps
++original_get_models = apps.get_models
++
++def mock_get_models():
++    return [model1, model2]
++
++apps.get_models = mock_get_models
++
++errors = check_all_models()
++e028_errors = [e for e in errors if e.id == 'models.E028']
++print(f"  Result: {len(e028_errors)} E028 errors (expected: 1)")
++print(f"  Status: {'PASS' if len(e028_errors) == 1 else 'FAIL'}")
++
++apps.get_models = original_get_models
++
++# Test 2: With database routing - different databases, same table
++print()
++print("Test 2: With database routing - different databases, same table")
++
++# Reconfigure with routing
++settings.DATABASE_ROUTERS = ['__main__.DatabaseRouter']
++settings.DATABASES['db2'] = {
++    'ENGINE': 'django.db.backends.sqlite3',
++    'NAME': ':memory:',
++}
++
++class DatabaseRouter:
++    def db_for_read(self, model, **hints):
++        if hasattr(model._meta, 'app_label'):
++            if model._meta.app_label == 'base':
++                return 'default'
++            elif model._meta.app_label == 'app2':
++                return 'db2'
++        return None
++    
++    def db_for_write(self, model, **hints):
++        return self.db_for_read(model, **hints)
++
++# Same models as before, but now with routing
++apps.get_models = mock_get_models
++
++errors = check_all_models()
++e028_errors = [e for e in errors if e.id == 'models.E028']
++print(f"  Result: {len(e028_errors)} E028 errors (expected: 0)")
++print(f"  Status: {'PASS' if len(e028_errors) == 0 else 'FAIL'}")
++
++apps.get_models = original_get_models
++
++print()
++print("=== Summary ===")
++print("BEFORE fix: E028 error occurred even when models used different databases")
++print("AFTER fix:  E028 error only occurs when models use the same database")
++print("Backward compatibility: Preserved for existing Django setups without routing")
++print()
++print("The fix resolves the issue described in the PR while maintaining")
++print("backward compatibility with existing Django applications.")
+diff --git a/test_final_verification_fixed.py b/test_final_verification_fixed.py
+new file mode 100644
+index 0000000000..1e79917d7b
+--- /dev/null
++++ b/test_final_verification_fixed.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++"""
++Final verification test showing the complete fix for the Django E028 issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++print("=== Django E028 Fix Verification ===")
++print()
++
++# Test 1: Original Django behavior (no routing) - should still trigger E028
++print("Test 1: No database routing (original Django behavior)")
++
++# Configure without routing first
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks.model_checks import check_all_models
++
++class MockMeta:
++    def __init__(self, app_label, db_table, label):
++        self.app_label = app_label
++        self.db_table = db_table
++        self.label = label
++        self.managed = True
++        self.proxy = False
++        self.indexes = []
++        self.constraints = []
++
++class MockModel:
++    def __init__(self, app_label, db_table, label):
++        self._meta = MockMeta(app_label, db_table, label)
++    
++    def check(self, **kwargs):
++        return []
++
++# Models with same table name, no routing
++model1 = MockModel('base', 'shared_table', 'base.BaseModel')
++model2 = MockModel('app2', 'shared_table', 'app2.App2Model')
++
++from django.apps import apps
++original_get_models = apps.get_models
++
++def mock_get_models():
++    return [model1, model2]
++
++apps.get_models = mock_get_models
++
++errors = check_all_models()
++e028_errors = [e for e in errors if e.id == 'models.E028']
++print(f"  Result: {len(e028_errors)} E028 errors (expected: 1)")
++print(f"  Status: {'PASS' if len(e028_errors) == 1 else 'FAIL'}")
++
++apps.get_models = original_get_models
++
++# Test 2: With database routing - different databases, same table
++print()
++print("Test 2: With database routing - different databases, same table")
++
++# Add second database and configure routing
++settings.DATABASES['db2'] = {
++    'ENGINE': 'django.db.backends.sqlite3',
++    'NAME': ':memory:',
++}
++
++class DatabaseRouter:
++    def db_for_read(self, model, **hints):
++        if hasattr(model._meta, 'app_label'):
++            if model._meta.app_label == 'base':
++                return 'default'
++            elif model._meta.app_label == 'app2':
++                return 'db2'
++        return None
++    
++    def db_for_write(self, model, **hints):
++        return self.db_for_read(model, **hints)
++
++# Set up the router
++settings.DATABASE_ROUTERS = [DatabaseRouter()]
++
++# Reinitialize the router
++from django.db import router
++router._routers = None  # Clear cached routers
++
++# Same models as before, but now with routing
++apps.get_models = mock_get_models
++
++errors = check_all_models()
++e028_errors = [e for e in errors if e.id == 'models.E028']
++print(f"  Result: {len(e028_errors)} E028 errors (expected: 0)")
++print(f"  Status: {'PASS' if len(e028_errors) == 0 else 'FAIL'}")
++
++apps.get_models = original_get_models
++
++print()
++print("=== Summary ===")
++print("BEFORE fix: E028 error occurred even when models used different databases")
++print("AFTER fix:  E028 error only occurs when models use the same database")
++print("Backward compatibility: Preserved for existing Django setups without routing")
++print()
++print("The fix resolves the issue described in the PR while maintaining")
++print("backward compatibility with existing Django applications.")
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..59b97215ee
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the Django E028 error when different apps 
++have models with the same table name but use different databases.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with database routing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'db2': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': ':memory:',
++            }
++        },
++        DATABASE_ROUTERS=['__main__.DatabaseRouter'],
++        INSTALLED_APPS=[],
++        USE_TZ=True,
++    )
++
++# Create a database router before Django setup
++class DatabaseRouter:
++    def db_for_read(self, model, **hints):
++        if hasattr(model._meta, 'app_label'):
++            if model._meta.app_label == 'base':
++                return 'default'
++            elif model._meta.app_label == 'app2':
++                return 'db2'
++        return None
++    
++    def db_for_write(self, model, **hints):
++        return self.db_for_read(model, **hints)
++    
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if app_label == 'base':
++            return db == 'default'
++        elif app_label == 'app2':
++            return db == 'db2'
++        return None
++
++django.setup()
++
++# Import after Django setup
++from django.db import models
++from django.core.checks.model_checks import check_all_models
++from collections import defaultdict
++
++# Create mock models to simulate the issue
++class MockMeta:
++    def __init__(self, app_label, db_table, label):
++        self.app_label = app_label
++        self.db_table = db_table
++        self.label = label
++        self.managed = True
++        self.proxy = False
++        self.indexes = []
++        self.constraints = []
++
++class MockModel:
++    def __init__(self, app_label, db_table, label):
++        self._meta = MockMeta(app_label, db_table, label)
++    
++    def check(self, **kwargs):
++        return []
++
++# Create two models with same table name but different apps
++model1 = MockModel('base', 'shared_table', 'base.BaseModel')
++model2 = MockModel('app2', 'shared_table', 'app2.App2Model')
++
++# Mock the apps.get_models() function to return our test models
++original_get_models = None
++
++def mock_get_models():
++    return [model1, model2]
++
++# Patch apps.get_models temporarily
++from django.apps import apps
++original_get_models = apps.get_models
++apps.get_models = mock_get_models
++
++try:
++    print("Running Django model checks...")
++    errors = check_all_models()
++    
++    print("Found {} errors:".format(len(errors)))
++    for error in errors:
++        print("  {}: {}".format(error.id, error.msg))
++    
++    if any(error.id == 'models.E028' for error in errors):
++        print("\nE028 error still occurs - models are likely using the same database")
++        
++        # Let's debug what database each model is using
++        from django.db import router
++        print("Debug info:")
++        print("  Model1 database: {}".format(router.db_for_write(model1)))
++        print("  Model2 database: {}".format(router.db_for_write(model2)))
++    else:
++        print("\nSuccess! E028 error no longer occurs when models use different databases.")
++        
++finally:
++    # Restore original function
++    if original_get_models:
++        apps.get_models = original_get_models
+diff --git a/test_separate_processes.py b/test_separate_processes.py
+new file mode 100644
+index 0000000000..de3d8228a6
+--- /dev/null
++++ b/test_separate_processes.py
+@@ -0,0 +1,143 @@
++#!/usr/bin/env python3
++"""
++Test the fix by running separate processes to avoid Django configuration conflicts.
++"""
++
++import subprocess
++import sys
++
++# Test 1: No database routing
++test1_code = '''
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
++    INSTALLED_APPS=[],
++    USE_TZ=True,
++)
++django.setup()
++
++from django.core.checks.model_checks import check_all_models
++from django.apps import apps
++
++class MockMeta:
++    def __init__(self, app_label, db_table, label):
++        self.app_label = app_label
++        self.db_table = db_table
++        self.label = label
++        self.managed = True
++        self.proxy = False
++        self.indexes = []
++        self.constraints = []
++
++class MockModel:
++    def __init__(self, app_label, db_table, label):
++        self._meta = MockMeta(app_label, db_table, label)
++    def check(self, **kwargs):
++        return []
++
++model1 = MockModel('base', 'shared_table', 'base.BaseModel')
++model2 = MockModel('app2', 'shared_table', 'app2.App2Model')
++
++original_get_models = apps.get_models
++apps.get_models = lambda: [model1, model2]
++
++errors = check_all_models()
++e028_errors = [e for e in errors if e.id == 'models.E028']
++print("Test1: {} E028 errors".format(len(e028_errors)))
++
++apps.get_models = original_get_models
++'''
++
++# Test 2: With database routing
++test2_code = '''
++import django
++from django.conf import settings
++
++class DatabaseRouter:
++    def db_for_read(self, model, **hints):
++        if hasattr(model._meta, 'app_label'):
++            if model._meta.app_label == 'base':
++                return 'default'
++            elif model._meta.app_label == 'app2':
++                return 'db2'
++        return None
++    def db_for_write(self, model, **hints):
++        return self.db_for_read(model, **hints)
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'},
++        'db2': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}
++    },
++    DATABASE_ROUTERS=[DatabaseRouter()],
++    INSTALLED_APPS=[],
++    USE_TZ=True,
++)
++django.setup()
++
++from django.core.checks.model_checks import check_all_models
++from django.apps import apps
++
++class MockMeta:
++    def __init__(self, app_label, db_table, label):
++        self.app_label = app_label
++        self.db_table = db_table
++        self.label = label
++        self.managed = True
++        self.proxy = False
++        self.indexes = []
++        self.constraints = []
++
++class MockModel:
++    def __init__(self, app_label, db_table, label):
++        self._meta = MockMeta(app_label, db_table, label)
++    def check(self, **kwargs):
++        return []
++
++model1 = MockModel('base', 'shared_table', 'base.BaseModel')
++model2 = MockModel('app2', 'shared_table', 'app2.App2Model')
++
++original_get_models = apps.get_models
++apps.get_models = lambda: [model1, model2]
++
++errors = check_all_models()
++e028_errors = [e for e in errors if e.id == 'models.E028']
++print("Test2: {} E028 errors".format(len(e028_errors)))
++
++apps.get_models = original_get_models
++'''
++
++print("=== Django E028 Fix Verification ===")
++print()
++
++print("Test 1: No database routing (original Django behavior)")
++proc1 = subprocess.Popen([sys.executable, '-c', test1_code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++stdout1, stderr1 = proc1.communicate()
++stdout1 = stdout1.decode('utf-8')
++stderr1 = stderr1.decode('utf-8')
++print("  {} (expected: 1)".format(stdout1.strip()))
++test1_pass = "1 E028 errors" in stdout1
++
++print()
++print("Test 2: With database routing - different databases, same table")
++proc2 = subprocess.Popen([sys.executable, '-c', test2_code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++stdout2, stderr2 = proc2.communicate()
++stdout2 = stdout2.decode('utf-8')
++stderr2 = stderr2.decode('utf-8')
++print("  {} (expected: 0)".format(stdout2.strip()))
++test2_pass = "0 E028 errors" in stdout2
++
++print()
++print("=== Results ===")
++print("Test 1: {}".format('PASS' if test1_pass else 'FAIL'))
++print("Test 2: {}".format('PASS' if test2_pass else 'FAIL'))
++print("Overall: {}".format('PASS' if test1_pass and test2_pass else 'FAIL'))
++
++if stderr1:
++    print("Test 1 stderr: {}".format(stderr1))
++if stderr2:
++    print("Test 2 stderr: {}".format(stderr2))

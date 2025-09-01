@@ -1,0 +1,366 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..762def98e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++
++import re
++
++# Test both old and new regex patterns
++old_option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++new_option_desc_re = re.compile(r'([^\s]+)(\s*.*)')
++
++def test_regex(regex, name, test_cases):
++    print(f"\n{name}:")
++    print("=" * 50)
++    
++    passed = 0
++    failed = 0
++    
++    for case, should_pass in test_cases:
++        match = regex.match(case)
++        if match and should_pass:
++            print(f"✓ PASS: '{case}' -> {match.groups()}")
++            passed += 1
++        elif not match and not should_pass:
++            print(f"✓ PASS: '{case}' -> correctly rejected")
++            passed += 1
++        elif match and not should_pass:
++            print(f"✗ FAIL: '{case}' -> {match.groups()} (should have been rejected)")
++            failed += 1
++        else:
++            print(f"✗ FAIL: '{case}' -> NO MATCH (should have passed)")
++            failed += 1
++    
++    print(f"\nSummary: {passed} passed, {failed} failed")
++    return failed == 0
++
++# Test cases: (option_string, should_pass)
++test_cases = [
++    # QEMU case that was failing
++    ("[enable=]PATTERN", True),
++    ("[disable=]PATTERN", True),
++    
++    # Standard Unix options
++    ("--help", True),
++    ("-h", True),
++    ("--verbose", True),
++    ("-v", True),
++    
++    # Options with arguments
++    ("--output FILE", True),
++    ("-o FILE", True),
++    ("--config=file.conf", True),
++    
++    # Windows-style options
++    ("/help", True),
++    ("/output FILE", True),
++    
++    # Other formats
++    ("+option", True),
++    ("help", True),
++    ("version", True),
++    
++    # Complex cases
++    ("--long-option-name", True),
++    ("complex[option]", True),
++    ("option=value", True),
++    
++    # Edge cases that should still work
++    ("a", True),
++    ("123", True),
++    
++    # Cases that should fail (start with whitespace)
++    (" --help", False),
++    ("\t-v", False),
++    ("", False),
++]
++
++print("Comprehensive Option Parsing Test")
++print("=" * 60)
++
++old_result = test_regex(old_option_desc_re, "OLD REGEX (restrictive)", test_cases)
++new_result = test_regex(new_option_desc_re, "NEW REGEX (permissive)", test_cases)
++
++print(f"\n{'='*60}")
++print("FINAL RESULTS:")
++print(f"Old regex: {'✓ ALL TESTS PASSED' if old_result else '✗ SOME TESTS FAILED'}")
++print(f"New regex: {'✓ ALL TESTS PASSED' if new_result else '✗ SOME TESTS FAILED'}")
++
++# Count how many more cases the new regex handles
++old_passes = sum(1 for case, should_pass in test_cases if should_pass and old_option_desc_re.match(case))
++new_passes = sum(1 for case, should_pass in test_cases if should_pass and new_option_desc_re.match(case))
++
++print(f"\nCompatibility improvement:")
++print(f"Old regex handles: {old_passes}/{sum(1 for _, should_pass in test_cases if should_pass)} valid cases")
++print(f"New regex handles: {new_passes}/{sum(1 for _, should_pass in test_cases if should_pass)} valid cases")
+diff --git a/setup.py b/setup.py
+index 8d40de1a8..03f325278 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/domains/std.py b/sphinx/domains/std.py
+index c87217c56..1d53c8ebe 100644
+--- a/sphinx/domains/std.py
++++ b/sphinx/domains/std.py
+@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
+ 
+ 
+ # RE for option descriptions
+-option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++option_desc_re = re.compile(r'([^\s]+)(\s*.*)')
+ # RE for grammar tokens
+ token_re = re.compile(r'`(\w+)`', re.U)
+ 
+diff --git a/test_option_parsing.py b/test_option_parsing.py
+new file mode 100644
+index 000000000..bba1ccf9e
+--- /dev/null
++++ b/test_option_parsing.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++
++import re
++
++# Current restrictive regex
++current_option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++
++# Test cases
++test_cases = [
++    "[enable=]PATTERN",  # QEMU case that fails
++    "--opt args",        # Should work
++    "-opt args",         # Should work  
++    "/opt args",         # Should work
++    "+opt args",         # Should work
++    "opt",               # Should work
++    "some-option=value", # Should work
++]
++
++print("Testing current regex:")
++for case in test_cases:
++    match = current_option_desc_re.match(case)
++    if match:
++        print(f"✓ '{case}' -> groups: {match.groups()}")
++    else:
++        print(f"✗ '{case}' -> NO MATCH")
++
++print("\n" + "="*50 + "\n")
++
++# Proposed more permissive regex - accept any string that doesn't start with whitespace
++new_option_desc_re = re.compile(r'([^\s=]+)(=?\s*.*)')
++
++print("Testing new regex:")
++for case in test_cases:
++    match = new_option_desc_re.match(case)
++    if match:
++        print(f"✓ '{case}' -> groups: {match.groups()}")
++    else:
++        print(f"✗ '{case}' -> NO MATCH")
+diff --git a/test_option_parsing_v2.py b/test_option_parsing_v2.py
+new file mode 100644
+index 000000000..8a2d03a4b
+--- /dev/null
++++ b/test_option_parsing_v2.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++
++import re
++
++# Current restrictive regex
++current_option_desc_re = re.compile(r'((?:/|--|-|\+)?[^\s=[]+)(=?\s*.*)')
++
++# Even more permissive regex - just split on first space or equals, but be flexible
++new_option_desc_re = re.compile(r'([^\s]+)(\s*.*)')
++
++# Test cases
++test_cases = [
++    "[enable=]PATTERN",  # QEMU case that fails
++    "--opt args",        # Should work
++    "-opt args",         # Should work  
++    "/opt args",         # Should work
++    "+opt args",         # Should work
++    "opt",               # Should work
++    "some-option=value", # Should work
++    "complex[option]=with-args", # Edge case
++]
++
++print("Testing current regex:")
++for case in test_cases:
++    match = current_option_desc_re.match(case)
++    if match:
++        print(f"✓ '{case}' -> groups: {match.groups()}")
++    else:
++        print(f"✗ '{case}' -> NO MATCH")
++
++print("\n" + "="*50 + "\n")
++
++print("Testing new regex:")
++for case in test_cases:
++    match = new_option_desc_re.match(case)
++    if match:
++        print(f"✓ '{case}' -> groups: {match.groups()}")
++    else:
++        print(f"✗ '{case}' -> NO MATCH")
+diff --git a/test_qemu_case.py b/test_qemu_case.py
+new file mode 100644
+index 000000000..6fa8728ea
+--- /dev/null
++++ b/test_qemu_case.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import re
++import sys
++
++# Simulate the Sphinx option directive processing
++option_desc_re = re.compile(r'([^\s]+)(\s*.*)')
++
++def process_option_directive(sig):
++    """
++    Simulate the handle_signature method from Sphinx's OptionXRefRole class
++    """
++    print(f"Processing option directive: {sig}")
++    
++    count = 0
++    firstname = ''
++    
++    for potential_option in sig.split(', '):
++        potential_option = potential_option.strip()
++        m = option_desc_re.match(potential_option)
++        
++        if not m:
++            print(f"ERROR: Malformed option description '{potential_option}', should "
++                  f"look like \"opt\", \"-opt args\", \"--opt args\", "
++                  f"\"/opt args\" or \"+opt args\"")
++            return False
++        
++        optname, args = m.groups()
++        print(f"  ✓ Parsed option: name='{optname}', args='{args}'")
++        
++        if not count:
++            firstname = optname
++        count += 1
++    
++    print(f"✓ Successfully processed {count} option(s)")
++    return True
++
++# Test the exact QEMU case from the PR description
++print("Testing QEMU documentation case:")
++print("=" * 50)
++
++qemu_case = "[enable=]PATTERN"
++success = process_option_directive(qemu_case)
++
++print(f"\nResult: {'✓ SUCCESS - No more warnings!' if success else '✗ FAILED - Still shows warnings'}")
++
++# Test a few more realistic cases
++print("\n" + "=" * 50)
++print("Testing additional realistic cases:")
++
++additional_cases = [
++    "--verbose, -v",
++    "[disable=]PATTERN, --quiet",
++    "--config FILE",
++    "help",
++    "/option VALUE"
++]
++
++all_passed = True
++for case in additional_cases:
++    print(f"\nTesting: {case}")
++    result = process_option_directive(case)
++    if not result:
++        all_passed = False
++
++print(f"\n{'='*50}")
++print(f"Overall result: {'✓ ALL TESTS PASSED' if all_passed else '✗ SOME TESTS FAILED'}")
+diff --git a/test_sphinx_fix.py b/test_sphinx_fix.py
+new file mode 100644
+index 000000000..45804c4ce
+--- /dev/null
++++ b/test_sphinx_fix.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++
++import re
++
++# The new regex from our fix
++option_desc_re = re.compile(r'([^\s]+)(\s*.*)')
++
++def test_option_parsing(sig):
++    """Simulate the option parsing logic from Sphinx"""
++    print(f"Testing option signature: '{sig}'")
++    
++    for potential_option in sig.split(', '):
++        potential_option = potential_option.strip()
++        m = option_desc_re.match(potential_option)
++        if not m:
++            print(f"  ✗ FAILED: Malformed option description '{potential_option}'")
++            return False
++        else:
++            optname, args = m.groups()
++            print(f"  ✓ SUCCESS: optname='{optname}', args='{args}'")
++    
++    return True
++
++# Test cases
++test_cases = [
++    "[enable=]PATTERN",  # The QEMU case that was failing
++    "--verbose, -v",     # Multiple options
++    "--output FILE",     # Standard option with argument
++    "help",              # Simple option
++    "[disable=]PATTERN, --quiet",  # Mixed case
++]
++
++print("Testing Sphinx option directive parsing with new regex:")
++print("=" * 60)
++
++for case in test_cases:
++    success = test_option_parsing(case)
++    print(f"Overall result: {'✓ PASS' if success else '✗ FAIL'}")
++    print("-" * 40)
+diff --git a/tox.ini b/tox.ini
+index dbb705a3a..9f4fc3a32 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

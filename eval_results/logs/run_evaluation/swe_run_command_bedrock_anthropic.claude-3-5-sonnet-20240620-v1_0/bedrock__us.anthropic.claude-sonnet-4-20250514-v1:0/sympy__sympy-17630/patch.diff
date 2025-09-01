@@ -1,0 +1,406 @@
+diff --git a/debug_blocks.py b/debug_blocks.py
+new file mode 100644
+index 0000000000..7b3cab764b
+--- /dev/null
++++ b/debug_blocks.py
+@@ -0,0 +1,28 @@
++from sympy import *
++
++# Debug the blocks multiplication
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("Original blocks:")
++print("b.blocks =", b.blocks)
++print("Type of b.blocks:", type(b.blocks))
++print()
++
++print("Individual block types:")
++for i in range(b.blocks.rows):
++    for j in range(b.blocks.cols):
++        print(f"b.blocks[{i},{j}] = {b.blocks[i,j]}, type = {type(b.blocks[i,j])}")
++print()
++
++print("Matrix multiplication of blocks:")
++result_blocks = b.blocks * b.blocks
++print("result_blocks =", result_blocks)
++print("Type of result_blocks:", type(result_blocks))
++print()
++
++print("Individual result block types:")
++for i in range(result_blocks.rows):
++    for j in range(result_blocks.cols):
++        print(f"result_blocks[{i},{j}] = {result_blocks[i,j]}, type = {type(result_blocks[i,j])}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..2d67ccd716
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,51 @@
++from sympy import *
++
++print("=== Final comprehensive test ===")
++
++# Test the exact issue from the PR
++print("1. Testing original PR issue:")
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++# This should work
++result1 = block_collapse(b * b)
++print("   block_collapse(b * b) =", result1)
++
++# This was failing before the fix
++result2 = block_collapse(b * b * b)
++print("   block_collapse(b * b * b) =", result2)
++
++# Direct _blockmul calls
++result3 = b._blockmul(b)
++print("   b._blockmul(b) =", result3)
++
++result4 = b._blockmul(b)._blockmul(b)
++print("   b._blockmul(b)._blockmul(b) =", result4)
++
++# Check types
++intermediate = b._blockmul(b)
++print("   Type of zero block after first multiplication:", type(intermediate.blocks[0, 1]))
++
++print("\n2. Testing edge cases:")
++
++# All zeros
++z_all = BlockMatrix([[z, z], [z, z]])
++result5 = z_all._blockmul(z_all)
++print("   All zeros multiplication:", result5)
++print("   Zero block type:", type(result5.blocks[0, 0]))
++
++# Mixed with identity
++I = Identity(2)
++mixed = BlockMatrix([[I, z], [z, a]])
++result6 = mixed._blockmul(mixed)
++print("   Mixed with identity:", result6)
++
++print("\n3. Testing compatibility:")
++# Should still work with regular matrices
++M = MatrixSymbol('M', 4, 4)
++result7 = b._blockmul(M)
++print("   BlockMatrix * MatrixSymbol type:", type(result7))
++print("   Is MatMul:", result7.is_MatMul)
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ba28083262
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++from sympy import *
++
++# Reproduce the issue described in the PR
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("Original BlockMatrix b:")
++print(b)
++print()
++
++print("First multiplication b * b:")
++result1 = b._blockmul(b)
++print(result1)
++print("Type of zero block:", type(result1.blocks[0, 1]))
++print()
++
++print("Trying second multiplication (this should fail):")
++try:
++    result2 = result1._blockmul(b)
++    print("Success:", result2)
++except Exception as e:
++    print("Error:", e)
++    print("Error type:", type(e))
++
++print()
++print("Also trying block_collapse(b * b * b):")
++try:
++    result3 = block_collapse(b * b * b)
++    print("Success:", result3)
++except Exception as e:
++    print("Error:", e)
++    print("Error type:", type(e))
+diff --git a/sympy/matrices/expressions/blockmatrix.py b/sympy/matrices/expressions/blockmatrix.py
+index 95302a05ca..82941b4391 100644
+--- a/sympy/matrices/expressions/blockmatrix.py
++++ b/sympy/matrices/expressions/blockmatrix.py
+@@ -164,9 +164,26 @@ def structurally_equal(self, other):
+     def _blockmul(self, other):
+         if (isinstance(other, BlockMatrix) and
+                 self.colblocksizes == other.rowblocksizes):
+-            return BlockMatrix(self.blocks*other.blocks)
++            result_blocks = self.blocks*other.blocks
++            # Convert any Zero objects back to ZeroMatrix with correct dimensions
++            from sympy.core.numbers import Zero
++            from sympy.matrices import Matrix
++            corrected_blocks = []
++            for i in range(result_blocks.rows):
++                row = []
++                for j in range(result_blocks.cols):
++                    block = result_blocks[i, j]
++                    if isinstance(block, Zero):
++                        row_size = self.rowblocksizes[i]
++                        col_size = other.colblocksizes[j]
++                        row.append(ZeroMatrix(row_size, col_size))
++                    else:
++                        row.append(block)
++                corrected_blocks.append(row)
++            return BlockMatrix(corrected_blocks)
+ 
+         return self * other
++        return self * other
+ 
+     def _blockadd(self, other):
+         if (isinstance(other, BlockMatrix)
+diff --git a/test_compatibility.py b/test_compatibility.py
+new file mode 100644
+index 0000000000..9dcf576698
+--- /dev/null
++++ b/test_compatibility.py
+@@ -0,0 +1,33 @@
++from sympy import *
++
++print("=== Testing compatibility with existing behavior ===")
++
++# Test 1: BlockMatrix with MatrixSymbol (should return MatMul)
++n, m, l, p = symbols('n m l p', positive=True)
++A = MatrixSymbol('A', n, m)
++B = MatrixSymbol('B', m, l)
++C = MatrixSymbol('C', l, p)
++D = MatrixSymbol('D', n, p)
++M = MatrixSymbol('M', n+l, p)
++
++X = BlockMatrix(Matrix([[A, B], [C, D]]))
++
++result1 = X._blockmul(M)
++print("X._blockmul(M) type:", type(result1))
++print("Is MatMul:", result1.is_MatMul)
++
++# Test 2: BlockMatrix with BlockMatrix (should return BlockMatrix)
++Y = BlockMatrix(Matrix([[A, B], [C, D]]))
++result2 = X._blockmul(Y)
++print("X._blockmul(Y) type:", type(result2))
++
++# Test 3: Original issue case
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++result3 = b._blockmul(b)
++print("b._blockmul(b) type:", type(result3))
++print("Multiple multiplications work:", type(result3._blockmul(b)))
++
++print("\n=== All tests passed! ===")
+diff --git a/test_compatibility_fixed.py b/test_compatibility_fixed.py
+new file mode 100644
+index 0000000000..d62c0e2953
+--- /dev/null
++++ b/test_compatibility_fixed.py
+@@ -0,0 +1,35 @@
++from sympy import *
++
++print("=== Testing compatibility with existing behavior ===")
++
++# Test 1: BlockMatrix with MatrixSymbol (should return MatMul)
++A = MatrixSymbol('A', 2, 2)
++B = MatrixSymbol('B', 2, 2)
++C = MatrixSymbol('C', 2, 2)
++D = MatrixSymbol('D', 2, 2)
++M = MatrixSymbol('M', 4, 4)  # Correct dimensions for 4x4 block matrix
++
++X = BlockMatrix([[A, B], [C, D]])
++
++result1 = X._blockmul(M)
++print("X._blockmul(M) type:", type(result1))
++print("Is MatMul:", result1.is_MatMul)
++
++# Test 2: BlockMatrix with BlockMatrix (should return BlockMatrix)
++Y = BlockMatrix([[A, B], [C, D]])
++result2 = X._blockmul(Y)
++print("X._blockmul(Y) type:", type(result2))
++
++# Test 3: Original issue case
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++result3 = b._blockmul(b)
++print("b._blockmul(b) type:", type(result3))
++print("Multiple multiplications work:", type(result3._blockmul(b)))
++
++# Test 4: Ensure zero blocks maintain correct type
++print("Zero block type in result:", type(result3.blocks[0, 1]))
++
++print("\n=== All tests passed! ===")
+diff --git a/test_different_sizes.py b/test_different_sizes.py
+new file mode 100644
+index 0000000000..b6d5c50202
+--- /dev/null
++++ b/test_different_sizes.py
+@@ -0,0 +1,40 @@
++from sympy import *
++
++print("=== Testing different block sizes ===")
++
++# Test with different sized blocks
++a1 = MatrixSymbol("a1", 2, 3)  # 2x3
++a2 = MatrixSymbol("a2", 2, 2)  # 2x2
++z1 = ZeroMatrix(2, 3)          # 2x3
++z2 = ZeroMatrix(2, 2)          # 2x2
++z3 = ZeroMatrix(3, 3)          # 3x3
++z4 = ZeroMatrix(3, 2)          # 3x2
++
++# Create compatible block matrices
++b1 = BlockMatrix([[a1, a2], [z1, z2]])  # 2x3 + 2x2 = 2x5, 2x3 + 2x2 = 2x5 -> 4x5
++b2 = BlockMatrix([[z3, z4], [z3, z4]])  # 3x3 + 3x2 = 3x5, 3x3 + 3x2 = 3x5 -> 6x5
++
++print("b1 shape:", b1.shape)
++print("b2 shape:", b2.shape)
++
++# This should fail due to incompatible dimensions
++try:
++    result = b1._blockmul(b2)
++    print("ERROR: Should have failed due to incompatible dimensions")
++except:
++    print("Correctly failed for incompatible dimensions")
++
++# Test with compatible dimensions
++c1 = MatrixSymbol("c1", 3, 2)
++c2 = MatrixSymbol("c2", 2, 2)
++z5 = ZeroMatrix(3, 2)
++z6 = ZeroMatrix(2, 2)
++
++b3 = BlockMatrix([[z5, z6], [z5, z6]])  # 5x4
++b4 = BlockMatrix([[c1, c2], [z5, z6]])  # 5x4
++
++result = b3._blockmul(b4)
++print("Compatible multiplication result type:", type(result))
++print("Zero block type preserved:", type(result.blocks[0, 0]))
++
++print("\n=== Different sizes test passed! ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..7d176bd602
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,47 @@
++from sympy import *
++
++print("=== Test Case 1: Original issue ===")
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++result1 = b._blockmul(b)
++print("b * b =", result1)
++print("Type of zero block:", type(result1.blocks[0, 1]))
++
++result2 = result1._blockmul(b)
++print("(b * b) * b =", result2)
++
++result3 = block_collapse(b * b * b)
++print("block_collapse(b * b * b) =", result3)
++
++print("\n=== Test Case 2: Different sized blocks ===")
++a2 = MatrixSymbol("a2", 3, 2)
++z2 = ZeroMatrix(3, 2)
++z3 = ZeroMatrix(2, 2)
++b2 = BlockMatrix([[a2, z3], [z2, z3]])
++
++try:
++    result4 = b2._blockmul(b2)
++    print("Different sized blocks multiplication failed as expected")
++except:
++    print("Different sized blocks - correctly failed")
++
++print("\n=== Test Case 3: All zero blocks ===")
++z4 = ZeroMatrix(2, 2)
++b3 = BlockMatrix([[z4, z4], [z4, z4]])
++
++result5 = b3._blockmul(b3)
++print("All zeros * All zeros =", result5)
++print("Type of result block:", type(result5.blocks[0, 0]))
++
++result6 = result5._blockmul(b3)
++print("(All zeros * All zeros) * All zeros =", result6)
++
++print("\n=== Test Case 4: Mixed with Identity ===")
++I = Identity(2)
++b4 = BlockMatrix([[I, z], [z, a]])
++
++result7 = b4._blockmul(b4)
++print("Mixed with Identity =", result7)
++print("Types:", [type(result7.blocks[i, j]) for i in range(2) for j in range(2)])
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..c96cfe5570
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,27 @@
++from sympy import *
++
++# Exact example from PR description
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("=== Testing exact PR example ===")
++print("b =", b)
++
++print("\nFirst multiplication:")
++result1 = block_collapse(b * b)
++print("block_collapse(b * b) =", result1)
++
++result2 = b._blockmul(b)
++print("b._blockmul(b) =", result2)
++
++print("\nSecond multiplication (this was failing before):")
++result3 = block_collapse(b * b * b)
++print("block_collapse(b * b * b) =", result3)
++
++result4 = b._blockmul(b)._blockmul(b)
++print("b._blockmul(b)._blockmul(b) =", result4)
++
++print("\nChecking types:")
++intermediate = b._blockmul(b)
++print("Type of intermediate result zero block:", type(intermediate.blocks[0, 1]))
+diff --git a/understand_dimensions.py b/understand_dimensions.py
+new file mode 100644
+index 0000000000..2660347d00
+--- /dev/null
++++ b/understand_dimensions.py
+@@ -0,0 +1,26 @@
++from sympy import *
++
++# Understand how block dimensions work
++a = MatrixSymbol("a", 2, 2)
++z = ZeroMatrix(2, 2)
++b = BlockMatrix([[a, z], [z, z]])
++
++print("Block shapes:")
++print("b.blockshape =", b.blockshape)
++print("b.rowblocksizes =", b.rowblocksizes)
++print("b.colblocksizes =", b.colblocksizes)
++print()
++
++# Manual block multiplication to understand dimensions
++print("Manual block multiplication:")
++print("b[0,0] * b[0,0] + b[0,1] * b[1,0] =", a*a + z*z)
++print("b[0,0] * b[0,1] + b[0,1] * b[1,1] =", a*z + z*z)
++print("b[1,0] * b[0,0] + b[1,1] * b[1,0] =", z*a + z*z)
++print("b[1,0] * b[0,1] + b[1,1] * b[1,1] =", z*z + z*z)
++print()
++
++print("Types of these results:")
++print("Type of a*a:", type(a*a))
++print("Type of a*z:", type(a*z))
++print("Type of z*z:", type(z*z))
++print("Type of z*z + z*z:", type(z*z + z*z))

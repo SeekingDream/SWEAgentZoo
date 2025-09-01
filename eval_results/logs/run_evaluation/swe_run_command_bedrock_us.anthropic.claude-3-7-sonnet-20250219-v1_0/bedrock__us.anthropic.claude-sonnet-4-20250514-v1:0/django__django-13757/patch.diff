@@ -1,0 +1,791 @@
+diff --git a/django/db/models/fields/json.py b/django/db/models/fields/json.py
+index 29c6ff0926..b9db3b693c 100644
+--- a/django/db/models/fields/json.py
++++ b/django/db/models/fields/json.py
+@@ -368,12 +368,18 @@ class KeyTransformIsNull(lookups.IsNull):
+     def as_oracle(self, compiler, connection):
+         if not self.rhs:
+             return HasKey(self.lhs.lhs, self.lhs.key_name).as_oracle(compiler, connection)
+-        return super().as_sql(compiler, connection)
++        # For isnull=True, we want objects that do NOT have the key at all
++        # This is the negation of HasKey
++        has_key_sql, has_key_params = HasKey(self.lhs.lhs, self.lhs.key_name).as_oracle(compiler, connection)
++        return "NOT (%s)" % has_key_sql, has_key_params
+ 
+     def as_sqlite(self, compiler, connection):
+         if not self.rhs:
+             return HasKey(self.lhs.lhs, self.lhs.key_name).as_sqlite(compiler, connection)
+-        return super().as_sql(compiler, connection)
++        # For isnull=True, we want objects that do NOT have the key at all
++        # This is the negation of HasKey
++        has_key_sql, has_key_params = HasKey(self.lhs.lhs, self.lhs.key_name).as_sqlite(compiler, connection)
++        return "NOT (%s)" % has_key_sql, has_key_params
+ 
+ 
+ class KeyTransformIn(lookups.In):
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..88b4eeca15
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from tests.model_fields.models import NullableJSONModel
++from django.db import connection
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++print("FINAL VERIFICATION OF THE FIX")
++print("=" * 50)
++
++# Test cases that demonstrate the fix
++test_cases = [
++    ("No JSON", None),
++    ("Empty object", {}),
++    ("Has 'j' with null", {'j': None}),
++    ("Has 'j' with value", {'j': 'test'}),
++    ("No 'j' key", {'other': 'value'}),
++]
++
++objs = []
++for desc, value in test_cases:
++    obj = NullableJSONModel.objects.create(value=value)
++    objs.append((desc, obj))
++    print(f"{desc:20}: {value}")
++
++print("\n" + "=" * 50)
++print("TESTING isnull=True (should match objects WITHOUT 'j' key):")
++
++result = list(NullableJSONModel.objects.filter(value__j__isnull=True))
++for desc, obj in objs:
++    included = obj in result
++    has_j = isinstance(obj.value, dict) and 'j' in obj.value
++    status = "✓" if (not has_j and included) or (has_j and not included) else "✗"
++    print(f"{status} {desc:20}: included={included:5} (has 'j' key: {has_j})")
++
++print("\n" + "=" * 50)
++print("TESTING isnull=False (should match objects WITH 'j' key):")
++
++result = list(NullableJSONModel.objects.filter(value__j__isnull=False))
++for desc, obj in objs:
++    included = obj in result
++    has_j = isinstance(obj.value, dict) and 'j' in obj.value
++    status = "✓" if (has_j and included) or (not has_j and not included) else "✗"
++    print(f"{status} {desc:20}: included={included:5} (has 'j' key: {has_j})")
++
++print("\n" + "=" * 50)
++print("SUMMARY:")
++print("The fix ensures that:")
++print("1. isnull=True only matches objects that don't have the key at all")
++print("2. isnull=False only matches objects that have the key (regardless of value)")
++print("3. Objects with key=null are treated as 'having the key' (not null key)")
++print("\nThis resolves the issue where SQLite and Oracle incorrectly")
++print("included objects with key=null in isnull=True results.")
+diff --git a/final_verification_simple.py b/final_verification_simple.py
+new file mode 100644
+index 0000000000..6794081802
+--- /dev/null
++++ b/final_verification_simple.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from tests.model_fields.models import NullableJSONModel
++from django.db import connection
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++print("FINAL VERIFICATION OF THE FIX")
++print("=" * 50)
++
++# Test cases that demonstrate the fix
++test_cases = [
++    ("No JSON", None),
++    ("Empty object", {}),
++    ("Has 'j' with null", {'j': None}),
++    ("Has 'j' with value", {'j': 'test'}),
++    ("No 'j' key", {'other': 'value'}),
++]
++
++objs = []
++for desc, value in test_cases:
++    obj = NullableJSONModel.objects.create(value=value)
++    objs.append((desc, obj))
++    print(f"{desc}: {value}")
++
++print("\n" + "=" * 50)
++print("TESTING isnull=True (should match objects WITHOUT 'j' key):")
++
++result_true = list(NullableJSONModel.objects.filter(value__j__isnull=True))
++correct_true = 0
++total_true = len(objs)
++
++for desc, obj in objs:
++    included = obj in result_true
++    has_j = isinstance(obj.value, dict) and 'j' in obj.value
++    should_be_included = not has_j
++    is_correct = included == should_be_included
++    if is_correct:
++        correct_true += 1
++    
++    print(f"{desc}: included={included}, has_j_key={has_j}, correct={is_correct}")
++
++print(f"\nisnull=True: {correct_true}/{total_true} correct")
++
++print("\n" + "=" * 50)
++print("TESTING isnull=False (should match objects WITH 'j' key):")
++
++result_false = list(NullableJSONModel.objects.filter(value__j__isnull=False))
++correct_false = 0
++total_false = len(objs)
++
++for desc, obj in objs:
++    included = obj in result_false
++    has_j = isinstance(obj.value, dict) and 'j' in obj.value
++    should_be_included = has_j
++    is_correct = included == should_be_included
++    if is_correct:
++        correct_false += 1
++    
++    print(f"{desc}: included={included}, has_j_key={has_j}, correct={is_correct}")
++
++print(f"\nisnull=False: {correct_false}/{total_false} correct")
++
++print("\n" + "=" * 50)
++if correct_true == total_true and correct_false == total_false:
++    print("SUCCESS: All tests passed! The fix is working correctly.")
++else:
++    print("FAILURE: Some tests failed. The fix needs more work.")
++
++print("\nKey insight: Objects with {'j': None} have the 'j' key,")
++print("so they should NOT match isnull=True (which means 'key does not exist')")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..41fdbe34ff
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from tests.model_fields.models import NullableJSONModel
++from django.db import connection
++from django.core.management import execute_from_command_line
++
++# Create tables
++from django.core.management.commands.migrate import Command as MigrateCommand
++from django.db import migrations
++from django.db.migrations.executor import MigrationExecutor
++
++# Create the table manually since we're using in-memory SQLite
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++# Create test data similar to the test
++values = [
++    None,                                    # objs[0]
++    [],                                      # objs[1] 
++    {},                                      # objs[2]
++    {'a': 'b', 'c': 14},                    # objs[3]
++    {                                        # objs[4] - has 'j': None
++        'a': 'b',
++        'c': 14,
++        'd': ['e', {'f': 'g'}],
++        'h': True,
++        'i': False,
++        'j': None,  # This is the key - has 'j' with null value
++        'k': {'l': 'm'},
++        'n': [None],
++        'o': '"quoted"',
++        'p': 4.2,
++    },
++    [1, [2]],                               # objs[5]
++    {'k': True, 'l': False, 'foo': 'bax'},  # objs[6]
++]
++
++objs = [NullableJSONModel.objects.create(value=value) for value in values]
++
++print("Database vendor:", connection.vendor)
++print("Test data created:")
++for i, obj in enumerate(objs):
++    print(f"  objs[{i}]: {obj.value}")
++
++print("\nTesting value__j__isnull=True:")
++result = list(NullableJSONModel.objects.filter(value__j__isnull=True))
++print("Result objects:")
++for obj in result:
++    print(f"  {obj.value}")
++
++print(f"\nResult indices: {[objs.index(obj) for obj in result]}")
++print(f"Expected indices (should NOT include objs[4]): [0, 1, 2, 3, 5, 6]")
++
++# Check if objs[4] is incorrectly included
++if objs[4] in result:
++    print("❌ BUG CONFIRMED: objs[4] (which has 'j': None) is incorrectly included!")
++    print("   This object HAS the key 'j' but with null value, so it should NOT match isnull=True")
++else:
++    print("✅ No bug detected - objs[4] correctly excluded")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..f647ed10fb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from tests.model_fields.models import NullableJSONModel
++from django.db import connection
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++# Test edge cases
++test_cases = [
++    # Basic cases
++    None,                                    # No JSON at all
++    {},                                      # Empty object
++    {'j': None},                            # Has 'j' key with null value
++    {'j': 'value'},                         # Has 'j' key with string value
++    {'j': 0},                               # Has 'j' key with falsy value
++    {'j': False},                           # Has 'j' key with false value
++    {'j': []},                              # Has 'j' key with empty array
++    {'j': {}},                              # Has 'j' key with empty object
++    {'other': 'value'},                     # Has other keys but not 'j'
++    
++    # Nested cases
++    {'a': {'j': None}},                     # Has nested 'j' but not at root
++    {'j': None, 'other': 'value'},          # Has 'j' null and other keys
++]
++
++objs = []
++for i, value in enumerate(test_cases):
++    obj = NullableJSONModel.objects.create(value=value)
++    objs.append(obj)
++    has_j_key = isinstance(value, dict) and 'j' in value
++    print(f"objs[{i:2d}]: {str(value):30} (has 'j' key: {has_j_key})")
++
++print("\n" + "="*60)
++print("Testing value__j__isnull=True (should match objects WITHOUT 'j' key)")
++result_true = list(NullableJSONModel.objects.filter(value__j__isnull=True))
++result_true_indices = [objs.index(obj) for obj in result_true]
++print("Result indices:", result_true_indices)
++
++# Expected: objects that don't have 'j' key at root level
++expected_true = [0, 1, 4, 5, 6, 7, 8, 9, 10]  # All except 2, 3, 10 (which have 'j' key)
++expected_true = [0, 1, 8, 9, 10]  # Corrected: 0,1,8,9,10 don't have 'j' key
++print("Expected indices:", expected_true)
++
++print("\n" + "="*60)
++print("Testing value__j__isnull=False (should match objects WITH 'j' key)")
++result_false = list(NullableJSONModel.objects.filter(value__j__isnull=False))
++result_false_indices = [objs.index(obj) for obj in result_false]
++print("Result indices:", result_false_indices)
++
++# Expected: objects that have 'j' key at root level
++expected_false = [2, 3, 4, 5, 6, 7, 10]  # Objects with 'j' key
++print("Expected indices:", expected_false)
++
++print("\n" + "="*60)
++print("SUMMARY:")
++if result_true_indices == expected_true:
++    print("✓ isnull=True working correctly")
++else:
++    print("✗ isnull=True NOT working correctly")
++    print(f"  Got: {result_true_indices}")
++    print(f"  Expected: {expected_true}")
++
++if result_false_indices == expected_false:
++    print("✓ isnull=False working correctly")
++else:
++    print("✗ isnull=False NOT working correctly")
++    print(f"  Got: {result_false_indices}")
++    print(f"  Expected: {expected_false}")
+diff --git a/test_edge_cases_fixed.py b/test_edge_cases_fixed.py
+new file mode 100644
+index 0000000000..7e831ea651
+--- /dev/null
++++ b/test_edge_cases_fixed.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from tests.model_fields.models import NullableJSONModel
++from django.db import connection
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++# Test edge cases
++test_cases = [
++    # Basic cases
++    None,                                    # No JSON at all
++    {},                                      # Empty object
++    {'j': None},                            # Has 'j' key with null value
++    {'j': 'value'},                         # Has 'j' key with string value
++    {'j': 0},                               # Has 'j' key with falsy value
++    {'j': False},                           # Has 'j' key with false value
++    {'j': []},                              # Has 'j' key with empty array
++    {'j': {}},                              # Has 'j' key with empty object
++    {'other': 'value'},                     # Has other keys but not 'j'
++    
++    # Nested cases
++    {'a': {'j': None}},                     # Has nested 'j' but not at root
++    {'j': None, 'other': 'value'},          # Has 'j' null and other keys
++]
++
++objs = []
++for i, value in enumerate(test_cases):
++    obj = NullableJSONModel.objects.create(value=value)
++    objs.append(obj)
++    has_j_key = isinstance(value, dict) and 'j' in value
++    print(f"objs[{i:2d}]: {str(value):30} (has 'j' key: {has_j_key})")
++
++print("\n" + "="*60)
++print("Testing value__j__isnull=True (should match objects WITHOUT 'j' key)")
++result_true = list(NullableJSONModel.objects.filter(value__j__isnull=True))
++result_true_indices = [objs.index(obj) for obj in result_true]
++print("Result indices:", result_true_indices)
++
++# Expected: objects that don't have 'j' key at root level
++expected_true = [0, 1, 8, 9]  # Only these don't have 'j' key
++print("Expected indices:", expected_true)
++
++print("\n" + "="*60)
++print("Testing value__j__isnull=False (should match objects WITH 'j' key)")
++result_false = list(NullableJSONModel.objects.filter(value__j__isnull=False))
++result_false_indices = [objs.index(obj) for obj in result_false]
++print("Result indices:", result_false_indices)
++
++# Expected: objects that have 'j' key at root level
++expected_false = [2, 3, 4, 5, 6, 7, 10]  # Objects with 'j' key
++print("Expected indices:", expected_false)
++
++print("\n" + "="*60)
++print("SUMMARY:")
++if result_true_indices == expected_true:
++    print("SUCCESS: isnull=True working correctly")
++else:
++    print("FAILURE: isnull=True NOT working correctly")
++    print(f"  Got: {result_true_indices}")
++    print(f"  Expected: {expected_true}")
++
++if result_false_indices == expected_false:
++    print("SUCCESS: isnull=False working correctly")
++else:
++    print("FAILURE: isnull=False NOT working correctly")
++    print(f"  Got: {result_false_indices}")
++    print(f"  Expected: {expected_false}")
++
++# Test the specific case mentioned in the PR
++print("\n" + "="*60)
++print("SPECIFIC PR TEST CASE:")
++print("The key issue: objects with 'j': None should NOT match isnull=True")
++print("because they HAVE the key 'j', it just has a null value.")
++
++objects_with_j_null = [obj for obj in objs if isinstance(obj.value, dict) and obj.value.get('j') is None and 'j' in obj.value]
++print(f"Objects with 'j': None: {[objs.index(obj) for obj in objects_with_j_null]}")
++
++for obj in objects_with_j_null:
++    if obj in result_true:
++        print(f"FAILURE: Object {objs.index(obj)} with 'j': None incorrectly matches isnull=True")
++    else:
++        print(f"SUCCESS: Object {objs.index(obj)} with 'j': None correctly excluded from isnull=True")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..8003640834
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from tests.model_fields.models import NullableJSONModel
++from django.db import connection
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++# Create test data
++values = [
++    None,                                    # objs[0] - no 'j' key
++    [],                                      # objs[1] - no 'j' key
++    {},                                      # objs[2] - no 'j' key
++    {'a': 'b', 'c': 14},                    # objs[3] - no 'j' key
++    {'j': None},                            # objs[4] - HAS 'j' key with null value
++    [1, [2]],                               # objs[5] - no 'j' key
++]
++
++objs = [NullableJSONModel.objects.create(value=value) for value in values]
++
++print("Database vendor:", connection.vendor)
++print("\nTest data:")
++for i, obj in enumerate(objs):
++    has_j_key = isinstance(obj.value, dict) and 'j' in obj.value
++    print(f"  objs[{i}]: {obj.value} (has 'j' key: {has_j_key})")
++
++print("\nTesting value__j__isnull=True (should only match objects WITHOUT 'j' key):")
++result = list(NullableJSONModel.objects.filter(value__j__isnull=True))
++result_indices = [objs.index(obj) for obj in result]
++
++print("Result indices:", result_indices)
++print("Expected indices (objects without 'j' key): [0, 1, 2, 3, 5]")
++
++if result_indices == [0, 1, 2, 3, 5]:
++    print("SUCCESS: Fix is working correctly!")
++else:
++    print("FAILURE: Fix is not working correctly!")
++
++print("\nTesting value__j__isnull=False (should only match objects WITH 'j' key):")
++result_false = list(NullableJSONModel.objects.filter(value__j__isnull=False))
++result_false_indices = [objs.index(obj) for obj in result_false]
++
++print("Result indices:", result_false_indices)
++print("Expected indices (objects with 'j' key): [4]")
++
++if result_false_indices == [4]:
++    print("SUCCESS: isnull=False is also working correctly!")
++else:
++    print("FAILURE: isnull=False is not working correctly!")
+diff --git a/test_pr_case.py b/test_pr_case.py
+new file mode 100644
+index 0000000000..0780076efa
+--- /dev/null
++++ b/test_pr_case.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from tests.model_fields.models import NullableJSONModel
++from django.db import connection
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++# Recreate the exact test data from the Django test
++values = [
++    None,
++    [],
++    {},
++    {'a': 'b', 'c': 14},
++    {
++        'a': 'b',
++        'c': 14,
++        'd': ['e', {'f': 'g'}],
++        'h': True,
++        'i': False,
++        'j': None,  # This object HAS the 'j' key with null value
++        'k': {'l': 'm'},
++        'n': [None],
++        'o': '"quoted"',
++        'p': 4.2,
++    },
++    [1, [2]],
++    {'k': True, 'l': False, 'foo': 'bax'},
++    {
++        'foo': 'bar',
++        'baz': {'a': 'b', 'c': 'd'},
++        'bar': ['foo', 'bar'],
++        'bax': {'foo': 'bar'},
++    },
++]
++
++objs = [NullableJSONModel.objects.create(value=value) for value in values]
++
++print("Database vendor:", connection.vendor)
++print("Recreated Django test data:")
++for i, obj in enumerate(objs):
++    has_j_key = isinstance(obj.value, dict) and 'j' in obj.value
++    print(f"  objs[{i}]: has 'j' key = {has_j_key}")
++
++print("\n" + "="*60)
++print("TESTING THE PR DESCRIPTION CHANGE:")
++print("Original test: value__a__isnull=True -> objs[:3] + objs[5:]")
++print("Suggested change: value__j__isnull=True -> objs[:4] + objs[5:]")
++print()
++
++# Test the original case (should still work)
++result_a = list(NullableJSONModel.objects.filter(value__a__isnull=True))
++result_a_indices = [objs.index(obj) for obj in result_a]
++expected_a = list(range(3)) + list(range(5, len(objs)))  # [:3] + [5:]
++print(f"value__a__isnull=True:")
++print(f"  Result indices: {result_a_indices}")
++print(f"  Expected indices: {expected_a}")
++print(f"  Match: {result_a_indices == expected_a}")
++
++# Test the suggested change (this should work with our fix)
++result_j = list(NullableJSONModel.objects.filter(value__j__isnull=True))
++result_j_indices = [objs.index(obj) for obj in result_j]
++expected_j = list(range(4)) + list(range(5, len(objs)))  # [:4] + [5:]
++print(f"\nvalue__j__isnull=True:")
++print(f"  Result indices: {result_j_indices}")
++print(f"  Expected indices: {expected_j}")
++print(f"  Match: {result_j_indices == expected_j}")
++
++print(f"\n" + "="*60)
++print("KEY INSIGHT:")
++print(f"objs[4] has 'j': None (key exists with null value)")
++print(f"With the bug: objs[4] would be included in isnull=True (WRONG)")
++print(f"With the fix: objs[4] is excluded from isnull=True (CORRECT)")
++print(f"objs[4] in result_j: {objs[4] in result_j}")
++
++if objs[4] not in result_j:
++    print("SUCCESS: Fix is working - objects with 'j': None are correctly excluded!")
++else:
++    print("FAILURE: Bug still exists - objects with 'j': None are incorrectly included!")
+diff --git a/test_sql_generation.py b/test_sql_generation.py
+new file mode 100644
+index 0000000000..d152c19413
+--- /dev/null
++++ b/test_sql_generation.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from tests.model_fields.models import NullableJSONModel
++from django.db import connection
++from django.db.models.fields.json import KeyTransformIsNull, KeyTransform, HasKey
++
++# Create a KeyTransform for testing
++key_transform = KeyTransform('j', NullableJSONModel._meta.get_field('value'))
++
++# Test isnull=True (should generate NOT(HasKey) logic)
++isnull_true_lookup = KeyTransformIsNull(key_transform, True)
++
++# Test isnull=False (should generate HasKey logic)  
++isnull_false_lookup = KeyTransformIsNull(key_transform, False)
++
++print("Testing SQL generation for KeyTransformIsNull:")
++print("=" * 60)
++
++# Test SQLite SQL generation
++print("SQLite SQL generation:")
++try:
++    sql_true, params_true = isnull_true_lookup.as_sqlite(None, connection)
++    print(f"  isnull=True:  {sql_true} with params {params_true}")
++except Exception as e:
++    print(f"  isnull=True:  Error - {e}")
++
++try:
++    sql_false, params_false = isnull_false_lookup.as_sqlite(None, connection)
++    print(f"  isnull=False: {sql_false} with params {params_false}")
++except Exception as e:
++    print(f"  isnull=False: Error - {e}")
++
++print("\nFor comparison, HasKey SQL generation:")
++has_key_lookup = HasKey(NullableJSONModel._meta.get_field('value'), 'j')
++try:
++    has_key_sql, has_key_params = has_key_lookup.as_sqlite(None, connection)
++    print(f"  HasKey:       {has_key_sql} with params {has_key_params}")
++except Exception as e:
++    print(f"  HasKey:       Error - {e}")
++
++print("\n" + "="*60)
++print("EXPECTED BEHAVIOR:")
++print("- isnull=True should generate: NOT(<HasKey SQL>)")
++print("- isnull=False should generate: <HasKey SQL>")
++print("- This ensures isnull=True only matches objects WITHOUT the key")
++print("- And isnull=False only matches objects WITH the key")

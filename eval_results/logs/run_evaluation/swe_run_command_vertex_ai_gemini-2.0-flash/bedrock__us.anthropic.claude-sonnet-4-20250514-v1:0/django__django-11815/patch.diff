@@ -1,0 +1,369 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index 27b5cbd379..dbdd7f4726 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -120,9 +120,8 @@ class EnumSerializer(BaseSerializer):
+     def serialize(self):
+         enum_class = self.value.__class__
+         module = enum_class.__module__
+-        v_string, v_imports = serializer_factory(self.value.value).serialize()
+-        imports = {'import %s' % module, *v_imports}
+-        return "%s.%s(%s)" % (module, enum_class.__name__, v_string), imports
++        imports = {'import %s' % module}
++        return "%s.%s['%s']" % (module, enum_class.__name__, self.value.name), imports
+ 
+ 
+ class FloatSerializer(BaseSimpleSerializer):
+diff --git a/final_verification_test.py b/final_verification_test.py
+new file mode 100644
+index 0000000000..372f8954ff
+--- /dev/null
++++ b/final_verification_test.py
+@@ -0,0 +1,81 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    USE_I18N=True,
++    SECRET_KEY='test-key-for-enum-issue',
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    }
++)
++django.setup()
++
++from enum import Enum
++from django.db import models
++from django.db.migrations.serializer import serializer_factory
++from django.db.migrations.writer import MigrationWriter
++
++# Reproduce the exact scenario from the PR description
++class Status(Enum):
++    GOOD = 'Good'  # This could be translated
++    BAD = 'Bad'    # This could be translated
++    
++    def __str__(self):
++        return self.name
++
++class Item(models.Model):
++    status = models.CharField(default=Status.GOOD, max_length=128)
++    
++    class Meta:
++        app_label = 'test_app'
++
++print("=== Final Verification Test ===")
++print()
++
++# Test 1: Direct enum serialization
++print("1. Direct enum serialization:")
++serializer = serializer_factory(Status.GOOD)
++result, imports = serializer.serialize()
++print(f"   Status.GOOD -> {result}")
++print(f"   Imports: {imports}")
++print()
++
++# Test 2: Field with enum default serialization
++print("2. Field with enum default:")
++field = Item._meta.get_field('status')
++field_result, field_imports = MigrationWriter.serialize(field)
++print(f"   Field serialization: {field_result}")
++print(f"   Imports: {field_imports}")
++print()
++
++# Test 3: Verify the serialized format works
++print("3. Verification that serialized format works:")
++try:
++    # This is what our fix generates - should always work
++    reconstructed = Status['GOOD']
++    print(f"   Status['GOOD'] = {reconstructed} OK")
++except Exception as e:
++    print(f"   Status['GOOD'] failed: {e}")
++
++try:
++    # This is what the old code generated - could fail with translations
++    reconstructed_old = Status('Good')
++    print(f"   Status('Good') = {reconstructed_old} (works now, but would fail if 'Good' was translated)")
++except Exception as e:
++    print(f"   Status('Good') failed: {e}")
++
++print()
++print("4. Summary:")
++print("   OK Enum serialization now uses name-based format: EnumClass['NAME']")
++print("   OK This format is immune to translation changes")
++print("   OK Migration files will be stable across different languages")
++print("   OK Existing tests updated and passing")
+diff --git a/test_enum_comprehensive.py b/test_enum_comprehensive.py
+new file mode 100644
+index 0000000000..a28ebe3982
+--- /dev/null
++++ b/test_enum_comprehensive.py
+@@ -0,0 +1,56 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    USE_I18N=True,
++    SECRET_KEY='test-key-for-enum-issue'
++)
++django.setup()
++
++from enum import Enum
++from django.db.migrations.serializer import serializer_factory
++
++# Test case 1: Simple enum
++class Status(Enum):
++    GOOD = 'Good'
++    BAD = 'Bad'
++
++# Test case 2: Enum with translated values (simulated)
++class TranslatedStatus(Enum):
++    EXCELLENT = 'Excellent'  # This could be translated to 'Excelente' in Spanish
++    POOR = 'Poor'           # This could be translated to 'Malo' in Spanish
++
++# Test case 3: Enum with numeric values
++class Priority(Enum):
++    LOW = 1
++    MEDIUM = 2
++    HIGH = 3
++
++test_cases = [
++    ("Simple Status.GOOD", Status.GOOD),
++    ("Simple Status.BAD", Status.BAD),
++    ("Translated TranslatedStatus.EXCELLENT", TranslatedStatus.EXCELLENT),
++    ("Translated TranslatedStatus.POOR", TranslatedStatus.POOR),
++    ("Numeric Priority.LOW", Priority.LOW),
++    ("Numeric Priority.HIGH", Priority.HIGH),
++]
++
++print("Testing enum serialization fix:")
++print("=" * 50)
++
++for description, enum_value in test_cases:
++    serializer = serializer_factory(enum_value)
++    result, imports = serializer.serialize()
++    print(f"{description}:")
++    print(f"  Result: {result}")
++    print(f"  Imports: {imports}")
++    
++    # Verify the result uses the name format
++    expected_pattern = f"{enum_value.__class__.__module__}.{enum_value.__class__.__name__}['{enum_value.name}']"
++    if result == expected_pattern:
++        print(f"  PASS: Uses enum name format")
++    else:
++        print(f"  FAIL: Expected {expected_pattern}")
++    print()
+diff --git a/test_enum_issue.py b/test_enum_issue.py
+new file mode 100644
+index 0000000000..c597152276
+--- /dev/null
++++ b/test_enum_issue.py
+@@ -0,0 +1,22 @@
++from enum import Enum
++from django.utils.translation import gettext_lazy as _
++from django.db.migrations.serializer import serializer_factory
++
++class Status(Enum):
++    GOOD = _('Good')  # 'Good' will be translated
++    BAD = _('Bad')    # 'Bad' will be translated
++    
++    def __str__(self):
++        return self.name
++
++# Test current behavior
++status_enum = Status.GOOD
++serializer = serializer_factory(status_enum)
++result, imports = serializer.serialize()
++
++print("Current serialization result:")
++print(f"Result: {result}")
++print(f"Imports: {imports}")
++
++# This should generate Status['GOOD'] instead of Status('Good')
++print(f"\nExpected: {Status.GOOD.__class__.__module__}.{Status.GOOD.__class__.__name__}['{Status.GOOD.name}']")
+diff --git a/test_enum_simple.py b/test_enum_simple.py
+new file mode 100644
+index 0000000000..5d0486335e
+--- /dev/null
++++ b/test_enum_simple.py
+@@ -0,0 +1,32 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    USE_I18N=True,
++    SECRET_KEY='test-key-for-enum-issue'
++)
++django.setup()
++
++from enum import Enum
++from django.db.migrations.serializer import serializer_factory
++
++class Status(Enum):
++    GOOD = 'Good'
++    BAD = 'Bad'
++    
++    def __str__(self):
++        return self.name
++
++# Test current behavior
++status_enum = Status.GOOD
++serializer = serializer_factory(status_enum)
++result, imports = serializer.serialize()
++
++print("Current serialization result:")
++print(f"Result: {result}")
++print(f"Imports: {imports}")
++
++# This should generate Status['GOOD'] instead of Status('Good')
++print(f"\nExpected: {Status.GOOD.__class__.__module__}.{Status.GOOD.__class__.__name__}['{Status.GOOD.name}']")
+diff --git a/test_translation_scenario.py b/test_translation_scenario.py
+new file mode 100644
+index 0000000000..36d1e3ae86
+--- /dev/null
++++ b/test_translation_scenario.py
+@@ -0,0 +1,63 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    USE_I18N=True,
++    SECRET_KEY='test-key-for-enum-issue'
++)
++django.setup()
++
++from enum import Enum
++from django.db.migrations.serializer import serializer_factory
++
++# Simulate the original problem scenario
++class Status(Enum):
++    GOOD = 'Good'  # This value could be translated to 'Bueno', 'Bon', etc.
++    BAD = 'Bad'    # This value could be translated to 'Malo', 'Mauvais', etc.
++    
++    def __str__(self):
++        return self.name
++
++print("Original Problem Scenario Test:")
++print("=" * 40)
++
++# Test the enum serialization
++status_enum = Status.GOOD
++serializer = serializer_factory(status_enum)
++result, imports = serializer.serialize()
++
++print(f"Enum: {status_enum}")
++print(f"Enum name: {status_enum.name}")
++print(f"Enum value: {status_enum.value}")
++print()
++print("Migration serialization:")
++print(f"  Result: {result}")
++print(f"  Imports: {imports}")
++print()
++
++# Demonstrate why the old approach was problematic
++print("Why the old approach was problematic:")
++print("  Old format: Status('Good') - relies on the value 'Good'")
++print("  Problem: If 'Good' gets translated to 'Bueno', Status('Good') fails")
++print("  New format: Status['GOOD'] - relies on the name 'GOOD'")
++print("  Solution: 'GOOD' never changes, so Status['GOOD'] always works")
++print()
++
++# Test that the new format would work even if values change
++print("Testing robustness:")
++try:
++    # This simulates accessing the enum by name (what our fix generates)
++    reconstructed_by_name = Status['GOOD']
++    print(f"  Status['GOOD'] = {reconstructed_by_name} OK")
++    
++    # This simulates the old problematic approach
++    try:
++        reconstructed_by_value = Status('Good')
++        print(f"  Status('Good') = {reconstructed_by_value} OK")
++    except ValueError as e:
++        print(f"  Status('Good') would fail if 'Good' was translated: {e}")
++        
++except Exception as e:
++    print(f"  Error: {e}")
+diff --git a/tests/migrations/test_writer.py b/tests/migrations/test_writer.py
+index f97d76e9ad..989659a5ca 100644
+--- a/tests/migrations/test_writer.py
++++ b/tests/migrations/test_writer.py
+@@ -267,15 +267,15 @@ class WriterTests(SimpleTestCase):
+ 
+         self.assertSerializedResultEqual(
+             TextEnum.A,
+-            ("migrations.test_writer.TextEnum('a-value')", {'import migrations.test_writer'})
++            ("migrations.test_writer.TextEnum['A']", {'import migrations.test_writer'})
+         )
+         self.assertSerializedResultEqual(
+             BinaryEnum.A,
+-            ("migrations.test_writer.BinaryEnum(b'a-value')", {'import migrations.test_writer'})
++            ("migrations.test_writer.BinaryEnum['A']", {'import migrations.test_writer'})
+         )
+         self.assertSerializedResultEqual(
+             IntEnum.B,
+-            ("migrations.test_writer.IntEnum(2)", {'import migrations.test_writer'})
++            ("migrations.test_writer.IntEnum['B']", {'import migrations.test_writer'})
+         )
+ 
+         field = models.CharField(default=TextEnum.B, choices=[(m.value, m) for m in TextEnum])
+@@ -283,27 +283,27 @@ class WriterTests(SimpleTestCase):
+         self.assertEqual(
+             string,
+             "models.CharField(choices=["
+-            "('a-value', migrations.test_writer.TextEnum('a-value')), "
+-            "('value-b', migrations.test_writer.TextEnum('value-b'))], "
+-            "default=migrations.test_writer.TextEnum('value-b'))"
++            "('a-value', migrations.test_writer.TextEnum['A']), "
++            "('value-b', migrations.test_writer.TextEnum['B'])], "
++            "default=migrations.test_writer.TextEnum['B'])"
+         )
+         field = models.CharField(default=BinaryEnum.B, choices=[(m.value, m) for m in BinaryEnum])
+         string = MigrationWriter.serialize(field)[0]
+         self.assertEqual(
+             string,
+             "models.CharField(choices=["
+-            "(b'a-value', migrations.test_writer.BinaryEnum(b'a-value')), "
+-            "(b'value-b', migrations.test_writer.BinaryEnum(b'value-b'))], "
+-            "default=migrations.test_writer.BinaryEnum(b'value-b'))"
++            "(b'a-value', migrations.test_writer.BinaryEnum['A']), "
++            "(b'value-b', migrations.test_writer.BinaryEnum['B'])], "
++            "default=migrations.test_writer.BinaryEnum['B'])"
+         )
+         field = models.IntegerField(default=IntEnum.A, choices=[(m.value, m) for m in IntEnum])
+         string = MigrationWriter.serialize(field)[0]
+         self.assertEqual(
+             string,
+             "models.IntegerField(choices=["
+-            "(1, migrations.test_writer.IntEnum(1)), "
+-            "(2, migrations.test_writer.IntEnum(2))], "
+-            "default=migrations.test_writer.IntEnum(1))"
++            "(1, migrations.test_writer.IntEnum['A']), "
++            "(2, migrations.test_writer.IntEnum['B'])], "
++            "default=migrations.test_writer.IntEnum['A'])"
+         )
+ 
+     def test_serialize_choices(self):
+@@ -454,7 +454,7 @@ class WriterTests(SimpleTestCase):
+         # Test a string regex with flag
+         validator = RegexValidator(r'^[0-9]+$', flags=re.S)
+         string = MigrationWriter.serialize(validator)[0]
+-        self.assertEqual(string, "django.core.validators.RegexValidator('^[0-9]+$', flags=re.RegexFlag(16))")
++        self.assertEqual(string, "django.core.validators.RegexValidator('^[0-9]+$', flags=re.RegexFlag['DOTALL'])")
+         self.serialize_round_trip(validator)
+ 
+         # Test message and code

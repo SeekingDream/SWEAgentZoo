@@ -1,0 +1,594 @@
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 000000000..3ec996cfc
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python3
++"""Final comprehensive test of the tmpdir fix."""
++
++import os
++import sys
++import subprocess
++
++# Add the src directory to the path
++sys.path.insert(0, 'src')
++
++def test_with_pytest_command():
++    """Test using actual pytest command as described in the PR."""
++    
++    print("Testing with actual pytest command...")
++    
++    # Create a simple test file
++    with open('test_tmp.py', 'w') as f:
++        f.write('def test_tmpdir(tmpdir):\n')
++        f.write('    pass\n')
++    
++    # Set the problematic environment variable
++    env = os.environ.copy()
++    env['LOGNAME'] = 'contoso\\john_doe'
++    
++    try:
++        # Run pytest with the problematic username
++        result = subprocess.run([
++            sys.executable, '-m', 'pytest', 'test_tmp.py', '-v'
++        ], env=env, capture_output=True, text=True, timeout=30)
++        
++        print(f"Return code: {result.returncode}")
++        print(f"STDOUT:\n{result.stdout}")
++        if result.stderr:
++            print(f"STDERR:\n{result.stderr}")
++        
++        if result.returncode == 0:
++            print("✓ pytest ran successfully with problematic username!")
++            return True
++        else:
++            print("✗ pytest failed")
++            return False
++            
++    except subprocess.TimeoutExpired:
++        print("✗ pytest timed out")
++        return False
++    except Exception as e:
++        print(f"✗ Error running pytest: {e}")
++        return False
++    finally:
++        # Clean up
++        if os.path.exists('test_tmp.py'):
++            os.remove('test_tmp.py')
++
++def test_direct_import():
++    """Test direct import and usage."""
++    
++    print("\nTesting direct import...")
++    
++    # Save original environment
++    original_logname = os.environ.get('LOGNAME')
++    
++    try:
++        os.environ['LOGNAME'] = 'contoso\\john_doe'
++        
++        from _pytest.tmpdir import get_user, TempPathFactory
++        
++        user = get_user()
++        print(f"Sanitized user: {user}")
++        
++        factory = TempPathFactory(given_basetemp=None, trace=lambda *args: None)
++        temp_path = factory.mktemp('test')
++        
++        print(f"Created temp path: {temp_path}")
++        print(f"Path exists: {temp_path.exists()}")
++        
++        # Verify no illegal characters in path
++        path_str = str(temp_path)
++        illegal_chars = ['<', '>', ':', '"', '|', '?', '*']
++        has_illegal = any(char in path_str for char in illegal_chars)
++        
++        if not has_illegal and '\\' not in path_str.replace('\\\\', ''):  # Allow UNC paths
++            print("✓ Path contains no illegal characters")
++            return True
++        else:
++            print("✗ Path still contains illegal characters")
++            return False
++            
++    finally:
++        if original_logname is not None:
++            os.environ['LOGNAME'] = original_logname
++        elif 'LOGNAME' in os.environ:
++            del os.environ['LOGNAME']
++
++if __name__ == "__main__":
++    print("Running final comprehensive test...\n")
++    
++    success1 = test_direct_import()
++    success2 = test_with_pytest_command()
++    
++    if success1 and success2:
++        print("\n✓ All tests passed! The fix is working correctly.")
++        sys.exit(0)
++    else:
++        print("\n✗ Some tests failed.")
++        sys.exit(1)
+diff --git a/fix_get_user.py b/fix_get_user.py
+new file mode 100644
+index 000000000..0b2fe36c9
+--- /dev/null
++++ b/fix_get_user.py
+@@ -0,0 +1,38 @@
++import re
++
++# Read the current file
++with open('src/_pytest/tmpdir.py', 'r') as f:
++    content = f.read()
++
++# Define the new get_user function
++new_get_user = '''def get_user() -> Optional[str]:
++    """Return the current user name, or None if getuser() does not work
++    in the current environment (see #1010).
++    
++    The returned username is sanitized to remove characters that are not
++    allowed in directory names on Windows and other platforms.
++    """
++    import getpass
++    import re
++
++    try:
++        user = getpass.getuser()
++        # Sanitize the username by removing characters that are illegal in directory names
++        # On Windows: < > : " | ? * \ and control characters (0-31)
++        # We replace them with underscores to maintain readability
++        sanitized_user = re.sub(r'[<>:"|?*\\\\]', "_", user)
++        # Also remove control characters
++        sanitized_user = re.sub(r'[\\x00-\\x1f]', "_", sanitized_user)
++        return sanitized_user
++    except (ImportError, KeyError):
++        return None'''
++
++# Find and replace the get_user function
++pattern = r'def get_user\(\) -> Optional\[str\]:.*?return None'
++content = re.sub(pattern, new_get_user, content, flags=re.DOTALL)
++
++# Write back to file
++with open('src/_pytest/tmpdir.py', 'w') as f:
++    f.write(content)
++
++print("Fixed get_user function")
+diff --git a/fix_get_user_simple.py b/fix_get_user_simple.py
+new file mode 100644
+index 000000000..580de7a5d
+--- /dev/null
++++ b/fix_get_user_simple.py
+@@ -0,0 +1,51 @@
++# Read the current file
++with open('src/_pytest/tmpdir.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the start and end of the get_user function
++start_idx = None
++end_idx = None
++
++for i, line in enumerate(lines):
++    if line.strip().startswith('def get_user(') and start_idx is None:
++        start_idx = i
++    elif start_idx is not None and line.strip() == 'return None':
++        end_idx = i + 1
++        break
++
++if start_idx is not None and end_idx is not None:
++    # Replace the function
++    new_function = [
++        'def get_user() -> Optional[str]:\n',
++        '    """Return the current user name, or None if getuser() does not work\n',
++        '    in the current environment (see #1010).\n',
++        '    \n',
++        '    The returned username is sanitized to remove characters that are not\n',
++        '    allowed in directory names on Windows and other platforms.\n',
++        '    """\n',
++        '    import getpass\n',
++        '    import re\n',
++        '\n',
++        '    try:\n',
++        '        user = getpass.getuser()\n',
++        '        # Sanitize the username by removing characters that are illegal in directory names\n',
++        '        # On Windows: < > : " | ? * \\ and control characters (0-31)\n',
++        '        # We replace them with underscores to maintain readability\n',
++        '        sanitized_user = re.sub(r\'[<>:"|?*\\\\\\\\]\', "_", user)\n',
++        '        # Also remove control characters\n',
++        '        sanitized_user = re.sub(r\'[\\x00-\\x1f]\', "_", sanitized_user)\n',
++        '        return sanitized_user\n',
++        '    except (ImportError, KeyError):\n',
++        '        return None\n',
++    ]
++    
++    # Replace the lines
++    lines[start_idx:end_idx] = new_function
++    
++    # Write back to file
++    with open('src/_pytest/tmpdir.py', 'w') as f:
++        f.writelines(lines)
++    
++    print("Successfully replaced get_user function")
++else:
++    print("Could not find get_user function")
+diff --git a/fix_regex.py b/fix_regex.py
+new file mode 100644
+index 000000000..7d2990061
+--- /dev/null
++++ b/fix_regex.py
+@@ -0,0 +1,15 @@
++# Read the current file
++with open('src/_pytest/tmpdir.py', 'r') as f:
++    content = f.read()
++
++# Replace the regex pattern to include forward slash
++old_pattern = "sanitized_user = re.sub(r'[<>:\"|?*\\\\\\\\]', \"_\", user)"
++new_pattern = "sanitized_user = re.sub(r'[<>:\"|?*\\\\\\\\/]', \"_\", user)"
++
++content = content.replace(old_pattern, new_pattern)
++
++# Write back to file
++with open('src/_pytest/tmpdir.py', 'w') as f:
++    f.write(content)
++
++print("Updated regex pattern to include forward slash")
+diff --git a/src/_pytest/tmpdir.py b/src/_pytest/tmpdir.py
+index 29c7e19d7..1e2546fc1 100644
+--- a/src/_pytest/tmpdir.py
++++ b/src/_pytest/tmpdir.py
+@@ -150,11 +150,23 @@ class TempdirFactory:
+ 
+ def get_user() -> Optional[str]:
+     """Return the current user name, or None if getuser() does not work
+-    in the current environment (see #1010)."""
++    in the current environment (see #1010).
++    
++    The returned username is sanitized to remove characters that are not
++    allowed in directory names on Windows and other platforms.
++    """
+     import getpass
++    import re
+ 
+     try:
+-        return getpass.getuser()
++        user = getpass.getuser()
++        # Sanitize the username by removing characters that are illegal in directory names
++        # On Windows: < > : " | ? * \ and control characters (0-31)
++        # We replace them with underscores to maintain readability
++        sanitized_user = re.sub(r'[<>:"|?*\\\\/]', "_", user)
++        # Also remove control characters
++        sanitized_user = re.sub(r'[\x00-\x1f]', "_", sanitized_user)
++        return sanitized_user
+     except (ImportError, KeyError):
+         return None
+ 
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..65bcf2dbd
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++"""Test edge cases for the username sanitization fix."""
++
++import os
++import sys
++
++# Add the src directory to the path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++from _pytest.tmpdir import get_user, TempPathFactory
++
++def test_edge_cases():
++    """Test edge cases for username sanitization."""
++    
++    edge_cases = [
++        ('', 'unknown'),  # Empty username should fall back to 'unknown'
++        ('\\\\\\', '___'),  # Username with only illegal characters
++        ('user\\', 'user_'),  # Username ending with illegal character
++        ('\\user', '_user'),  # Username starting with illegal character
++        ('a' * 100, 'a' * 100),  # Very long username (should be preserved)
++    ]
++    
++    print("Testing edge cases...")
++    
++    for original, expected_pattern in edge_cases:
++        # Save original environment
++        original_logname = os.environ.get('LOGNAME')
++        original_username = os.environ.get('USERNAME')
++        
++        try:
++            if original:  # Only set if not empty
++                os.environ['LOGNAME'] = original
++                os.environ['USERNAME'] = original
++            else:
++                # Remove environment variables to simulate empty username
++                if 'LOGNAME' in os.environ:
++                    del os.environ['LOGNAME']
++                if 'USERNAME' in os.environ:
++                    del os.environ['USERNAME']
++            
++            sanitized = get_user()
++            print(f"'{original}' -> '{sanitized}'")
++            
++            if original == '' and sanitized is None:
++                print("  ✓ Empty username correctly returns None")
++            elif sanitized and expected_pattern in sanitized:
++                print("  ✓ Sanitization successful")
++            else:
++                print(f"  ? Unexpected result (not necessarily wrong)")
++            
++            # Test that we can create directories with the result
++            try:
++                factory = TempPathFactory(given_basetemp=None, trace=lambda *args: None)
++                basetemp = factory.getbasetemp()
++                print(f"  ✓ Successfully created basetemp: {basetemp}")
++                    
++            except Exception as e:
++                print(f"  ✗ Failed to create basetemp: {e}")
++                
++        finally:
++            # Restore original environment
++            if original_logname is not None:
++                os.environ['LOGNAME'] = original_logname
++            elif 'LOGNAME' in os.environ:
++                del os.environ['LOGNAME']
++                
++            if original_username is not None:
++                os.environ['USERNAME'] = original_username
++            elif 'USERNAME' in os.environ:
++                del os.environ['USERNAME']
++        
++        print()
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..efec38acc
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python3
++"""Script to verify the fix for tmpdir creation with illegal characters in username."""
++
++import os
++import tempfile
++from pathlib import Path
++import sys
++
++# Add the src directory to the path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++from _pytest.tmpdir import get_user, TempPathFactory
++
++def test_sanitized_usernames():
++    """Test that various problematic usernames are properly sanitized."""
++    
++    test_cases = [
++        ('contoso\\john_doe', 'contoso_john_doe'),
++        ('domain/user', 'domain_user'),
++        ('user:name', 'user_name'),
++        ('user"name', 'user_name'),
++        ('user|name', 'user_name'),
++        ('user?name', 'user_name'),
++        ('user*name', 'user_name'),
++        ('user<name>', 'user_name_'),
++        ('normal_user', 'normal_user'),
++        ('user\x01name', 'user_name'),  # control character
++    ]
++    
++    print("Testing username sanitization...")
++    
++    for original, expected in test_cases:
++        # Save original environment
++        original_logname = os.environ.get('LOGNAME')
++        original_username = os.environ.get('USERNAME')
++        
++        try:
++            # Set environment variables to simulate the problematic username
++            os.environ['LOGNAME'] = original
++            os.environ['USERNAME'] = original
++            
++            sanitized = get_user()
++            print(f"'{original}' -> '{sanitized}' (expected: '{expected}')")
++            
++            if sanitized != expected:
++                print(f"  WARNING: Expected '{expected}' but got '{sanitized}'")
++            
++            # Test that we can create directories with the sanitized name
++            try:
++                factory = TempPathFactory(given_basetemp=None, trace=lambda *args: None)
++                basetemp = factory.getbasetemp()
++                print(f"  Successfully created basetemp: {basetemp}")
++                
++                # Verify the path contains the sanitized username
++                if sanitized in str(basetemp):
++                    print(f"  ✓ Path contains sanitized username")
++                else:
++                    print(f"  ✗ Path does not contain sanitized username")
++                    
++            except Exception as e:
++                print(f"  ERROR: Failed to create basetemp: {e}")
++                
++        finally:
++            # Restore original environment
++            if original_logname is not None:
++                os.environ['LOGNAME'] = original_logname
++            elif 'LOGNAME' in os.environ:
++                del os.environ['LOGNAME']
++                
++            if original_username is not None:
++                os.environ['USERNAME'] = original_username
++            elif 'USERNAME' in os.environ:
++                del os.environ['USERNAME']
++        
++        print()
++
++if __name__ == "__main__":
++    test_sanitized_usernames()
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 000000000..7913872e6
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++"""Test script that reproduces the exact issue described in the PR."""
++
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add the src directory to the path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++def test_original_pr_issue():
++    """Test the exact scenario described in the PR."""
++    print("Testing the original PR issue scenario...")
++    
++    # Save original environment
++    original_logname = os.environ.get('LOGNAME')
++    
++    try:
++        # Set the problematic username as described in the PR
++        os.environ['LOGNAME'] = 'contoso\\john_doe'
++        
++        # Import after setting the environment variable
++        from _pytest.tmpdir import TempPathFactory
++        
++        print(f"LOGNAME set to: {os.environ['LOGNAME']}")
++        
++        # Create a TempPathFactory as would happen in pytest
++        factory = TempPathFactory(given_basetemp=None, trace=lambda *args: None)
++        
++        # Try to create a temp directory (this would fail before the fix)
++        try:
++            temp_dir = factory.mktemp('foobar')
++            print(f"✓ Successfully created temp directory: {temp_dir}")
++            print(f"✓ Directory exists: {temp_dir.exists()}")
++            
++            # Verify the path doesn't contain illegal characters
++            path_str = str(temp_dir)
++            if '\\' in path_str and not path_str.startswith('\\\\'):  # Allow UNC paths
++                print(f"✗ Path still contains backslashes: {path_str}")
++                return False
++            else:
++                print(f"✓ Path is properly sanitized: {path_str}")
++                
++        except Exception as e:
++            print(f"✗ Failed to create temp directory: {e}")
++            return False
++            
++    finally:
++        # Restore original environment
++        if original_logname is not None:
++            os.environ['LOGNAME'] = original_logname
++        elif 'LOGNAME' in os.environ:
++            del os.environ['LOGNAME']
++    
++    print("✓ Original PR issue has been resolved!")
++    return True
++
++if __name__ == "__main__":
++    success = test_original_pr_issue()
++    sys.exit(0 if success else 1)
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 000000000..7180bdfe0
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++"""Script to reproduce the tmpdir issue with illegal characters in username."""
++
++import os
++import tempfile
++from pathlib import Path
++import sys
++
++# Add the src directory to the path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++from _pytest.tmpdir import get_user, TempPathFactory
++
++def test_reproduce_issue():
++    print("Testing tmpdir creation with illegal characters in username...")
++    
++    # Save original environment
++    original_logname = os.environ.get('LOGNAME')
++    original_username = os.environ.get('USERNAME')
++    
++    try:
++        # Set environment variables to simulate the problematic username
++        os.environ['LOGNAME'] = 'contoso\\john_doe'
++        os.environ['USERNAME'] = 'contoso\\john_doe'
++        
++        print(f"Current user from get_user(): {get_user()}")
++        
++        # Try to create a TempPathFactory and get basetemp
++        factory = TempPathFactory(given_basetemp=None, trace=lambda *args: None)
++        
++        try:
++            basetemp = factory.getbasetemp()
++            print(f"Successfully created basetemp: {basetemp}")
++        except Exception as e:
++            print(f"ERROR: Failed to create basetemp: {e}")
++            return False
++            
++    finally:
++        # Restore original environment
++        if original_logname is not None:
++            os.environ['LOGNAME'] = original_logname
++        elif 'LOGNAME' in os.environ:
++            del os.environ['LOGNAME']
++            
++        if original_username is not None:
++            os.environ['USERNAME'] = original_username
++        elif 'USERNAME' in os.environ:
++            del os.environ['USERNAME']
++    
++    return True
++
++if __name__ == "__main__":
++    test_reproduce_issue()
+diff --git a/test_windows_simulation.py b/test_windows_simulation.py
+new file mode 100644
+index 000000000..4faedfc5b
+--- /dev/null
++++ b/test_windows_simulation.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++"""Script to simulate the Windows issue with illegal characters in directory names."""
++
++import os
++import tempfile
++from pathlib import Path
++import sys
++
++# Add the src directory to the path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++def simulate_windows_path_issue():
++    """Simulate what happens on Windows with backslashes in paths."""
++    print("Simulating Windows path issue...")
++    
++    # Try to create a directory with backslash in the name
++    temp_dir = tempfile.gettempdir()
++    problematic_path = Path(temp_dir) / "pytest-of-contoso\\john_doe"
++    
++    print(f"Attempting to create directory: {problematic_path}")
++    
++    try:
++        problematic_path.mkdir(parents=True, exist_ok=True)
++        print("Directory created successfully")
++        # Clean up
++        problematic_path.rmdir()
++    except Exception as e:
++        print(f"ERROR: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    simulate_windows_path_issue()

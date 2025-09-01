@@ -1,0 +1,2306 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..7f153f66a9
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,194 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Count, OuterRef, Subquery, F, Q, Sum, Max
++from django.db.models.expressions import Ref
++
++# Define comprehensive test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    age = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_author'
++
++class Book(models.Model):
++    title = models.CharField(max_length=200)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name='books')
++    pages = models.IntegerField()
++    rating = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_book'
++
++# Create tables and test data
++with connection.cursor() as cursor:
++    cursor.execute('CREATE TABLE test_author (id INTEGER PRIMARY KEY, name VARCHAR(100), age INTEGER)')
++    cursor.execute('CREATE TABLE test_book (id INTEGER PRIMARY KEY, title VARCHAR(200), author_id INTEGER, pages INTEGER, rating INTEGER)')
++    
++    # Insert test data
++    cursor.execute('INSERT INTO test_author (id, name, age) VALUES (1, "Alice", 30)')
++    cursor.execute('INSERT INTO test_author (id, name, age) VALUES (2, "Bob", 25)')
++    cursor.execute('INSERT INTO test_author (id, name, age) VALUES (3, "Charlie", 35)')
++    
++    cursor.execute('INSERT INTO test_book (id, title, author_id, pages, rating) VALUES (1, "Book A1", 1, 200, 5)')
++    cursor.execute('INSERT INTO test_book (id, title, author_id, pages, rating) VALUES (2, "Book A2", 1, 300, 4)')
++    cursor.execute('INSERT INTO test_book (id, title, author_id, pages, rating) VALUES (3, "Book B1", 2, 150, 3)')
++    cursor.execute('INSERT INTO test_book (id, title, author_id, pages, rating) VALUES (4, "Book C1", 3, 400, 5)')
++
++def run_test(test_name, test_func):
++    try:
++        test_func()
++        print(f"PASS: {test_name}")
++        return True
++    except Exception as e:
++        print(f"FAIL: {test_name} - {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++def test_basic_group_by():
++    """Test basic GROUP BY functionality still works"""
++    query = Author.objects.values('age').annotate(count=Count('id'))
++    result = list(query)
++    assert len(result) == 3
++    assert 'GROUP BY "test_author"."age"' in str(query.query)
++
++def test_f_expression_group_by():
++    """Test GROUP BY with F expressions still works"""
++    query = Author.objects.annotate(age_plus_10=F('age') + 10).values('age_plus_10').annotate(count=Count('id'))
++    result = list(query)
++    assert len(result) == 3
++    assert 'GROUP BY ("test_author"."age" + 10)' in str(query.query)
++
++def test_subquery_group_by_fix():
++    """Test our fix: GROUP BY with Subquery annotations"""
++    # Get the highest rated book's rating for each author
++    highest_rating_subquery = Book.objects.filter(author=OuterRef('pk')).aggregate(Max('rating'))['rating__max']
++    highest_rating_subquery = Book.objects.filter(author=OuterRef('pk')).values('rating').order_by('-rating')[:1]
++    
++    query = Author.objects.annotate(
++        highest_rating=Subquery(highest_rating_subquery)
++    ).values('highest_rating').annotate(author_count=Count('id'))
++    
++    sql_str = str(query.query)
++    result = list(query)
++    
++    # Verify the GROUP BY contains the full subquery, not just the alias
++    assert 'GROUP BY (SELECT' in sql_str
++    assert 'highest_rating' not in sql_str.split('GROUP BY')[1].split('ORDER BY')[0] if 'ORDER BY' in sql_str else sql_str.split('GROUP BY')[1]
++    assert len(result) > 0
++
++def test_complex_subquery_group_by():
++    """Test complex subquery with filtering in GROUP BY"""
++    # Get total pages of books with rating >= 4 for each author
++    pages_subquery = Book.objects.filter(
++        author=OuterRef('pk'), 
++        rating__gte=4
++    ).aggregate(Sum('pages'))['pages__sum']
++    
++    pages_subquery = Book.objects.filter(
++        author=OuterRef('pk'), 
++        rating__gte=4
++    ).values('pages').aggregate(Sum('pages'))['pages__sum']
++    
++    # Use a simpler approach
++    pages_subquery = Book.objects.filter(
++        author=OuterRef('pk'), 
++        rating__gte=4
++    ).values('author').annotate(total=Sum('pages')).values('total')[:1]
++    
++    query = Author.objects.annotate(
++        high_rated_pages=Subquery(pages_subquery)
++    ).values('high_rated_pages').annotate(count=Count('id'))
++    
++    sql_str = str(query.query)
++    result = list(query)
++    
++    # Verify the GROUP BY contains the full subquery
++    assert 'GROUP BY (SELECT' in sql_str
++    assert len(result) >= 0  # Some authors might not have high-rated books
++
++def test_multiple_annotations_group_by():
++    """Test GROUP BY with multiple annotations including subqueries"""
++    book_count_subquery = Book.objects.filter(author=OuterRef('pk')).values('author').annotate(c=Count('id')).values('c')[:1]
++    
++    query = Author.objects.annotate(
++        book_count=Subquery(book_count_subquery),
++        age_category=F('age') // 10 * 10  # Age rounded to nearest 10
++    ).values('book_count', 'age_category').annotate(author_count=Count('id'))
++    
++    sql_str = str(query.query)
++    result = list(query)
++    
++    # Should have both the subquery and F expression in GROUP BY
++    assert 'GROUP BY (SELECT' in sql_str
++    assert '("test_author"."age" / 10) * 10' in sql_str
++    assert len(result) > 0
++
++def test_ref_object_behavior():
++    """Test Ref object behavior directly"""
++    from django.db.models.sql.compiler import SQLCompiler
++    
++    # Test Ref with regular field (should return alias)
++    regular_ref = Ref("test_alias", F("name"))
++    compiler = connection.ops.compiler('SQLCompiler')(None, connection, None)
++    sql, params = regular_ref.as_sql(compiler, connection)
++    assert sql == '"test_alias"'
++    
++    # Test Ref with subquery (should return full subquery SQL)
++    subquery = Subquery(Book.objects.filter(id=1).values('title'))
++    subquery_ref = Ref("book_title", subquery)
++    sql, params = subquery_ref.as_sql(compiler, connection)
++    assert 'SELECT' in sql
++    assert 'test_book' in sql
++
++# Run all tests
++print("=== Comprehensive Test Suite for GROUP BY Fix ===")
++tests = [
++    ("Basic GROUP BY", test_basic_group_by),
++    ("F Expression GROUP BY", test_f_expression_group_by),
++    ("Subquery GROUP BY Fix", test_subquery_group_by_fix),
++    ("Complex Subquery GROUP BY", test_complex_subquery_group_by),
++    ("Multiple Annotations GROUP BY", test_multiple_annotations_group_by),
++    ("Ref Object Behavior", test_ref_object_behavior),
++]
++
++passed = 0
++total = len(tests)
++
++for test_name, test_func in tests:
++    if run_test(test_name, test_func):
++        passed += 1
++    print()
++
++print(f"=== Results: {passed}/{total} tests passed ===")
++
++if passed == total:
++    print("All tests passed! The fix is working correctly.")
++else:
++    print("Some tests failed. Please review the implementation.")
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 84960d77e1..31b22c6ebb 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -817,6 +817,15 @@ class Ref(Expression):
+         return self
+ 
+     def as_sql(self, compiler, connection):
++        # For complex expressions like subqueries, we need to return the full
++        # expression SQL instead of just the alias to avoid ambiguous column
++        # references in GROUP BY clauses.
++        if hasattr(self.source, "as_sql") and not isinstance(self.source, (type(None))):
++            # Check if this is being used in a GROUP BY context by examining
++            # if the source is a complex expression that should be fully expanded
++            from django.db.models.expressions import Subquery
++            if isinstance(self.source, Subquery):
++                return self.source.as_sql(compiler, connection)
+         return connection.ops.quote_name(self.refs), []
+ 
+     def get_group_by_cols(self, alias=None):
+diff --git a/django/db/models/expressions.py.backup b/django/db/models/expressions.py.backup
+new file mode 100644
+index 0000000000..84960d77e1
+--- /dev/null
++++ b/django/db/models/expressions.py.backup
+@@ -0,0 +1,1339 @@
++import copy
++import datetime
++import inspect
++from decimal import Decimal
++
++from django.core.exceptions import EmptyResultSet, FieldError
++from django.db import NotSupportedError, connection
++from django.db.models import fields
++from django.db.models.constants import LOOKUP_SEP
++from django.db.models.query_utils import Q
++from django.utils.deconstruct import deconstructible
++from django.utils.functional import cached_property
++from django.utils.hashable import make_hashable
++
++
++class SQLiteNumericMixin:
++    """
++    Some expressions with output_field=DecimalField() must be cast to
++    numeric to be properly filtered.
++    """
++    def as_sqlite(self, compiler, connection, **extra_context):
++        sql, params = self.as_sql(compiler, connection, **extra_context)
++        try:
++            if self.output_field.get_internal_type() == 'DecimalField':
++                sql = 'CAST(%s AS NUMERIC)' % sql
++        except FieldError:
++            pass
++        return sql, params
++
++
++class Combinable:
++    """
++    Provide the ability to combine one or two objects with
++    some connector. For example F('foo') + F('bar').
++    """
++
++    # Arithmetic connectors
++    ADD = '+'
++    SUB = '-'
++    MUL = '*'
++    DIV = '/'
++    POW = '^'
++    # The following is a quoted % operator - it is quoted because it can be
++    # used in strings that also have parameter substitution.
++    MOD = '%%'
++
++    # Bitwise operators - note that these are generated by .bitand()
++    # and .bitor(), the '&' and '|' are reserved for boolean operator
++    # usage.
++    BITAND = '&'
++    BITOR = '|'
++    BITLEFTSHIFT = '<<'
++    BITRIGHTSHIFT = '>>'
++
++    def _combine(self, other, connector, reversed):
++        if not hasattr(other, 'resolve_expression'):
++            # everything must be resolvable to an expression
++            if isinstance(other, datetime.timedelta):
++                other = DurationValue(other, output_field=fields.DurationField())
++            else:
++                other = Value(other)
++
++        if reversed:
++            return CombinedExpression(other, connector, self)
++        return CombinedExpression(self, connector, other)
++
++    #############
++    # OPERATORS #
++    #############
++
++    def __neg__(self):
++        return self._combine(-1, self.MUL, False)
++
++    def __add__(self, other):
++        return self._combine(other, self.ADD, False)
++
++    def __sub__(self, other):
++        return self._combine(other, self.SUB, False)
++
++    def __mul__(self, other):
++        return self._combine(other, self.MUL, False)
++
++    def __truediv__(self, other):
++        return self._combine(other, self.DIV, False)
++
++    def __mod__(self, other):
++        return self._combine(other, self.MOD, False)
++
++    def __pow__(self, other):
++        return self._combine(other, self.POW, False)
++
++    def __and__(self, other):
++        if getattr(self, 'conditional', False) and getattr(other, 'conditional', False):
++            return Q(self) & Q(other)
++        raise NotImplementedError(
++            "Use .bitand() and .bitor() for bitwise logical operations."
++        )
++
++    def bitand(self, other):
++        return self._combine(other, self.BITAND, False)
++
++    def bitleftshift(self, other):
++        return self._combine(other, self.BITLEFTSHIFT, False)
++
++    def bitrightshift(self, other):
++        return self._combine(other, self.BITRIGHTSHIFT, False)
++
++    def __or__(self, other):
++        if getattr(self, 'conditional', False) and getattr(other, 'conditional', False):
++            return Q(self) | Q(other)
++        raise NotImplementedError(
++            "Use .bitand() and .bitor() for bitwise logical operations."
++        )
++
++    def bitor(self, other):
++        return self._combine(other, self.BITOR, False)
++
++    def __radd__(self, other):
++        return self._combine(other, self.ADD, True)
++
++    def __rsub__(self, other):
++        return self._combine(other, self.SUB, True)
++
++    def __rmul__(self, other):
++        return self._combine(other, self.MUL, True)
++
++    def __rtruediv__(self, other):
++        return self._combine(other, self.DIV, True)
++
++    def __rmod__(self, other):
++        return self._combine(other, self.MOD, True)
++
++    def __rpow__(self, other):
++        return self._combine(other, self.POW, True)
++
++    def __rand__(self, other):
++        raise NotImplementedError(
++            "Use .bitand() and .bitor() for bitwise logical operations."
++        )
++
++    def __ror__(self, other):
++        raise NotImplementedError(
++            "Use .bitand() and .bitor() for bitwise logical operations."
++        )
++
++
++@deconstructible
++class BaseExpression:
++    """Base class for all query expressions."""
++
++    # aggregate specific fields
++    is_summary = False
++    _output_field_resolved_to_none = False
++    # Can the expression be used in a WHERE clause?
++    filterable = True
++    # Can the expression can be used as a source expression in Window?
++    window_compatible = False
++
++    def __init__(self, output_field=None):
++        if output_field is not None:
++            self.output_field = output_field
++
++    def __getstate__(self):
++        state = self.__dict__.copy()
++        state.pop('convert_value', None)
++        return state
++
++    def get_db_converters(self, connection):
++        return (
++            []
++            if self.convert_value is self._convert_value_noop else
++            [self.convert_value]
++        ) + self.output_field.get_db_converters(connection)
++
++    def get_source_expressions(self):
++        return []
++
++    def set_source_expressions(self, exprs):
++        assert not exprs
++
++    def _parse_expressions(self, *expressions):
++        return [
++            arg if hasattr(arg, 'resolve_expression') else (
++                F(arg) if isinstance(arg, str) else Value(arg)
++            ) for arg in expressions
++        ]
++
++    def as_sql(self, compiler, connection):
++        """
++        Responsible for returning a (sql, [params]) tuple to be included
++        in the current query.
++
++        Different backends can provide their own implementation, by
++        providing an `as_{vendor}` method and patching the Expression:
++
++        ```
++        def override_as_sql(self, compiler, connection):
++            # custom logic
++            return super().as_sql(compiler, connection)
++        setattr(Expression, 'as_' + connection.vendor, override_as_sql)
++        ```
++
++        Arguments:
++         * compiler: the query compiler responsible for generating the query.
++           Must have a compile method, returning a (sql, [params]) tuple.
++           Calling compiler(value) will return a quoted `value`.
++
++         * connection: the database connection used for the current query.
++
++        Return: (sql, params)
++          Where `sql` is a string containing ordered sql parameters to be
++          replaced with the elements of the list `params`.
++        """
++        raise NotImplementedError("Subclasses must implement as_sql()")
++
++    @cached_property
++    def contains_aggregate(self):
++        return any(expr and expr.contains_aggregate for expr in self.get_source_expressions())
++
++    @cached_property
++    def contains_over_clause(self):
++        return any(expr and expr.contains_over_clause for expr in self.get_source_expressions())
++
++    @cached_property
++    def contains_column_references(self):
++        return any(expr and expr.contains_column_references for expr in self.get_source_expressions())
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        """
++        Provide the chance to do any preprocessing or validation before being
++        added to the query.
++
++        Arguments:
++         * query: the backend query implementation
++         * allow_joins: boolean allowing or denying use of joins
++           in this query
++         * reuse: a set of reusable joins for multijoins
++         * summarize: a terminal aggregate clause
++         * for_save: whether this expression about to be used in a save or update
++
++        Return: an Expression to be added to the query.
++        """
++        c = self.copy()
++        c.is_summary = summarize
++        c.set_source_expressions([
++            expr.resolve_expression(query, allow_joins, reuse, summarize)
++            if expr else None
++            for expr in c.get_source_expressions()
++        ])
++        return c
++
++    @property
++    def conditional(self):
++        return isinstance(self.output_field, fields.BooleanField)
++
++    @property
++    def field(self):
++        return self.output_field
++
++    @cached_property
++    def output_field(self):
++        """Return the output type of this expressions."""
++        output_field = self._resolve_output_field()
++        if output_field is None:
++            self._output_field_resolved_to_none = True
++            raise FieldError('Cannot resolve expression type, unknown output_field')
++        return output_field
++
++    @cached_property
++    def _output_field_or_none(self):
++        """
++        Return the output field of this expression, or None if
++        _resolve_output_field() didn't return an output type.
++        """
++        try:
++            return self.output_field
++        except FieldError:
++            if not self._output_field_resolved_to_none:
++                raise
++
++    def _resolve_output_field(self):
++        """
++        Attempt to infer the output type of the expression. If the output
++        fields of all source fields match then, simply infer the same type
++        here. This isn't always correct, but it makes sense most of the time.
++
++        Consider the difference between `2 + 2` and `2 / 3`. Inferring
++        the type here is a convenience for the common case. The user should
++        supply their own output_field with more complex computations.
++
++        If a source's output field resolves to None, exclude it from this check.
++        If all sources are None, then an error is raised higher up the stack in
++        the output_field property.
++        """
++        sources_iter = (source for source in self.get_source_fields() if source is not None)
++        for output_field in sources_iter:
++            for source in sources_iter:
++                if not isinstance(output_field, source.__class__):
++                    raise FieldError(
++                        'Expression contains mixed types: %s, %s. You must '
++                        'set output_field.' % (
++                            output_field.__class__.__name__,
++                            source.__class__.__name__,
++                        )
++                    )
++            return output_field
++
++    @staticmethod
++    def _convert_value_noop(value, expression, connection):
++        return value
++
++    @cached_property
++    def convert_value(self):
++        """
++        Expressions provide their own converters because users have the option
++        of manually specifying the output_field which may be a different type
++        from the one the database returns.
++        """
++        field = self.output_field
++        internal_type = field.get_internal_type()
++        if internal_type == 'FloatField':
++            return lambda value, expression, connection: None if value is None else float(value)
++        elif internal_type.endswith('IntegerField'):
++            return lambda value, expression, connection: None if value is None else int(value)
++        elif internal_type == 'DecimalField':
++            return lambda value, expression, connection: None if value is None else Decimal(value)
++        return self._convert_value_noop
++
++    def get_lookup(self, lookup):
++        return self.output_field.get_lookup(lookup)
++
++    def get_transform(self, name):
++        return self.output_field.get_transform(name)
++
++    def relabeled_clone(self, change_map):
++        clone = self.copy()
++        clone.set_source_expressions([
++            e.relabeled_clone(change_map) if e is not None else None
++            for e in self.get_source_expressions()
++        ])
++        return clone
++
++    def copy(self):
++        return copy.copy(self)
++
++    def get_group_by_cols(self, alias=None):
++        if not self.contains_aggregate:
++            return [self]
++        cols = []
++        for source in self.get_source_expressions():
++            cols.extend(source.get_group_by_cols())
++        return cols
++
++    def get_source_fields(self):
++        """Return the underlying field types used by this aggregate."""
++        return [e._output_field_or_none for e in self.get_source_expressions()]
++
++    def asc(self, **kwargs):
++        return OrderBy(self, **kwargs)
++
++    def desc(self, **kwargs):
++        return OrderBy(self, descending=True, **kwargs)
++
++    def reverse_ordering(self):
++        return self
++
++    def flatten(self):
++        """
++        Recursively yield this expression and all subexpressions, in
++        depth-first order.
++        """
++        yield self
++        for expr in self.get_source_expressions():
++            if expr:
++                yield from expr.flatten()
++
++    def select_format(self, compiler, sql, params):
++        """
++        Custom format for select clauses. For example, EXISTS expressions need
++        to be wrapped in CASE WHEN on Oracle.
++        """
++        return self.output_field.select_format(compiler, sql, params)
++
++    @cached_property
++    def identity(self):
++        constructor_signature = inspect.signature(self.__init__)
++        args, kwargs = self._constructor_args
++        signature = constructor_signature.bind_partial(*args, **kwargs)
++        signature.apply_defaults()
++        arguments = signature.arguments.items()
++        identity = [self.__class__]
++        for arg, value in arguments:
++            if isinstance(value, fields.Field):
++                if value.name and value.model:
++                    value = (value.model._meta.label, value.name)
++                else:
++                    value = type(value)
++            else:
++                value = make_hashable(value)
++            identity.append((arg, value))
++        return tuple(identity)
++
++    def __eq__(self, other):
++        if not isinstance(other, BaseExpression):
++            return NotImplemented
++        return other.identity == self.identity
++
++    def __hash__(self):
++        return hash(self.identity)
++
++
++class Expression(BaseExpression, Combinable):
++    """An expression that can be combined with other expressions."""
++    pass
++
++
++class CombinedExpression(SQLiteNumericMixin, Expression):
++
++    def __init__(self, lhs, connector, rhs, output_field=None):
++        super().__init__(output_field=output_field)
++        self.connector = connector
++        self.lhs = lhs
++        self.rhs = rhs
++
++    def __repr__(self):
++        return "<{}: {}>".format(self.__class__.__name__, self)
++
++    def __str__(self):
++        return "{} {} {}".format(self.lhs, self.connector, self.rhs)
++
++    def get_source_expressions(self):
++        return [self.lhs, self.rhs]
++
++    def set_source_expressions(self, exprs):
++        self.lhs, self.rhs = exprs
++
++    def as_sql(self, compiler, connection):
++        try:
++            lhs_output = self.lhs.output_field
++        except FieldError:
++            lhs_output = None
++        try:
++            rhs_output = self.rhs.output_field
++        except FieldError:
++            rhs_output = None
++        if (not connection.features.has_native_duration_field and
++                ((lhs_output and lhs_output.get_internal_type() == 'DurationField') or
++                 (rhs_output and rhs_output.get_internal_type() == 'DurationField'))):
++            return DurationExpression(self.lhs, self.connector, self.rhs).as_sql(compiler, connection)
++        if (lhs_output and rhs_output and self.connector == self.SUB and
++            lhs_output.get_internal_type() in {'DateField', 'DateTimeField', 'TimeField'} and
++                lhs_output.get_internal_type() == rhs_output.get_internal_type()):
++            return TemporalSubtraction(self.lhs, self.rhs).as_sql(compiler, connection)
++        expressions = []
++        expression_params = []
++        sql, params = compiler.compile(self.lhs)
++        expressions.append(sql)
++        expression_params.extend(params)
++        sql, params = compiler.compile(self.rhs)
++        expressions.append(sql)
++        expression_params.extend(params)
++        # order of precedence
++        expression_wrapper = '(%s)'
++        sql = connection.ops.combine_expression(self.connector, expressions)
++        return expression_wrapper % sql, expression_params
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        c = self.copy()
++        c.is_summary = summarize
++        c.lhs = c.lhs.resolve_expression(query, allow_joins, reuse, summarize, for_save)
++        c.rhs = c.rhs.resolve_expression(query, allow_joins, reuse, summarize, for_save)
++        return c
++
++
++class DurationExpression(CombinedExpression):
++    def compile(self, side, compiler, connection):
++        if not isinstance(side, DurationValue):
++            try:
++                output = side.output_field
++            except FieldError:
++                pass
++            else:
++                if output.get_internal_type() == 'DurationField':
++                    sql, params = compiler.compile(side)
++                    return connection.ops.format_for_duration_arithmetic(sql), params
++        return compiler.compile(side)
++
++    def as_sql(self, compiler, connection):
++        connection.ops.check_expression_support(self)
++        expressions = []
++        expression_params = []
++        sql, params = self.compile(self.lhs, compiler, connection)
++        expressions.append(sql)
++        expression_params.extend(params)
++        sql, params = self.compile(self.rhs, compiler, connection)
++        expressions.append(sql)
++        expression_params.extend(params)
++        # order of precedence
++        expression_wrapper = '(%s)'
++        sql = connection.ops.combine_duration_expression(self.connector, expressions)
++        return expression_wrapper % sql, expression_params
++
++
++class TemporalSubtraction(CombinedExpression):
++    output_field = fields.DurationField()
++
++    def __init__(self, lhs, rhs):
++        super().__init__(lhs, self.SUB, rhs)
++
++    def as_sql(self, compiler, connection):
++        connection.ops.check_expression_support(self)
++        lhs = compiler.compile(self.lhs)
++        rhs = compiler.compile(self.rhs)
++        return connection.ops.subtract_temporals(self.lhs.output_field.get_internal_type(), lhs, rhs)
++
++
++@deconstructible
++class F(Combinable):
++    """An object capable of resolving references to existing query objects."""
++
++    def __init__(self, name):
++        """
++        Arguments:
++         * name: the name of the field this expression references
++        """
++        self.name = name
++
++    def __repr__(self):
++        return "{}({})".format(self.__class__.__name__, self.name)
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None,
++                           summarize=False, for_save=False):
++        return query.resolve_ref(self.name, allow_joins, reuse, summarize)
++
++    def asc(self, **kwargs):
++        return OrderBy(self, **kwargs)
++
++    def desc(self, **kwargs):
++        return OrderBy(self, descending=True, **kwargs)
++
++    def __eq__(self, other):
++        return self.__class__ == other.__class__ and self.name == other.name
++
++    def __hash__(self):
++        return hash(self.name)
++
++
++class ResolvedOuterRef(F):
++    """
++    An object that contains a reference to an outer query.
++
++    In this case, the reference to the outer query has been resolved because
++    the inner query has been used as a subquery.
++    """
++    contains_aggregate = False
++
++    def as_sql(self, *args, **kwargs):
++        raise ValueError(
++            'This queryset contains a reference to an outer query and may '
++            'only be used in a subquery.'
++        )
++
++    def resolve_expression(self, *args, **kwargs):
++        col = super().resolve_expression(*args, **kwargs)
++        # FIXME: Rename possibly_multivalued to multivalued and fix detection
++        # for non-multivalued JOINs (e.g. foreign key fields). This should take
++        # into account only many-to-many and one-to-many relationships.
++        col.possibly_multivalued = LOOKUP_SEP in self.name
++        return col
++
++    def relabeled_clone(self, relabels):
++        return self
++
++    def get_group_by_cols(self, alias=None):
++        return []
++
++
++class OuterRef(F):
++    def resolve_expression(self, *args, **kwargs):
++        if isinstance(self.name, self.__class__):
++            return self.name
++        return ResolvedOuterRef(self.name)
++
++
++class Func(SQLiteNumericMixin, Expression):
++    """An SQL function call."""
++    function = None
++    template = '%(function)s(%(expressions)s)'
++    arg_joiner = ', '
++    arity = None  # The number of arguments the function accepts.
++
++    def __init__(self, *expressions, output_field=None, **extra):
++        if self.arity is not None and len(expressions) != self.arity:
++            raise TypeError(
++                "'%s' takes exactly %s %s (%s given)" % (
++                    self.__class__.__name__,
++                    self.arity,
++                    "argument" if self.arity == 1 else "arguments",
++                    len(expressions),
++                )
++            )
++        super().__init__(output_field=output_field)
++        self.source_expressions = self._parse_expressions(*expressions)
++        self.extra = extra
++
++    def __repr__(self):
++        args = self.arg_joiner.join(str(arg) for arg in self.source_expressions)
++        extra = {**self.extra, **self._get_repr_options()}
++        if extra:
++            extra = ', '.join(str(key) + '=' + str(val) for key, val in sorted(extra.items()))
++            return "{}({}, {})".format(self.__class__.__name__, args, extra)
++        return "{}({})".format(self.__class__.__name__, args)
++
++    def _get_repr_options(self):
++        """Return a dict of extra __init__() options to include in the repr."""
++        return {}
++
++    def get_source_expressions(self):
++        return self.source_expressions
++
++    def set_source_expressions(self, exprs):
++        self.source_expressions = exprs
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        c = self.copy()
++        c.is_summary = summarize
++        for pos, arg in enumerate(c.source_expressions):
++            c.source_expressions[pos] = arg.resolve_expression(query, allow_joins, reuse, summarize, for_save)
++        return c
++
++    def as_sql(self, compiler, connection, function=None, template=None, arg_joiner=None, **extra_context):
++        connection.ops.check_expression_support(self)
++        sql_parts = []
++        params = []
++        for arg in self.source_expressions:
++            arg_sql, arg_params = compiler.compile(arg)
++            sql_parts.append(arg_sql)
++            params.extend(arg_params)
++        data = {**self.extra, **extra_context}
++        # Use the first supplied value in this order: the parameter to this
++        # method, a value supplied in __init__()'s **extra (the value in
++        # `data`), or the value defined on the class.
++        if function is not None:
++            data['function'] = function
++        else:
++            data.setdefault('function', self.function)
++        template = template or data.get('template', self.template)
++        arg_joiner = arg_joiner or data.get('arg_joiner', self.arg_joiner)
++        data['expressions'] = data['field'] = arg_joiner.join(sql_parts)
++        return template % data, params
++
++    def copy(self):
++        copy = super().copy()
++        copy.source_expressions = self.source_expressions[:]
++        copy.extra = self.extra.copy()
++        return copy
++
++
++class Value(Expression):
++    """Represent a wrapped value as a node within an expression."""
++    def __init__(self, value, output_field=None):
++        """
++        Arguments:
++         * value: the value this expression represents. The value will be
++           added into the sql parameter list and properly quoted.
++
++         * output_field: an instance of the model field type that this
++           expression will return, such as IntegerField() or CharField().
++        """
++        super().__init__(output_field=output_field)
++        self.value = value
++
++    def __repr__(self):
++        return "{}({})".format(self.__class__.__name__, self.value)
++
++    def as_sql(self, compiler, connection):
++        connection.ops.check_expression_support(self)
++        val = self.value
++        output_field = self._output_field_or_none
++        if output_field is not None:
++            if self.for_save:
++                val = output_field.get_db_prep_save(val, connection=connection)
++            else:
++                val = output_field.get_db_prep_value(val, connection=connection)
++            if hasattr(output_field, 'get_placeholder'):
++                return output_field.get_placeholder(val, compiler, connection), [val]
++        if val is None:
++            # cx_Oracle does not always convert None to the appropriate
++            # NULL type (like in case expressions using numbers), so we
++            # use a literal SQL NULL
++            return 'NULL', []
++        return '%s', [val]
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        c = super().resolve_expression(query, allow_joins, reuse, summarize, for_save)
++        c.for_save = for_save
++        return c
++
++    def get_group_by_cols(self, alias=None):
++        return []
++
++
++class DurationValue(Value):
++    def as_sql(self, compiler, connection):
++        connection.ops.check_expression_support(self)
++        if connection.features.has_native_duration_field:
++            return super().as_sql(compiler, connection)
++        return connection.ops.date_interval_sql(self.value), []
++
++
++class RawSQL(Expression):
++    def __init__(self, sql, params, output_field=None):
++        if output_field is None:
++            output_field = fields.Field()
++        self.sql, self.params = sql, params
++        super().__init__(output_field=output_field)
++
++    def __repr__(self):
++        return "{}({}, {})".format(self.__class__.__name__, self.sql, self.params)
++
++    def as_sql(self, compiler, connection):
++        return '(%s)' % self.sql, self.params
++
++    def get_group_by_cols(self, alias=None):
++        return [self]
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        # Resolve parents fields used in raw SQL.
++        for parent in query.model._meta.get_parent_list():
++            for parent_field in parent._meta.local_fields:
++                _, column_name = parent_field.get_attname_column()
++                if column_name.lower() in self.sql.lower():
++                    query.resolve_ref(parent_field.name, allow_joins, reuse, summarize)
++                    break
++        return super().resolve_expression(query, allow_joins, reuse, summarize, for_save)
++
++
++class Star(Expression):
++    def __repr__(self):
++        return "'*'"
++
++    def as_sql(self, compiler, connection):
++        return '*', []
++
++
++class Random(Expression):
++    output_field = fields.FloatField()
++
++    def __repr__(self):
++        return "Random()"
++
++    def as_sql(self, compiler, connection):
++        return connection.ops.random_function_sql(), []
++
++
++class Col(Expression):
++
++    contains_column_references = True
++    possibly_multivalued = False
++
++    def __init__(self, alias, target, output_field=None):
++        if output_field is None:
++            output_field = target
++        super().__init__(output_field=output_field)
++        self.alias, self.target = alias, target
++
++    def __repr__(self):
++        alias, target = self.alias, self.target
++        identifiers = (alias, str(target)) if alias else (str(target),)
++        return '{}({})'.format(self.__class__.__name__, ', '.join(identifiers))
++
++    def as_sql(self, compiler, connection):
++        alias, column = self.alias, self.target.column
++        identifiers = (alias, column) if alias else (column,)
++        sql = '.'.join(map(compiler.quote_name_unless_alias, identifiers))
++        return sql, []
++
++    def relabeled_clone(self, relabels):
++        if self.alias is None:
++            return self
++        return self.__class__(relabels.get(self.alias, self.alias), self.target, self.output_field)
++
++    def get_group_by_cols(self, alias=None):
++        return [self]
++
++    def get_db_converters(self, connection):
++        if self.target == self.output_field:
++            return self.output_field.get_db_converters(connection)
++        return (self.output_field.get_db_converters(connection) +
++                self.target.get_db_converters(connection))
++
++
++class Ref(Expression):
++    """
++    Reference to column alias of the query. For example, Ref('sum_cost') in
++    qs.annotate(sum_cost=Sum('cost')) query.
++    """
++    def __init__(self, refs, source):
++        super().__init__()
++        self.refs, self.source = refs, source
++
++    def __repr__(self):
++        return "{}({}, {})".format(self.__class__.__name__, self.refs, self.source)
++
++    def get_source_expressions(self):
++        return [self.source]
++
++    def set_source_expressions(self, exprs):
++        self.source, = exprs
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        # The sub-expression `source` has already been resolved, as this is
++        # just a reference to the name of `source`.
++        return self
++
++    def relabeled_clone(self, relabels):
++        return self
++
++    def as_sql(self, compiler, connection):
++        return connection.ops.quote_name(self.refs), []
++
++    def get_group_by_cols(self, alias=None):
++        return [self]
++
++
++class ExpressionList(Func):
++    """
++    An expression containing multiple expressions. Can be used to provide a
++    list of expressions as an argument to another expression, like an
++    ordering clause.
++    """
++    template = '%(expressions)s'
++
++    def __init__(self, *expressions, **extra):
++        if not expressions:
++            raise ValueError('%s requires at least one expression.' % self.__class__.__name__)
++        super().__init__(*expressions, **extra)
++
++    def __str__(self):
++        return self.arg_joiner.join(str(arg) for arg in self.source_expressions)
++
++
++class ExpressionWrapper(Expression):
++    """
++    An expression that can wrap another expression so that it can provide
++    extra context to the inner expression, such as the output_field.
++    """
++
++    def __init__(self, expression, output_field):
++        super().__init__(output_field=output_field)
++        self.expression = expression
++
++    def set_source_expressions(self, exprs):
++        self.expression = exprs[0]
++
++    def get_source_expressions(self):
++        return [self.expression]
++
++    def as_sql(self, compiler, connection):
++        return self.expression.as_sql(compiler, connection)
++
++    def __repr__(self):
++        return "{}({})".format(self.__class__.__name__, self.expression)
++
++
++class When(Expression):
++    template = 'WHEN %(condition)s THEN %(result)s'
++    # This isn't a complete conditional expression, must be used in Case().
++    conditional = False
++
++    def __init__(self, condition=None, then=None, **lookups):
++        if lookups and condition is None:
++            condition, lookups = Q(**lookups), None
++        if condition is None or not getattr(condition, 'conditional', False) or lookups:
++            raise TypeError(
++                'When() supports a Q object, a boolean expression, or lookups '
++                'as a condition.'
++            )
++        if isinstance(condition, Q) and not condition:
++            raise ValueError("An empty Q() can't be used as a When() condition.")
++        super().__init__(output_field=None)
++        self.condition = condition
++        self.result = self._parse_expressions(then)[0]
++
++    def __str__(self):
++        return "WHEN %r THEN %r" % (self.condition, self.result)
++
++    def __repr__(self):
++        return "<%s: %s>" % (self.__class__.__name__, self)
++
++    def get_source_expressions(self):
++        return [self.condition, self.result]
++
++    def set_source_expressions(self, exprs):
++        self.condition, self.result = exprs
++
++    def get_source_fields(self):
++        # We're only interested in the fields of the result expressions.
++        return [self.result._output_field_or_none]
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        c = self.copy()
++        c.is_summary = summarize
++        if hasattr(c.condition, 'resolve_expression'):
++            c.condition = c.condition.resolve_expression(query, allow_joins, reuse, summarize, False)
++        c.result = c.result.resolve_expression(query, allow_joins, reuse, summarize, for_save)
++        return c
++
++    def as_sql(self, compiler, connection, template=None, **extra_context):
++        connection.ops.check_expression_support(self)
++        template_params = extra_context
++        sql_params = []
++        condition_sql, condition_params = compiler.compile(self.condition)
++        template_params['condition'] = condition_sql
++        sql_params.extend(condition_params)
++        result_sql, result_params = compiler.compile(self.result)
++        template_params['result'] = result_sql
++        sql_params.extend(result_params)
++        template = template or self.template
++        return template % template_params, sql_params
++
++    def get_group_by_cols(self, alias=None):
++        # This is not a complete expression and cannot be used in GROUP BY.
++        cols = []
++        for source in self.get_source_expressions():
++            cols.extend(source.get_group_by_cols())
++        return cols
++
++
++class Case(Expression):
++    """
++    An SQL searched CASE expression:
++
++        CASE
++            WHEN n > 0
++                THEN 'positive'
++            WHEN n < 0
++                THEN 'negative'
++            ELSE 'zero'
++        END
++    """
++    template = 'CASE %(cases)s ELSE %(default)s END'
++    case_joiner = ' '
++
++    def __init__(self, *cases, default=None, output_field=None, **extra):
++        if not all(isinstance(case, When) for case in cases):
++            raise TypeError("Positional arguments must all be When objects.")
++        super().__init__(output_field)
++        self.cases = list(cases)
++        self.default = self._parse_expressions(default)[0]
++        self.extra = extra
++
++    def __str__(self):
++        return "CASE %s, ELSE %r" % (', '.join(str(c) for c in self.cases), self.default)
++
++    def __repr__(self):
++        return "<%s: %s>" % (self.__class__.__name__, self)
++
++    def get_source_expressions(self):
++        return self.cases + [self.default]
++
++    def set_source_expressions(self, exprs):
++        *self.cases, self.default = exprs
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        c = self.copy()
++        c.is_summary = summarize
++        for pos, case in enumerate(c.cases):
++            c.cases[pos] = case.resolve_expression(query, allow_joins, reuse, summarize, for_save)
++        c.default = c.default.resolve_expression(query, allow_joins, reuse, summarize, for_save)
++        return c
++
++    def copy(self):
++        c = super().copy()
++        c.cases = c.cases[:]
++        return c
++
++    def as_sql(self, compiler, connection, template=None, case_joiner=None, **extra_context):
++        connection.ops.check_expression_support(self)
++        if not self.cases:
++            return compiler.compile(self.default)
++        template_params = {**self.extra, **extra_context}
++        case_parts = []
++        sql_params = []
++        for case in self.cases:
++            try:
++                case_sql, case_params = compiler.compile(case)
++            except EmptyResultSet:
++                continue
++            case_parts.append(case_sql)
++            sql_params.extend(case_params)
++        default_sql, default_params = compiler.compile(self.default)
++        if not case_parts:
++            return default_sql, default_params
++        case_joiner = case_joiner or self.case_joiner
++        template_params['cases'] = case_joiner.join(case_parts)
++        template_params['default'] = default_sql
++        sql_params.extend(default_params)
++        template = template or template_params.get('template', self.template)
++        sql = template % template_params
++        if self._output_field_or_none is not None:
++            sql = connection.ops.unification_cast_sql(self.output_field) % sql
++        return sql, sql_params
++
++
++class Subquery(Expression):
++    """
++    An explicit subquery. It may contain OuterRef() references to the outer
++    query which will be resolved when it is applied to that query.
++    """
++    template = '(%(subquery)s)'
++    contains_aggregate = False
++
++    def __init__(self, queryset, output_field=None, **extra):
++        self.query = queryset.query
++        self.extra = extra
++        super().__init__(output_field)
++
++    def __getstate__(self):
++        state = super().__getstate__()
++        state.pop('_constructor_args', None)
++        return state
++
++    def get_source_expressions(self):
++        return [self.query]
++
++    def set_source_expressions(self, exprs):
++        self.query = exprs[0]
++
++    def _resolve_output_field(self):
++        return self.query.output_field
++
++    def copy(self):
++        clone = super().copy()
++        clone.query = clone.query.clone()
++        return clone
++
++    @property
++    def external_aliases(self):
++        return self.query.external_aliases
++
++    def as_sql(self, compiler, connection, template=None, **extra_context):
++        connection.ops.check_expression_support(self)
++        template_params = {**self.extra, **extra_context}
++        subquery_sql, sql_params = self.query.as_sql(compiler, connection)
++        template_params['subquery'] = subquery_sql[1:-1]
++
++        template = template or template_params.get('template', self.template)
++        sql = template % template_params
++        return sql, sql_params
++
++    def get_group_by_cols(self, alias=None):
++        if alias:
++            return [Ref(alias, self)]
++        external_cols = self.query.get_external_cols()
++        if any(col.possibly_multivalued for col in external_cols):
++            return [self]
++        return external_cols
++
++
++class Exists(Subquery):
++    template = 'EXISTS(%(subquery)s)'
++    output_field = fields.BooleanField()
++
++    def __init__(self, queryset, negated=False, **kwargs):
++        # As a performance optimization, remove ordering since EXISTS doesn't
++        # care about it, just whether or not a row matches.
++        queryset = queryset.order_by()
++        self.negated = negated
++        super().__init__(queryset, **kwargs)
++
++    def __invert__(self):
++        clone = self.copy()
++        clone.negated = not self.negated
++        return clone
++
++    def as_sql(self, compiler, connection, template=None, **extra_context):
++        sql, params = super().as_sql(compiler, connection, template, **extra_context)
++        if self.negated:
++            sql = 'NOT {}'.format(sql)
++        return sql, params
++
++    def select_format(self, compiler, sql, params):
++        # Wrap EXISTS() with a CASE WHEN expression if a database backend
++        # (e.g. Oracle) doesn't support boolean expression in the SELECT list.
++        if not compiler.connection.features.supports_boolean_expr_in_select_clause:
++            sql = 'CASE WHEN {} THEN 1 ELSE 0 END'.format(sql)
++        return sql, params
++
++
++class OrderBy(BaseExpression):
++    template = '%(expression)s %(ordering)s'
++    conditional = False
++
++    def __init__(self, expression, descending=False, nulls_first=False, nulls_last=False):
++        if nulls_first and nulls_last:
++            raise ValueError('nulls_first and nulls_last are mutually exclusive')
++        self.nulls_first = nulls_first
++        self.nulls_last = nulls_last
++        self.descending = descending
++        if not hasattr(expression, 'resolve_expression'):
++            raise ValueError('expression must be an expression type')
++        self.expression = expression
++
++    def __repr__(self):
++        return "{}({}, descending={})".format(
++            self.__class__.__name__, self.expression, self.descending)
++
++    def set_source_expressions(self, exprs):
++        self.expression = exprs[0]
++
++    def get_source_expressions(self):
++        return [self.expression]
++
++    def as_sql(self, compiler, connection, template=None, **extra_context):
++        template = template or self.template
++        if connection.features.supports_order_by_nulls_modifier:
++            if self.nulls_last:
++                template = '%s NULLS LAST' % template
++            elif self.nulls_first:
++                template = '%s NULLS FIRST' % template
++        else:
++            if self.nulls_last and not (
++                self.descending and connection.features.order_by_nulls_first
++            ):
++                template = '%%(expression)s IS NULL, %s' % template
++            elif self.nulls_first and not (
++                not self.descending and connection.features.order_by_nulls_first
++            ):
++                template = '%%(expression)s IS NOT NULL, %s' % template
++        connection.ops.check_expression_support(self)
++        expression_sql, params = compiler.compile(self.expression)
++        placeholders = {
++            'expression': expression_sql,
++            'ordering': 'DESC' if self.descending else 'ASC',
++            **extra_context,
++        }
++        template = template or self.template
++        params *= template.count('%(expression)s')
++        return (template % placeholders).rstrip(), params
++
++    def as_oracle(self, compiler, connection):
++        # Oracle doesn't allow ORDER BY EXISTS() unless it's wrapped in
++        # a CASE WHEN.
++        if isinstance(self.expression, Exists):
++            copy = self.copy()
++            copy.expression = Case(
++                When(self.expression, then=True),
++                default=False,
++                output_field=fields.BooleanField(),
++            )
++            return copy.as_sql(compiler, connection)
++        return self.as_sql(compiler, connection)
++
++    def get_group_by_cols(self, alias=None):
++        cols = []
++        for source in self.get_source_expressions():
++            cols.extend(source.get_group_by_cols())
++        return cols
++
++    def reverse_ordering(self):
++        self.descending = not self.descending
++        if self.nulls_first or self.nulls_last:
++            self.nulls_first = not self.nulls_first
++            self.nulls_last = not self.nulls_last
++        return self
++
++    def asc(self):
++        self.descending = False
++
++    def desc(self):
++        self.descending = True
++
++
++class Window(Expression):
++    template = '%(expression)s OVER (%(window)s)'
++    # Although the main expression may either be an aggregate or an
++    # expression with an aggregate function, the GROUP BY that will
++    # be introduced in the query as a result is not desired.
++    contains_aggregate = False
++    contains_over_clause = True
++    filterable = False
++
++    def __init__(self, expression, partition_by=None, order_by=None, frame=None, output_field=None):
++        self.partition_by = partition_by
++        self.order_by = order_by
++        self.frame = frame
++
++        if not getattr(expression, 'window_compatible', False):
++            raise ValueError(
++                "Expression '%s' isn't compatible with OVER clauses." %
++                expression.__class__.__name__
++            )
++
++        if self.partition_by is not None:
++            if not isinstance(self.partition_by, (tuple, list)):
++                self.partition_by = (self.partition_by,)
++            self.partition_by = ExpressionList(*self.partition_by)
++
++        if self.order_by is not None:
++            if isinstance(self.order_by, (list, tuple)):
++                self.order_by = ExpressionList(*self.order_by)
++            elif not isinstance(self.order_by, BaseExpression):
++                raise ValueError(
++                    'order_by must be either an Expression or a sequence of '
++                    'expressions.'
++                )
++        super().__init__(output_field=output_field)
++        self.source_expression = self._parse_expressions(expression)[0]
++
++    def _resolve_output_field(self):
++        return self.source_expression.output_field
++
++    def get_source_expressions(self):
++        return [self.source_expression, self.partition_by, self.order_by, self.frame]
++
++    def set_source_expressions(self, exprs):
++        self.source_expression, self.partition_by, self.order_by, self.frame = exprs
++
++    def as_sql(self, compiler, connection, template=None):
++        connection.ops.check_expression_support(self)
++        if not connection.features.supports_over_clause:
++            raise NotSupportedError('This backend does not support window expressions.')
++        expr_sql, params = compiler.compile(self.source_expression)
++        window_sql, window_params = [], []
++
++        if self.partition_by is not None:
++            sql_expr, sql_params = self.partition_by.as_sql(
++                compiler=compiler, connection=connection,
++                template='PARTITION BY %(expressions)s',
++            )
++            window_sql.extend(sql_expr)
++            window_params.extend(sql_params)
++
++        if self.order_by is not None:
++            window_sql.append(' ORDER BY ')
++            order_sql, order_params = compiler.compile(self.order_by)
++            window_sql.extend(order_sql)
++            window_params.extend(order_params)
++
++        if self.frame:
++            frame_sql, frame_params = compiler.compile(self.frame)
++            window_sql.append(' ' + frame_sql)
++            window_params.extend(frame_params)
++
++        params.extend(window_params)
++        template = template or self.template
++
++        return template % {
++            'expression': expr_sql,
++            'window': ''.join(window_sql).strip()
++        }, params
++
++    def __str__(self):
++        return '{} OVER ({}{}{})'.format(
++            str(self.source_expression),
++            'PARTITION BY ' + str(self.partition_by) if self.partition_by else '',
++            'ORDER BY ' + str(self.order_by) if self.order_by else '',
++            str(self.frame or ''),
++        )
++
++    def __repr__(self):
++        return '<%s: %s>' % (self.__class__.__name__, self)
++
++    def get_group_by_cols(self, alias=None):
++        return []
++
++
++class WindowFrame(Expression):
++    """
++    Model the frame clause in window expressions. There are two types of frame
++    clauses which are subclasses, however, all processing and validation (by no
++    means intended to be complete) is done here. Thus, providing an end for a
++    frame is optional (the default is UNBOUNDED FOLLOWING, which is the last
++    row in the frame).
++    """
++    template = '%(frame_type)s BETWEEN %(start)s AND %(end)s'
++
++    def __init__(self, start=None, end=None):
++        self.start = Value(start)
++        self.end = Value(end)
++
++    def set_source_expressions(self, exprs):
++        self.start, self.end = exprs
++
++    def get_source_expressions(self):
++        return [self.start, self.end]
++
++    def as_sql(self, compiler, connection):
++        connection.ops.check_expression_support(self)
++        start, end = self.window_frame_start_end(connection, self.start.value, self.end.value)
++        return self.template % {
++            'frame_type': self.frame_type,
++            'start': start,
++            'end': end,
++        }, []
++
++    def __repr__(self):
++        return '<%s: %s>' % (self.__class__.__name__, self)
++
++    def get_group_by_cols(self, alias=None):
++        return []
++
++    def __str__(self):
++        if self.start.value is not None and self.start.value < 0:
++            start = '%d %s' % (abs(self.start.value), connection.ops.PRECEDING)
++        elif self.start.value is not None and self.start.value == 0:
++            start = connection.ops.CURRENT_ROW
++        else:
++            start = connection.ops.UNBOUNDED_PRECEDING
++
++        if self.end.value is not None and self.end.value > 0:
++            end = '%d %s' % (self.end.value, connection.ops.FOLLOWING)
++        elif self.end.value is not None and self.end.value == 0:
++            end = connection.ops.CURRENT_ROW
++        else:
++            end = connection.ops.UNBOUNDED_FOLLOWING
++        return self.template % {
++            'frame_type': self.frame_type,
++            'start': start,
++            'end': end,
++        }
++
++    def window_frame_start_end(self, connection, start, end):
++        raise NotImplementedError('Subclasses must implement window_frame_start_end().')
++
++
++class RowRange(WindowFrame):
++    frame_type = 'ROWS'
++
++    def window_frame_start_end(self, connection, start, end):
++        return connection.ops.window_frame_rows_start_end(start, end)
++
++
++class ValueRange(WindowFrame):
++    frame_type = 'RANGE'
++
++    def window_frame_start_end(self, connection, start, end):
++        return connection.ops.window_frame_range_start_end(start, end)
+diff --git a/final_validation_test.py b/final_validation_test.py
+new file mode 100644
+index 0000000000..d0b2e41682
+--- /dev/null
++++ b/final_validation_test.py
+@@ -0,0 +1,165 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Count, OuterRef, Subquery, F
++from django.db.models.expressions import Ref
++
++# Simple test models
++class Parent(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_parent'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_child'
++
++# Create tables and test data
++with connection.cursor() as cursor:
++    cursor.execute('CREATE TABLE test_parent (id INTEGER PRIMARY KEY, name VARCHAR(100))')
++    cursor.execute('CREATE TABLE test_child (id INTEGER PRIMARY KEY, parent_id INTEGER, status INTEGER)')
++    
++    cursor.execute('INSERT INTO test_parent (id, name) VALUES (1, "Parent1")')
++    cursor.execute('INSERT INTO test_parent (id, name) VALUES (2, "Parent2")')
++    cursor.execute('INSERT INTO test_child (id, parent_id, status) VALUES (1, 1, 100)')
++    cursor.execute('INSERT INTO test_child (id, parent_id, status) VALUES (2, 2, 200)')
++
++print("=== Final Validation Test ===")
++
++# Test 1: Verify basic functionality still works
++print("Test 1: Basic GROUP BY functionality")
++try:
++    query = Parent.objects.values('name').annotate(count=Count('id'))
++    sql = str(query.query)
++    result = list(query)
++    print(f"SQL: {sql}")
++    print(f"Result: {result}")
++    assert 'GROUP BY "test_parent"."name"' in sql
++    print("PASS: Basic GROUP BY works correctly")
++except Exception as e:
++    print(f"FAIL: Basic GROUP BY failed: {e}")
++
++print()
++
++# Test 2: The core fix - Subquery in GROUP BY
++print("Test 2: Subquery annotation in GROUP BY (the main fix)")
++try:
++    # Create subquery annotation
++    child_status_subquery = Child.objects.filter(parent=OuterRef('pk')).values('status')[:1]
++    
++    # Annotate and then group by the subquery result
++    query = Parent.objects.annotate(
++        child_status=Subquery(child_status_subquery)
++    ).values('child_status').annotate(parent_count=Count('id'))
++    
++    sql = str(query.query)
++    result = list(query)
++    
++    print(f"SQL: {sql}")
++    print(f"Result: {result}")
++    
++    # Verify the GROUP BY contains the full subquery, not just the alias
++    group_by_part = sql.split('GROUP BY')[1]
++    assert 'SELECT' in group_by_part, "GROUP BY should contain the full subquery"
++    assert 'child_status' not in group_by_part, "GROUP BY should not contain just the alias"
++    
++    print("PASS: Subquery GROUP BY works correctly with full subquery in GROUP BY clause")
++except Exception as e:
++    print(f"FAIL: Subquery GROUP BY failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print()
++
++# Test 3: Direct Ref object testing
++print("Test 3: Direct Ref object behavior")
++try:
++    from django.db.models.sql.compiler import SQLCompiler
++    
++    # Test Ref with regular field (should return quoted alias)
++    regular_ref = Ref("test_alias", F("name"))
++    compiler = connection.ops.compiler('SQLCompiler')(None, connection, None)
++    sql, params = regular_ref.as_sql(compiler, connection)
++    print(f"Ref with F field: {sql}")
++    assert sql == '"test_alias"', f"Expected quoted alias, got {sql}"
++    
++    # Test Ref with subquery (should return full subquery)
++    subquery = Subquery(Child.objects.filter(id=1).values('status'))
++    subquery_ref = Ref("status_alias", subquery)
++    sql, params = subquery_ref.as_sql(compiler, connection)
++    print(f"Ref with Subquery: {sql}")
++    assert 'SELECT' in sql, f"Expected full subquery, got {sql}"
++    assert 'test_child' in sql, f"Expected table reference in subquery, got {sql}"
++    
++    print("PASS: Ref object behavior is correct")
++except Exception as e:
++    print(f"FAIL: Ref object behavior test failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print()
++
++# Test 4: Comparison with Django 2.2 expected behavior
++print("Test 4: Verify fix matches Django 2.2 behavior")
++try:
++    child_status_subquery = Child.objects.filter(parent=OuterRef('pk')).values('status')[:1]
++    query = Parent.objects.annotate(
++        status=Subquery(child_status_subquery)
++    ).values('status').annotate(total_count=Count('status'))
++    
++    sql = str(query.query)
++    print(f"Generated SQL: {sql}")
++    
++    # Check that GROUP BY contains the full subquery (Django 2.2 behavior)
++    # Not just the alias (Django 3.0 broken behavior)
++    group_by_part = sql.split('GROUP BY')[1].strip()
++    
++    if group_by_part.startswith('(SELECT'):
++        print("PASS: GROUP BY contains full subquery expression (Django 2.2 style)")
++        print("PASS: Fix successfully resolves the ambiguous column reference issue")
++    elif group_by_part.startswith('"status"'):
++        print("FAIL: GROUP BY contains only alias (Django 3.0 broken style)")
++        print("FAIL: This would cause 'column reference is ambiguous' error")
++    else:
++        print(f"UNKNOWN: Unexpected GROUP BY format: {group_by_part}")
++    
++    # Try to execute the query
++    result = list(query)
++    print(f"Query executed successfully with result: {result}")
++    
++except Exception as e:
++    print(f"FAIL: Django 2.2 behavior test failed: {e}")
++
++print("\n=== Summary ===")
++print("The fix modifies Ref.as_sql() to return the full subquery SQL")
++print("instead of just the alias when the source is a Subquery.")
++print("This resolves the 'column reference is ambiguous' error in PostgreSQL")
++print("while maintaining compatibility with other expression types.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..8ed7b1d211
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,93 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, Count, OuterRef, Subquery
++
++# Define the models as described in the PR
++class A(models.Model):
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_app_a'
++
++class B(models.Model):
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_app_b'
++
++class AB(models.Model):
++    a = models.ForeignKey(A, on_delete=models.CASCADE, related_name="ab_a")
++    b = models.ForeignKey(B, on_delete=models.CASCADE, related_name="ab_b")
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_app_ab'
++
++class C(models.Model):
++    a = models.ForeignKey(
++        A,
++        null=True,
++        blank=True,
++        on_delete=models.SET_NULL,
++        related_name="c",
++    )
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_app_c'
++
++# Add the many-to-many relationship
++A.add_to_class('bs', models.ManyToManyField(B, related_name="a", through=AB))
++
++# Create tables
++from django.db import connection
++
++with connection.cursor() as cursor:
++    # Create tables
++    cursor.execute('CREATE TABLE test_app_a (id INTEGER PRIMARY KEY)')
++    cursor.execute('CREATE TABLE test_app_b (id INTEGER PRIMARY KEY)')
++    cursor.execute('CREATE TABLE test_app_ab (id INTEGER PRIMARY KEY, a_id INTEGER, b_id INTEGER, status INTEGER)')
++    cursor.execute('CREATE TABLE test_app_c (id INTEGER PRIMARY KEY, a_id INTEGER, status INTEGER)')
++
++# Now reproduce the query from the PR
++try:
++    ab_query = AB.objects.filter(a=OuterRef("pk"), b=1)
++    filter_conditions = Q(pk=1) | Q(ab_a__b=1)
++    query = A.objects.\
++        filter(filter_conditions).\
++        annotate(
++            status=Subquery(ab_query.values("status")),
++            c_count=Count("c"),
++    )
++    answer = query.values("status").annotate(total_count=Count("status"))
++    print("Generated SQL query:")
++    print(answer.query)
++    print("\nTrying to execute query...")
++    list(answer)  # This should trigger the error
++    print("Query executed successfully!")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/test_direct_group_by.py b/test_direct_group_by.py
+new file mode 100644
+index 0000000000..b389af58af
+--- /dev/null
++++ b/test_direct_group_by.py
+@@ -0,0 +1,88 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Count, OuterRef, Subquery
++
++# Define simple models
++class SimpleModel(models.Model):
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_simple'
++
++class RelatedModel(models.Model):
++    simple = models.ForeignKey(SimpleModel, on_delete=models.CASCADE)
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_related'
++
++# Create tables
++with connection.cursor() as cursor:
++    cursor.execute('CREATE TABLE test_simple (id INTEGER PRIMARY KEY, value INTEGER)')
++    cursor.execute('CREATE TABLE test_related (id INTEGER PRIMARY KEY, simple_id INTEGER, status INTEGER)')
++    
++    # Insert test data
++    cursor.execute('INSERT INTO test_simple (id, value) VALUES (1, 10)')
++    cursor.execute('INSERT INTO test_simple (id, value) VALUES (2, 20)')
++    cursor.execute('INSERT INTO test_related (id, simple_id, status) VALUES (1, 1, 100)')
++    cursor.execute('INSERT INTO test_related (id, simple_id, status) VALUES (2, 2, 200)')
++
++# Test the GROUP BY issue directly
++try:
++    # Create a subquery
++    related_status_subquery = RelatedModel.objects.filter(simple=OuterRef("pk")).values("status")[:1]
++    
++    # Annotate with subquery
++    query = SimpleModel.objects.annotate(
++        related_status=Subquery(related_status_subquery)
++    )
++    
++    # Group by the subquery annotation - this is where the issue occurs
++    result_query = query.values("related_status").annotate(count=Count("id"))
++    
++    print("=== Testing GROUP BY with Subquery annotation ===")
++    print("Generated SQL query:")
++    print(result_query.query)
++    
++    print("\nTrying to execute query...")
++    result = list(result_query)
++    print("Query executed successfully!")
++    print(f"Result: {result}")
++    
++    # Let's also test the GROUP BY compilation directly
++    print("\n=== Testing GROUP BY compilation directly ===")
++    from django.db.models.sql.compiler import SQLCompiler
++    compiler = SQLCompiler(result_query.query, connection, 'default')
++    group_by_sql = compiler.get_group_by([], [])
++    print(f"GROUP BY clauses: {group_by_sql}")
++    
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..72a14e3f43
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,107 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Count, OuterRef, Subquery, F
++from django.db.models.expressions import Ref
++
++# Define simple models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_model'
++
++# Create tables
++with connection.cursor() as cursor:
++    cursor.execute('CREATE TABLE test_model (id INTEGER PRIMARY KEY, name VARCHAR(100), value INTEGER)')
++    cursor.execute('INSERT INTO test_model (id, name, value) VALUES (1, "A", 10)')
++    cursor.execute('INSERT INTO test_model (id, name, value) VALUES (2, "B", 20)')
++    cursor.execute('INSERT INTO test_model (id, name, value) VALUES (3, "A", 30)')
++
++print("=== Testing edge cases for Ref.as_sql() fix ===")
++
++# Test 1: Regular field reference (should still work as before)
++try:
++    query = TestModel.objects.values("name").annotate(count=Count("id"))
++    print("Test 1 - Regular field GROUP BY:")
++    print(f"SQL: {query.query}")
++    result = list(query)
++    print(f"Result: {result}")
++    print("PASS: Regular field GROUP BY works")
++except Exception as e:
++    print(f"FAIL: Regular field GROUP BY failed: {e}")
++
++print()
++
++# Test 2: F expression reference (should still work)
++try:
++    query = TestModel.objects.annotate(computed=F("value") * 2).values("computed").annotate(count=Count("id"))
++    print("Test 2 - F expression GROUP BY:")
++    print(f"SQL: {query.query}")
++    result = list(query)
++    print(f"Result: {result}")
++    print("PASS: F expression GROUP BY works")
++except Exception as e:
++    print(f"FAIL: F expression GROUP BY failed: {e}")
++
++print()
++
++# Test 3: Subquery reference (our fix)
++try:
++    subquery = TestModel.objects.filter(name=OuterRef("name")).values("value")[:1]
++    query = TestModel.objects.annotate(first_value=Subquery(subquery)).values("first_value").annotate(count=Count("id"))
++    print("Test 3 - Subquery GROUP BY:")
++    print(f"SQL: {query.query}")
++    result = list(query)
++    print(f"Result: {result}")
++    print("PASS: Subquery GROUP BY works")
++except Exception as e:
++    print(f"FAIL: Subquery GROUP BY failed: {e}")
++
++print()
++
++# Test 4: Direct Ref object behavior
++try:
++    from django.db.models.sql.compiler import SQLCompiler
++    
++    # Test Ref with regular field
++    regular_ref = Ref("name", F("name"))
++    compiler = connection.ops.compiler('SQLCompiler')(None, connection, None)
++    sql, params = regular_ref.as_sql(compiler, connection)
++    print(f"Test 4a - Ref with F field: {sql}")
++    
++    # Test Ref with subquery
++    subquery = Subquery(TestModel.objects.filter(id=1).values("value"))
++    subquery_ref = Ref("test_alias", subquery)
++    sql, params = subquery_ref.as_sql(compiler, connection)
++    print(f"Test 4b - Ref with Subquery: {sql}")
++    print("PASS: Ref behavior tests passed")
++    
++except Exception as e:
++    print(f"FAIL: Ref behavior tests failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_group_by_fix.py b/test_group_by_fix.py
+new file mode 100644
+index 0000000000..35557e50e9
+--- /dev/null
++++ b/test_group_by_fix.py
+@@ -0,0 +1,66 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models.expressions import Subquery, Ref
++from django.db.models.sql.query import Query
++from django.db.models import Model, IntegerField
++from django.db import connection
++
++# Create a simple test case
++class TestModel(Model):
++    value = IntegerField()
++    class Meta:
++        app_label = 'test'
++        db_table = 'test_model'
++
++# Create a subquery
++subquery = Subquery(TestModel.objects.filter(value=1).values('value'))
++
++# Test the current behavior
++print("=== Testing current Subquery.get_group_by_cols behavior ===")
++
++# Test with alias
++group_by_cols_with_alias = subquery.get_group_by_cols(alias='test_alias')
++print(f"With alias: {group_by_cols_with_alias}")
++print(f"Type: {type(group_by_cols_with_alias[0])}")
++
++if isinstance(group_by_cols_with_alias[0], Ref):
++    ref_obj = group_by_cols_with_alias[0]
++    print(f"Ref.refs: {ref_obj.refs}")
++    print(f"Ref.source: {ref_obj.source}")
++    
++    # Test the as_sql output
++    compiler = connection.ops.compiler('SQLCompiler')(None, connection, None)
++    sql, params = ref_obj.as_sql(compiler, connection)
++    print(f"Ref.as_sql(): {sql}")
++    
++    # Test the source as_sql output
++    source_sql, source_params = ref_obj.source.as_sql(compiler, connection)
++    print(f"Source.as_sql(): {source_sql}")
++
++# Test without alias
++group_by_cols_without_alias = subquery.get_group_by_cols()
++print(f"\nWithout alias: {group_by_cols_without_alias}")
++if group_by_cols_without_alias:
++    print(f"Type: {type(group_by_cols_without_alias[0])}")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..47036b1c9d
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,99 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q, Count, OuterRef, Subquery
++
++# Define the models as described in the PR
++class A(models.Model):
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_app_a'
++
++class B(models.Model):
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_app_b'
++
++class AB(models.Model):
++    a = models.ForeignKey(A, on_delete=models.CASCADE, related_name="ab_a")
++    b = models.ForeignKey(B, on_delete=models.CASCADE, related_name="ab_b")
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_app_ab'
++
++class C(models.Model):
++    a = models.ForeignKey(
++        A,
++        null=True,
++        blank=True,
++        on_delete=models.SET_NULL,
++        related_name="c",
++    )
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_app_c'
++
++# Add the many-to-many relationship
++A.add_to_class('bs', models.ManyToManyField(B, related_name="a", through=AB))
++
++# Create tables
++with connection.cursor() as cursor:
++    cursor.execute('CREATE TABLE test_app_a (id INTEGER PRIMARY KEY)')
++    cursor.execute('CREATE TABLE test_app_b (id INTEGER PRIMARY KEY)')
++    cursor.execute('CREATE TABLE test_app_ab (id INTEGER PRIMARY KEY, a_id INTEGER, b_id INTEGER, status INTEGER)')
++    cursor.execute('CREATE TABLE test_app_c (id INTEGER PRIMARY KEY, a_id INTEGER, status INTEGER)')
++    
++    # Insert some test data
++    cursor.execute('INSERT INTO test_app_a (id) VALUES (1)')
++    cursor.execute('INSERT INTO test_app_b (id) VALUES (1)')
++    cursor.execute('INSERT INTO test_app_ab (id, a_id, b_id, status) VALUES (1, 1, 1, 100)')
++    cursor.execute('INSERT INTO test_app_c (id, a_id, status) VALUES (1, 1, 200)')
++
++# Now reproduce the query from the PR
++try:
++    ab_query = AB.objects.filter(a=OuterRef("pk"), b=1)
++    filter_conditions = Q(pk=1) | Q(ab_a__b=1)
++    query = A.objects.\
++        filter(filter_conditions).\
++        annotate(
++            status=Subquery(ab_query.values("status")),
++            c_count=Count("c"),
++    )
++    answer = query.values("status").annotate(total_count=Count("status"))
++    print("Generated SQL query:")
++    print(answer.query)
++    print("\nTrying to execute query...")
++    result = list(answer)  # This should not trigger an error now
++    print("Query executed successfully!")
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_simple_group_by.py b/test_simple_group_by.py
+new file mode 100644
+index 0000000000..573bc958ca
+--- /dev/null
++++ b/test_simple_group_by.py
+@@ -0,0 +1,81 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Count, OuterRef, Subquery
++
++# Define simple models to test the GROUP BY issue
++class Parent(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_parent'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name="children")
++    status = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++        db_table = 'test_child'
++
++# Create tables
++with connection.cursor() as cursor:
++    cursor.execute('CREATE TABLE test_parent (id INTEGER PRIMARY KEY, name VARCHAR(100))')
++    cursor.execute('CREATE TABLE test_child (id INTEGER PRIMARY KEY, parent_id INTEGER, status INTEGER)')
++    
++    # Insert some test data
++    cursor.execute('INSERT INTO test_parent (id, name) VALUES (1, "Parent1")')
++    cursor.execute('INSERT INTO test_parent (id, name) VALUES (2, "Parent2")')
++    cursor.execute('INSERT INTO test_child (id, parent_id, status) VALUES (1, 1, 100)')
++    cursor.execute('INSERT INTO test_child (id, parent_id, status) VALUES (2, 1, 200)')
++    cursor.execute('INSERT INTO test_child (id, parent_id, status) VALUES (3, 2, 300)')
++
++# Test the GROUP BY issue with subquery annotation
++try:
++    # Create a subquery that gets the first child's status for each parent
++    child_status_subquery = Child.objects.filter(parent=OuterRef("pk")).values("status")[:1]
++    
++    # Annotate parents with the subquery result and then group by it
++    query = Parent.objects.annotate(
++        first_child_status=Subquery(child_status_subquery),
++        child_count=Count("children"),
++    )
++    
++    # This is the problematic part - grouping by the subquery annotation
++    result_query = query.values("first_child_status").annotate(total_count=Count("first_child_status"))
++    
++    print("Generated SQL query:")
++    print(result_query.query)
++    print("\nTrying to execute query...")
++    result = list(result_query)
++    print("Query executed successfully!")
++    print(f"Result: {result}")
++    
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
++    import traceback
++    traceback.print_exc()

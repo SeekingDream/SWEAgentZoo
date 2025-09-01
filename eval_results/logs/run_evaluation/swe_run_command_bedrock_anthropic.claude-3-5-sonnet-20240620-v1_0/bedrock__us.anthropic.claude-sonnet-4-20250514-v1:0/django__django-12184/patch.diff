@@ -1,0 +1,331 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 2d4610aac4..817ad4ffaa 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -159,7 +159,7 @@ class RegexPattern(CheckURLMixin):
+             # non-named groups. Otherwise, pass all non-named arguments as
+             # positional arguments.
+             kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
+-            args = () if kwargs else match.groups()
++            args = () if match.groupdict() else match.groups()
+             return path[match.end():], args, kwargs
+         return None
+ 
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..aec31bd04f
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++"""
++Final verification of the fix for Django issue:
++"Optional URL params crash some view functions."
++
++This test demonstrates that the fix correctly handles:
++1. Optional named groups that don't match (None values)
++2. Optional named groups that do match
++3. Unnamed groups (should still work as before)
++4. Mixed scenarios
++"""
++
++import re
++
++def test_regex_pattern_logic():
++    """Test the core logic change in RegexPattern.match()"""
++    
++    print("Testing RegexPattern.match() logic fix")
++    print("=" * 50)
++    
++    # Test case 1: Optional named group that doesn't match
++    pattern1 = re.compile(r'^module/(?P<format>(html|json|xml))?/?$')
++    match1 = pattern1.search('module/')
++    
++    print("Test 1: Optional named group (no match)")
++    print(f"  Pattern: {pattern1.pattern}")
++    print(f"  URL: module/")
++    print(f"  groups(): {match1.groups()}")
++    print(f"  groupdict(): {match1.groupdict()}")
++    
++    # OLD (broken) logic:
++    kwargs_old = {k: v for k, v in match1.groupdict().items() if v is not None}
++    args_old = () if kwargs_old else match1.groups()  # This was the bug!
++    print(f"  OLD logic - kwargs: {kwargs_old}, args: {args_old}")
++    print(f"  OLD result: Would pass {len(args_old)} positional args + request = {len(args_old) + 1} total")
++    
++    # NEW (fixed) logic:
++    kwargs_new = {k: v for k, v in match1.groupdict().items() if v is not None}
++    args_new = () if match1.groupdict() else match1.groups()  # This is the fix!
++    print(f"  NEW logic - kwargs: {kwargs_new}, args: {args_new}")
++    print(f"  NEW result: Would pass {len(args_new)} positional args + request = {len(args_new) + 1} total")
++    print()
++    
++    # Test case 2: Optional named group that does match
++    match2 = pattern1.search('module/html/')
++    print("Test 2: Optional named group (with match)")
++    print(f"  Pattern: {pattern1.pattern}")
++    print(f"  URL: module/html/")
++    print(f"  groups(): {match2.groups()}")
++    print(f"  groupdict(): {match2.groupdict()}")
++    
++    kwargs_new2 = {k: v for k, v in match2.groupdict().items() if v is not None}
++    args_new2 = () if match2.groupdict() else match2.groups()
++    print(f"  NEW logic - kwargs: {kwargs_new2}, args: {args_new2}")
++    print()
++    
++    # Test case 3: Unnamed groups (should work as before)
++    pattern3 = re.compile(r'^article/(\d+)/([^/]+)/?$')
++    match3 = pattern3.search('article/123/test/')
++    
++    print("Test 3: Unnamed groups (should be unchanged)")
++    print(f"  Pattern: {pattern3.pattern}")
++    print(f"  URL: article/123/test/")
++    print(f"  groups(): {match3.groups()}")
++    print(f"  groupdict(): {match3.groupdict()}")
++    
++    kwargs_new3 = {k: v for k, v in match3.groupdict().items() if v is not None}
++    args_new3 = () if match3.groupdict() else match3.groups()
++    print(f"  NEW logic - kwargs: {kwargs_new3}, args: {args_new3}")
++    print()
++
++if __name__ == '__main__':
++    test_regex_pattern_logic()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..8ac7a7f8be
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import re
++
++# Simulate the problematic regex pattern from the PR
++pattern = re.compile(r'^module/(?P<format>(html|json|xml))?/?$')
++
++# Test cases
++test_urls = [
++    'module/',      # Should match with format=None
++    'module/html/', # Should match with format='html'
++    'module/json/', # Should match with format='json'
++]
++
++def modules(request, format='html'):
++    return f"Called with format={format}"
++
++# Simulate what happens with the FIXED Django logic
++print("Simulating FIXED Django view calls:")
++for url in test_urls:
++    match = pattern.search(url)
++    if match:
++        print(f"URL: {url}")
++        print(f"  groups(): {match.groups()}")
++        print(f"  groupdict(): {match.groupdict()}")
++        
++        # FIXED Django logic
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if match.groupdict() else match.groups()  # This is the fix!
++        
++        print(f"  kwargs: {kwargs}")
++        print(f"  args: {args}")
++        
++        try:
++            # This simulates how Django calls the view function
++            if match.groupdict():  # If there are named groups, use kwargs
++                result = modules("request", **kwargs)
++            else:  # Otherwise use positional args
++                result = modules("request", *args)
++            print(f"  Success: {result}")
++        except Exception as e:
++            print(f"  Error: {e}")
++        print()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..b9d8fe24c6
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import re
++
++# Simulate the problematic regex pattern from the PR
++pattern = re.compile(r'^module/(?P<format>(html|json|xml))?/?$')
++
++# Test cases
++test_urls = [
++    'module/',      # Should match with format=None
++    'module/html/', # Should match with format='html'
++    'module/json/', # Should match with format='json'
++]
++
++for url in test_urls:
++    match = pattern.search(url)
++    if match:
++        print(f"URL: {url}")
++        print(f"  groups(): {match.groups()}")
++        print(f"  groupdict(): {match.groupdict()}")
++        
++        # Current Django logic
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if kwargs else match.groups()
++        
++        print(f"  kwargs: {kwargs}")
++        print(f"  args: {args}")
++        print(f"  Would call view with args={args}, kwargs={kwargs}")
++        print()
++
++def modules(request, format='html'):
++    return f"Called with format={format}"
++
++# Simulate what happens when Django calls the view
++print("Simulating Django view calls:")
++for url in test_urls:
++    match = pattern.search(url)
++    if match:
++        kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++        args = () if kwargs else match.groups()
++        
++        print(f"URL: {url}")
++        try:
++            # This simulates how Django calls the view function
++            if kwargs:
++                result = modules("request", **kwargs)
++            else:
++                result = modules("request", *args)
++            print(f"  Success: {result}")
++        except Exception as e:
++            print(f"  Error: {e}")
++        print()
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 0000000000..9e3b67a177
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix for the PR issue:
++"Optional URL params crash some view functions."
++
++This reproduces the exact scenario from the PR description.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.urls import re_path
++from django.http import HttpResponse
++from django.test import RequestFactory
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF=__name__,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# The view function from the PR description
++def modules(request, format='html'):
++    return HttpResponse(f"Success: format={format}")
++
++# The URLConf from the PR description
++urlpatterns = [
++    re_path(r'^module/(?P<format>(html|json|xml))?/?$', modules, name='modules'),
++]
++
++# Test the fix
++def test_optional_url_params():
++    from django.urls import resolve
++    
++    test_cases = [
++        ('/module/', 'html'),      # Should use default parameter
++        ('/module/html/', 'html'), # Should use matched parameter
++        ('/module/json/', 'json'), # Should use matched parameter
++        ('/module/xml/', 'xml'),   # Should use matched parameter
++    ]
++    
++    factory = RequestFactory()
++    
++    print("Testing optional URL parameters fix:")
++    print("=" * 50)
++    
++    for url, expected_format in test_cases:
++        try:
++            # Resolve the URL
++            resolver_match = resolve(url)
++            print(f"URL: {url}")
++            print(f"  Resolved function: {resolver_match.func.__name__}")
++            print(f"  Args: {resolver_match.args}")
++            print(f"  Kwargs: {resolver_match.kwargs}")
++            
++            # Create a fake request
++            request = factory.get(url)
++            
++            # Call the view function
++            response = resolver_match.func(request, *resolver_match.args, **resolver_match.kwargs)
++            
++            print(f"  Response: {response.content.decode()}")
++            print(f"  Expected format: {expected_format}")
++            
++            # Verify the response contains the expected format
++            if f"format={expected_format}" in response.content.decode():
++                print(f"  [SUCCESS]")
++            else:
++                print(f"  [FAILED] - Expected format={expected_format}")
++            
++        except Exception as e:
++            print(f"  [ERROR]: {e}")
++        
++        print()
++
++if __name__ == '__main__':
++    test_optional_url_params()
+diff --git a/test_unnamed_groups.py b/test_unnamed_groups.py
+new file mode 100644
+index 0000000000..9549584a26
+--- /dev/null
++++ b/test_unnamed_groups.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++import re
++
++# Test pattern with no named groups (should still use positional args)
++pattern = re.compile(r'^article/(\d+)/([^/]+)/?$')
++
++def article_view(request, article_id, slug):
++    return f"Article {article_id} with slug {slug}"
++
++# Test case
++url = 'article/123/my-article/'
++print(f"Testing URL: {url}")
++
++match = pattern.search(url)
++if match:
++    print(f"URL: {url}")
++    print(f"  groups(): {match.groups()}")
++    print(f"  groupdict(): {match.groupdict()}")
++    
++    # FIXED Django logic
++    kwargs = {k: v for k, v in match.groupdict().items() if v is not None}
++    args = () if match.groupdict() else match.groups()
++    
++    print(f"  kwargs: {kwargs}")
++    print(f"  args: {args}")
++    
++    try:
++        if match.groupdict():  # If there are named groups, use kwargs
++            result = article_view("request", **kwargs)
++        else:  # Otherwise use positional args
++            result = article_view("request", *args)
++        print(f"  Success: {result}")
++    except Exception as e:
++        print(f"  Error: {e}")
++else:
++    print("No match found")

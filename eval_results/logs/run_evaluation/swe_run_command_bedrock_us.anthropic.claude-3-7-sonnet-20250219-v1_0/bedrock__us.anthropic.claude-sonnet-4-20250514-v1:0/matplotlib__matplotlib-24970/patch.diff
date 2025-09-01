@@ -1,0 +1,198 @@
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..cfbcaaca76
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,42 @@
++import warnings
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Capture warnings to verify our fix
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    print("Running comprehensive test...")
++    
++    # Test the original problematic case
++    cmap = plt.get_cmap('viridis')
++    
++    # This was the original failing case
++    result1 = cmap(np.empty((0,), dtype=np.uint8))
++    
++    # Test with actual uint8 data
++    result2 = cmap(np.array([0, 128, 255], dtype=np.uint8))
++    
++    # Test with float data (normal case)
++    result3 = cmap(np.array([0.0, 0.5, 1.0]))
++    
++    # Test with out-of-range integer data
++    result4 = cmap(np.array([-1, 0, 256, 1000], dtype=np.int32))
++    
++    # Test with NaN data
++    result5 = cmap(np.array([0.0, np.nan, 1.0]))
++    
++    # Check if any warnings were from matplotlib colors.py
++    matplotlib_warnings = [warning for warning in w 
++                          if 'matplotlib/colors.py' in str(warning.filename) 
++                          and 'conversion of' in str(warning.message)]
++    
++    if matplotlib_warnings:
++        print(f"FAILED: Found {len(matplotlib_warnings)} matplotlib colors.py warnings:")
++        for warning in matplotlib_warnings:
++            print(f"  {warning.message}")
++    else:
++        print("SUCCESS: No deprecation warnings from matplotlib colors.py!")
++        
++    print(f"Total warnings captured: {len(w)}")
++    print("Comprehensive test completed.")
+diff --git a/lib/matplotlib/colors.py b/lib/matplotlib/colors.py
+index 2d3072da04..f1025bd836 100644
+--- a/lib/matplotlib/colors.py
++++ b/lib/matplotlib/colors.py
+@@ -727,9 +727,9 @@ class Colormap:
+                 xa = xa.astype(int)
+         # Set the over-range indices before the under-range;
+         # otherwise the under-range values get converted to over-range.
+-        xa[xa > self.N - 1] = self._i_over
+-        xa[xa < 0] = self._i_under
+-        xa[mask_bad] = self._i_bad
++        xa[xa > self.N - 1] = np.array(self._i_over).astype(xa.dtype)
++        xa[xa < 0] = np.array(self._i_under).astype(xa.dtype)
++        xa[mask_bad] = np.array(self._i_bad).astype(xa.dtype)
+ 
+         lut = self._lut
+         if bytes:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..3e9913f139
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,6 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("Testing the deprecation warning issue...")
++plt.get_cmap()(np.empty((0, ), dtype=np.uint8))
++print("Script completed.")
+diff --git a/reproduce_issue2.py b/reproduce_issue2.py
+new file mode 100644
+index 0000000000..8e2f8e12dd
+--- /dev/null
++++ b/reproduce_issue2.py
+@@ -0,0 +1,15 @@
++import warnings
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Enable all warnings
++warnings.filterwarnings('always')
++
++print("Testing the deprecation warning issue...")
++print("NumPy version:", np.__version__)
++
++# Create a test case that should trigger the warning
++cmap = plt.get_cmap('viridis')
++test_data = np.array([0, 1, 2], dtype=np.uint8)
++result = cmap(test_data)
++print("Test completed.")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..109f8b4727
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,43 @@
++import warnings
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Enable all warnings
++warnings.filterwarnings('always')
++
++print("Testing edge cases...")
++
++# Test with different data types
++cmap = plt.get_cmap('viridis')
++
++# Test with uint8 (the problematic case)
++print("Testing uint8...")
++test_uint8 = np.array([0, 100, 255], dtype=np.uint8)
++result1 = cmap(test_uint8)
++print("uint8 test passed")
++
++# Test with int32
++print("Testing int32...")
++test_int32 = np.array([0, 100, 255], dtype=np.int32)
++result2 = cmap(test_int32)
++print("int32 test passed")
++
++# Test with float64
++print("Testing float64...")
++test_float64 = np.array([0.0, 0.5, 1.0], dtype=np.float64)
++result3 = cmap(test_float64)
++print("float64 test passed")
++
++# Test with out-of-range values that should trigger the special indices
++print("Testing out-of-range values...")
++test_out_of_range = np.array([-1, 300, 500], dtype=np.int32)
++result4 = cmap(test_out_of_range)
++print("out-of-range test passed")
++
++# Test with NaN values (should trigger bad mask)
++print("Testing NaN values...")
++test_nan = np.array([0.0, np.nan, 1.0], dtype=np.float64)
++result5 = cmap(test_nan)
++print("NaN test passed")
++
++print("All edge case tests completed successfully!")
+diff --git a/test_index_values.py b/test_index_values.py
+new file mode 100644
+index 0000000000..960a6aff46
+--- /dev/null
++++ b/test_index_values.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("Testing that special index values are correctly cast...")
++
++cmap = plt.get_cmap('viridis')
++
++# Create a uint8 array with values that will trigger the special cases
++test_data = np.array([0, 255, 300], dtype=np.uint8)  # 300 will overflow to 44 in uint8
++
++# The third value (300) should be out of range and get the _i_over index
++# Let's check what happens
++result = cmap(test_data)
++
++print("Test data:", test_data)
++print("Result shape:", result.shape)
++print("Result dtype:", result.dtype)
++
++# Test with negative values (should trigger _i_under)
++test_negative = np.array([-5, 0, 100], dtype=np.int16)
++result_negative = cmap(test_negative)
++print("Negative test passed")
++
++# Test with NaN (should trigger _i_bad)
++test_nan = np.array([0.0, np.nan, 0.5])
++result_nan = cmap(test_nan)
++print("NaN test passed")
++
++print("Index value casting test completed successfully!")
+diff --git a/test_original_case.py b/test_original_case.py
+new file mode 100644
+index 0000000000..8fd6254709
+--- /dev/null
++++ b/test_original_case.py
+@@ -0,0 +1,10 @@
++import warnings
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Enable all warnings
++warnings.filterwarnings('always')
++
++print("Testing original case from PR...")
++plt.get_cmap()(np.empty((0, ), dtype=np.uint8))
++print("Original case completed without warnings.")

@@ -1,0 +1,281 @@
+diff --git a/seaborn/_stats/regression.py b/seaborn/_stats/regression.py
+index 7b7ddc8d..58942f2a 100644
+--- a/seaborn/_stats/regression.py
++++ b/seaborn/_stats/regression.py
+@@ -23,16 +23,21 @@ class PolyFit(Stat):
+ 
+         x = data["x"]
+         y = data["y"]
+-        if x.nunique() <= self.order:
+-            # TODO warn?
+-            xx = yy = []
+-        else:
+-            p = np.polyfit(x, y, self.order)
+-            xx = np.linspace(x.min(), x.max(), self.gridsize)
++        
++        # Remove rows with missing data
++        mask = pd.notna(x) & pd.notna(y)
++        x_clean = x[mask]
++        y_clean = y[mask]
++        
++        # Initialize default empty values
++        xx = yy = []
++        
++        if len(x_clean) > self.order and x_clean.nunique() > self.order:
++            p = np.polyfit(x_clean, y_clean, self.order)
++            xx = np.linspace(x_clean.min(), x_clean.max(), self.gridsize)
+             yy = np.polyval(p, xx)
+ 
+         return pd.DataFrame(dict(x=xx, y=yy))
+-
+     # TODO we should have a way of identifying the method that will be applied
+     # and then only define __call__ on a base-class of stats with this pattern
+ 
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 00000000..e78750dc
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,49 @@
++# Test the exact scenario from the PR description
++import pandas as pd
++import numpy as np
++from seaborn._stats.regression import PolyFit
++
++def test_original_issue():
++    print("Testing the exact scenario from the PR description...")
++    
++    # Create the data as it would appear in the PolyFit._fit_predict method
++    # This simulates: so.Plot([1, 2, 3, None, 4], [1, 2, 3, 4, 5])
++    data = pd.DataFrame({
++        'x': pd.Series([1, 2, 3, None, 4]),
++        'y': pd.Series([1, 2, 3, 4, 5])
++    })
++    
++    print("Original data:")
++    print(data)
++    print()
++    
++    # Test with the old approach (what would have failed)
++    print("Testing what the old code would have done:")
++    try:
++        x = data["x"]
++        y = data["y"]
++        # This is what the old code did - directly pass to polyfit
++        p = np.polyfit(x, y, 2)  # This should fail
++        print("   ✗ Old approach should have failed but didn't!")
++    except Exception as e:
++        print(f"   ✓ Old approach correctly fails: {type(e).__name__}")
++    
++    # Test with our new approach
++    print("\nTesting our new approach:")
++    try:
++        polyfit = PolyFit(order=2)
++        result = polyfit._fit_predict(data)
++        print(f"   ✓ New approach succeeds! Result shape: {result.shape}")
++        print(f"   Generated {len(result)} points for the polynomial curve")
++        
++        # Show some sample points
++        if len(result) > 0:
++            print("   Sample points from the fitted curve:")
++            print(f"   First point: x={result.iloc[0]['x']:.3f}, y={result.iloc[0]['y']:.3f}")
++            print(f"   Last point: x={result.iloc[-1]['x']:.3f}, y={result.iloc[-1]['y']:.3f}")
++        
++    except Exception as e:
++        print(f"   ✗ New approach failed: {type(e).__name__}: {e}")
++
++if __name__ == "__main__":
++    test_original_issue()
+diff --git a/test_polyfit_comprehensive.py b/test_polyfit_comprehensive.py
+new file mode 100644
+index 00000000..1cf775a3
+--- /dev/null
++++ b/test_polyfit_comprehensive.py
+@@ -0,0 +1,37 @@
++import seaborn.objects as so
++import pandas as pd
++import numpy as np
++
++def test_case(name, x_data, y_data):
++    print(f"\nTesting {name}:")
++    try:
++        plot = so.Plot(x_data, y_data).add(so.Line(), so.PolyFit())
++        result = plot.plot()
++        print(f"  ✓ Success - no error occurred")
++        return True
++    except Exception as e:
++        print(f"  ✗ Error: {type(e).__name__}: {e}")
++        return False
++
++# Test cases
++print("Testing PolyFit robustness to missing data...")
++
++# Original failing case
++test_case("Original case with None", [1, 2, 3, None, 4], [1, 2, 3, 4, 5])
++
++# Test with NaN
++test_case("Case with NaN", [1, 2, 3, np.nan, 4], [1, 2, 3, 4, 5])
++
++# Test with missing y values
++test_case("Missing y values", [1, 2, 3, 4, 5], [1, 2, None, 4, 5])
++
++# Test with both x and y missing
++test_case("Both x and y missing", [1, None, 3, 4, 5], [1, 2, None, 4, 5])
++
++# Test with all valid data (should work)
++test_case("All valid data", [1, 2, 3, 4, 5], [1, 2, 3, 4, 5])
++
++# Test with insufficient data after filtering
++test_case("Insufficient data after filtering", [1, None, None], [1, None, None])
++
++print("\nAll tests completed!")
+diff --git a/test_polyfit_direct.py b/test_polyfit_direct.py
+new file mode 100644
+index 00000000..fd76eee1
+--- /dev/null
++++ b/test_polyfit_direct.py
+@@ -0,0 +1,63 @@
++import pandas as pd
++import numpy as np
++from seaborn._stats.regression import PolyFit
++
++def test_polyfit_direct():
++    polyfit = PolyFit(order=2)
++    
++    print("Testing PolyFit._fit_predict directly...")
++    
++    # Test case 1: Original failing case with None
++    print("\n1. Testing with None values:")
++    data1 = pd.DataFrame({
++        'x': pd.Series([1, 2, 3, None, 4]),
++        'y': pd.Series([1, 2, 3, 4, 5])
++    })
++    try:
++        result1 = polyfit._fit_predict(data1)
++        print(f"   ✓ Success! Result shape: {result1.shape}")
++        print(f"   Result has {len(result1)} points")
++    except Exception as e:
++        print(f"   ✗ Error: {type(e).__name__}: {e}")
++    
++    # Test case 2: With NaN values
++    print("\n2. Testing with NaN values:")
++    data2 = pd.DataFrame({
++        'x': pd.Series([1, 2, 3, np.nan, 4]),
++        'y': pd.Series([1, 2, 3, 4, 5])
++    })
++    try:
++        result2 = polyfit._fit_predict(data2)
++        print(f"   ✓ Success! Result shape: {result2.shape}")
++        print(f"   Result has {len(result2)} points")
++    except Exception as e:
++        print(f"   ✗ Error: {type(e).__name__}: {e}")
++    
++    # Test case 3: All valid data
++    print("\n3. Testing with all valid data:")
++    data3 = pd.DataFrame({
++        'x': pd.Series([1, 2, 3, 4, 5]),
++        'y': pd.Series([1, 2, 3, 4, 5])
++    })
++    try:
++        result3 = polyfit._fit_predict(data3)
++        print(f"   ✓ Success! Result shape: {result3.shape}")
++        print(f"   Result has {len(result3)} points")
++    except Exception as e:
++        print(f"   ✗ Error: {type(e).__name__}: {e}")
++    
++    # Test case 4: Insufficient data after filtering
++    print("\n4. Testing with insufficient data:")
++    data4 = pd.DataFrame({
++        'x': pd.Series([1, None, None]),
++        'y': pd.Series([1, None, None])
++    })
++    try:
++        result4 = polyfit._fit_predict(data4)
++        print(f"   ✓ Success! Result shape: {result4.shape}")
++        print(f"   Result has {len(result4)} points (should be 0)")
++    except Exception as e:
++        print(f"   ✗ Error: {type(e).__name__}: {e}")
++
++if __name__ == "__main__":
++    test_polyfit_direct()
+diff --git a/test_polyfit_edge_cases.py b/test_polyfit_edge_cases.py
+new file mode 100644
+index 00000000..e51ab997
+--- /dev/null
++++ b/test_polyfit_edge_cases.py
+@@ -0,0 +1,59 @@
++import pandas as pd
++import numpy as np
++from seaborn._stats.regression import PolyFit
++
++def test_edge_cases():
++    polyfit = PolyFit(order=2)
++    
++    print("Testing edge cases...")
++    
++    # Test case 1: All missing data
++    print("\n1. All missing data:")
++    data1 = pd.DataFrame({
++        'x': pd.Series([None, None, None]),
++        'y': pd.Series([None, None, None])
++    })
++    try:
++        result1 = polyfit._fit_predict(data1)
++        print(f"   ✓ Success! Result has {len(result1)} points (should be 0)")
++    except Exception as e:
++        print(f"   ✗ Error: {type(e).__name__}: {e}")
++    
++    # Test case 2: Only one valid point (insufficient for order=2)
++    print("\n2. Only one valid point:")
++    data2 = pd.DataFrame({
++        'x': pd.Series([1, None, None]),
++        'y': pd.Series([1, None, None])
++    })
++    try:
++        result2 = polyfit._fit_predict(data2)
++        print(f"   ✓ Success! Result has {len(result2)} points (should be 0)")
++    except Exception as e:
++        print(f"   ✗ Error: {type(e).__name__}: {e}")
++    
++    # Test case 3: Exactly enough points for the polynomial order
++    print("\n3. Exactly enough points (3 points for order=2):")
++    data3 = pd.DataFrame({
++        'x': pd.Series([1, 2, 3, None, None]),
++        'y': pd.Series([1, 4, 9, None, None])
++    })
++    try:
++        result3 = polyfit._fit_predict(data3)
++        print(f"   ✓ Success! Result has {len(result3)} points")
++    except Exception as e:
++        print(f"   ✗ Error: {type(e).__name__}: {e}")
++    
++    # Test case 4: Mixed None and NaN
++    print("\n4. Mixed None and NaN:")
++    data4 = pd.DataFrame({
++        'x': pd.Series([1, 2, None, np.nan, 5]),
++        'y': pd.Series([1, 4, None, 16, 25])
++    })
++    try:
++        result4 = polyfit._fit_predict(data4)
++        print(f"   ✓ Success! Result has {len(result4)} points")
++    except Exception as e:
++        print(f"   ✗ Error: {type(e).__name__}: {e}")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_polyfit_issue.py b/test_polyfit_issue.py
+new file mode 100644
+index 00000000..8da19853
+--- /dev/null
++++ b/test_polyfit_issue.py
+@@ -0,0 +1,10 @@
++import seaborn.objects as so
++
++# This should reproduce the issue described in the PR
++try:
++    plot = so.Plot([1, 2, 3, None, 4], [1, 2, 3, 4, 5]).add(so.Line(), so.PolyFit())
++    # Force the plot to be computed
++    result = plot.plot()
++    print("No error occurred - this is unexpected!")
++except Exception as e:
++    print(f"Error reproduced: {type(e).__name__}: {e}")

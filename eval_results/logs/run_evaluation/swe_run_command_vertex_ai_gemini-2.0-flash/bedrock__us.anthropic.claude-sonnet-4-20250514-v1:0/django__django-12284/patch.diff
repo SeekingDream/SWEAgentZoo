@@ -1,0 +1,365 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..55b2cfa1eb
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,88 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Test case 1: Original issue - inherited choices
++class A(models.Model):
++    foo_choice = [("A", "output1"), ("B", "output2")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class B(A):
++    foo_choice = [("A", "output1"), ("B", "output2"), ("C", "output3")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 2: Regular model without inheritance
++class C(models.Model):
++    status_choices = [("ACTIVE", "Active"), ("INACTIVE", "Inactive")]
++    status = models.CharField(max_length=10, choices=status_choices)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 3: Multiple inheritance levels with abstract models
++class BaseModel(models.Model):
++    type_choices = [("TYPE1", "Type 1"), ("TYPE2", "Type 2")]
++    type_field = models.CharField(max_length=10, choices=type_choices)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class ExtendedModel(BaseModel):
++    type_choices = [("TYPE1", "Type 1"), ("TYPE2", "Type 2"), ("TYPE3", "Type 3")]
++    type_field = models.CharField(max_length=10, choices=type_choices)
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Test Case 1: Inherited choices ===")
++b_instance = B(field_foo="C")
++print(f"B with 'C': {b_instance.get_field_foo_display()} (expected: output3)")
++
++b_instance_a = B(field_foo="A")
++print(f"B with 'A': {b_instance_a.get_field_foo_display()} (expected: output1)")
++
++print("\n=== Test Case 2: Regular model ===")
++c_instance = C(status="ACTIVE")
++print(f"C with 'ACTIVE': {c_instance.get_status_display()} (expected: Active)")
++
++print("\n=== Test Case 3: Multiple inheritance levels ===")
++ext_instance = ExtendedModel(type_field="TYPE3")
++print(f"ExtendedModel with 'TYPE3': {ext_instance.get_type_field_display()} (expected: Type 3)")
++
++ext_instance_1 = ExtendedModel(type_field="TYPE1")
++print(f"ExtendedModel with 'TYPE1': {ext_instance_1.get_type_field_display()} (expected: Type 1)")
++
++print("\n=== Test Case 4: Invalid choice ===")
++b_invalid = B(field_foo="INVALID")
++print(f"B with 'INVALID': {b_invalid.get_field_foo_display()} (expected: INVALID)")
++
++print("\nAll tests completed!")
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index 8ea6c05ef9..2b3831d7da 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -944,8 +944,11 @@ class Model(metaclass=ModelBase):
+     delete.alters_data = True
+ 
+     def _get_FIELD_display(self, field):
+-        value = getattr(self, field.attname)
+-        choices_dict = dict(make_hashable(field.flatchoices))
++        # Get the field from the current model, not the bound field
++        # This ensures inherited models use their own field definitions
++        current_field = self._meta.get_field(field.name)
++        value = getattr(self, current_field.attname)
++        choices_dict = dict(make_hashable(current_field.flatchoices))
+         # force_str() to coerce lazy strings.
+         return force_str(choices_dict.get(make_hashable(value), value), strings_only=True)
+ 
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..7dc5262366
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,125 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Test existing functionality (similar to Django's own tests)
++class Whiz(models.Model):
++    CHOICES = (
++        (0, 'Other'),
++        ('Group', (
++            (1, 'First'),
++            (2, 'Second'),
++        )),
++        (5, 'translated'),
++    )
++    c = models.IntegerField(choices=CHOICES, null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test inheritance issue
++class BaseModel(models.Model):
++    STATUS_CHOICES = [("A", "Status A"), ("B", "Status B")]
++    status = models.CharField(max_length=10, choices=STATUS_CHOICES)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class ExtendedModel(BaseModel):
++    STATUS_CHOICES = [("A", "Status A"), ("B", "Status B"), ("C", "Status C")]
++    status = models.CharField(max_length=10, choices=STATUS_CHOICES)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test overriding display method
++class CustomDisplay(models.Model):
++    foo_bar = models.IntegerField(choices=[(1, 'foo'), (2, 'bar')])
++    
++    def get_foo_bar_display(self):
++        return 'custom_display'
++    
++    class Meta:
++        app_label = 'test'
++
++def run_tests():
++    print("=== Testing existing functionality ===")
++    
++    # Test nested choices
++    w1 = Whiz(c=1)
++    result = w1.get_c_display()
++    print(f"Nested choice (c=1): {result} (expected: First)")
++    assert result == 'First', f"Expected 'First', got {result}"
++    
++    # Test top level choice
++    w2 = Whiz(c=0)
++    result = w2.get_c_display()
++    print(f"Top level choice (c=0): {result} (expected: Other)")
++    assert result == 'Other', f"Expected 'Other', got {result}"
++    
++    # Test invalid choice
++    w3 = Whiz(c=9)
++    result = w3.get_c_display()
++    print(f"Invalid choice (c=9): {result} (expected: 9)")
++    assert result == 9, f"Expected 9, got {result}"
++    
++    # Test None value
++    w4 = Whiz(c=None)
++    result = w4.get_c_display()
++    print(f"None choice (c=None): {result} (expected: None)")
++    assert result is None, f"Expected None, got {result}"
++    
++    # Test empty string
++    w5 = Whiz(c='')
++    result = w5.get_c_display()
++    print(f"Empty choice (c=''): {result} (expected: '')")
++    assert result == '', f"Expected '', got {result}"
++    
++    print("\n=== Testing inheritance fix ===")
++    
++    # Test inherited choices - the main issue
++    ext1 = ExtendedModel(status="C")
++    result = ext1.get_status_display()
++    print(f"Extended model with 'C': {result} (expected: Status C)")
++    assert result == 'Status C', f"Expected 'Status C', got {result}"
++    
++    # Test that existing choices still work
++    ext2 = ExtendedModel(status="A")
++    result = ext2.get_status_display()
++    print(f"Extended model with 'A': {result} (expected: Status A)")
++    assert result == 'Status A', f"Expected 'Status A', got {result}"
++    
++    print("\n=== Testing custom display method override ===")
++    
++    # Test that custom display methods still work
++    custom = CustomDisplay(foo_bar=1)
++    result = custom.get_foo_bar_display()
++    print(f"Custom display: {result} (expected: custom_display)")
++    assert result == 'custom_display', f"Expected 'custom_display', got {result}"
++    
++    print("\nAll tests passed!")
++
++if __name__ == '__main__':
++    run_tests()
+diff --git a/pr_test.py b/pr_test.py
+new file mode 100644
+index 0000000000..1d9c59c56b
+--- /dev/null
++++ b/pr_test.py
+@@ -0,0 +1,61 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Exact reproduction of the PR description
++class A(models.Model):
++    foo_choice = [("A","output1"),("B","output2")]
++    field_foo = models.CharField(max_length=254,choices=foo_choice)
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class B(A):
++    foo_choice = [("A","output1"),("B","output2"),("C","output3")]
++    field_foo = models.CharField(max_length=254,choices=foo_choice)
++    class Meta:
++        app_label = 'test'
++
++# Test the exact scenario from the PR
++print("=== PR Description Test ===")
++
++# Test value "A" - should work correctly
++b_a = B(field_foo="A")
++result_a = b_a.get_field_foo_display()
++print(f'Value "A": {result_a} (expected: output1)')
++assert result_a == "output1", f"Expected 'output1', got {result_a}"
++
++# Test value "B" - should work correctly  
++b_b = B(field_foo="B")
++result_b = b_b.get_field_foo_display()
++print(f'Value "B": {result_b} (expected: output2)')
++assert result_b == "output2", f"Expected 'output2', got {result_b}"
++
++# Test value "C" - this was the bug, should return "output3" not "C"
++b_c = B(field_foo="C")
++result_c = b_c.get_field_foo_display()
++print(f'Value "C": {result_c} (expected: output3)')
++assert result_c == "output3", f"Expected 'output3', got {result_c}"
++
++print("\nPR issue is FIXED! All assertions passed.")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..9fd37e93b2
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,49 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class A(models.Model):
++    foo_choice = [("A", "output1"), ("B", "output2")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        abstract = True
++        app_label = 'test'
++
++class B(A):
++    foo_choice = [("A", "output1"), ("B", "output2"), ("C", "output3")]
++    field_foo = models.CharField(max_length=254, choices=foo_choice)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue
++b_instance = B(field_foo="C")
++print(f"Value: {b_instance.field_foo}")
++print(f"Display: {b_instance.get_field_foo_display()}")
++print(f"Expected: output3")
++
++# Let's also check the field choices
++print(f"Field choices: {B._meta.get_field('field_foo').choices}")
++print(f"Field flatchoices: {B._meta.get_field('field_foo').flatchoices}")

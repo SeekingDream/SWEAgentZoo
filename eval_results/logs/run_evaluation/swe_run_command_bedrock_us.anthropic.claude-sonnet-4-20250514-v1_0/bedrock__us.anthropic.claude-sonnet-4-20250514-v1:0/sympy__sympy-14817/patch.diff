@@ -1,0 +1,360 @@
+diff --git a/check_pretty_negative.py b/check_pretty_negative.py
+new file mode 100644
+index 0000000000..99956faeb3
+--- /dev/null
++++ b/check_pretty_negative.py
+@@ -0,0 +1,14 @@
++# Let me check if pretty_negative function is available in the same file
++import sympy.printing.pretty.pretty as pretty_module
++
++# Check if pretty_negative is defined
++if hasattr(pretty_module, 'pretty_negative'):
++    print("pretty_negative is available")
++else:
++    print("pretty_negative is not available at module level")
++
++# Let's look for it in the _print_Add method
++import inspect
++source = inspect.getsource(pretty_module.PrettyPrinter._print_Add)
++if 'pretty_negative' in source:
++    print("pretty_negative is defined inside _print_Add")
+diff --git a/debug_matrixsymbol.py b/debug_matrixsymbol.py
+new file mode 100644
+index 0000000000..0ddeaced8d
+--- /dev/null
++++ b/debug_matrixsymbol.py
+@@ -0,0 +1,29 @@
++from sympy import MatrixSymbol
++from sympy.abc import n
++
++# Let's examine the structure of MatrixSymbol
++x = MatrixSymbol('x', n, n)
++y_star = MatrixSymbol('y*', n, n)
++
++print("MatrixSymbol x:")
++print(f"  x = {x}")
++print(f"  x.args = {x.args}")
++print(f"  x.args[0] = {x.args[0]}")
++print(f"  type(x.args[0]) = {type(x.args[0])}")
++
++print("\nMatrixSymbol y*:")
++print(f"  y_star = {y_star}")
++print(f"  y_star.args = {y_star.args}")
++print(f"  y_star.args[0] = {y_star.args[0]}")
++print(f"  type(y_star.args[0]) = {type(y_star.args[0])}")
++
++# Let's also check what happens in MatAdd
++mat_add = x + y_star
++print(f"\nMatAdd:")
++print(f"  mat_add = {mat_add}")
++print(f"  mat_add.args = {mat_add.args}")
++for i, item in enumerate(mat_add.args):
++    print(f"  mat_add.args[{i}] = {item}")
++    print(f"  mat_add.args[{i}].args = {item.args}")
++    print(f"  mat_add.args[{i}].args[0] = {item.args[0]}")
++    print(f"  type(mat_add.args[{i}].args[0]) = {type(item.args[0])}")
+diff --git a/debug_negative_handling.py b/debug_negative_handling.py
+new file mode 100644
+index 0000000000..c7021b43ff
+--- /dev/null
++++ b/debug_negative_handling.py
+@@ -0,0 +1,23 @@
++from sympy import MatrixSymbol, symbols, pprint
++from sympy.abc import n
++from sympy.core.function import _coeff_isneg
++
++x = MatrixSymbol('x', n, n)
++z = MatrixSymbol('z', n, n)
++
++# Let's examine the structure of -z
++neg_z = (-1) * z
++print("neg_z =", neg_z)
++print("neg_z.args =", neg_z.args)
++print("neg_z.is_Mul =", neg_z.is_Mul)
++print("_coeff_isneg(neg_z) =", _coeff_isneg(neg_z))
++
++# Let's see what the MatAdd looks like
++expr = x + neg_z
++print("\nexpr =", expr)
++print("expr.args =", expr.args)
++for i, arg in enumerate(expr.args):
++    print(f"arg[{i}] = {arg}")
++    print(f"  is_Mul = {arg.is_Mul}")
++    if arg.is_Mul:
++        print(f"  _coeff_isneg = {_coeff_isneg(arg)}")
+diff --git a/debug_negative_type.py b/debug_negative_type.py
+new file mode 100644
+index 0000000000..00596dbf39
+--- /dev/null
++++ b/debug_negative_type.py
+@@ -0,0 +1,29 @@
++from sympy import MatrixSymbol, symbols, pprint
++from sympy.abc import n
++
++x = MatrixSymbol('x', n, n)
++z = MatrixSymbol('z', n, n)
++
++# Check different ways to create negative matrices
++neg_z1 = -z
++neg_z2 = (-1) * z
++
++print("neg_z1 = -z")
++print(f"  type: {type(neg_z1)}")
++print(f"  is_Mul: {neg_z1.is_Mul}")
++print(f"  args: {neg_z1.args}")
++
++print("\nneg_z2 = (-1) * z")  
++print(f"  type: {type(neg_z2)}")
++print(f"  is_Mul: {neg_z2.is_Mul}")
++print(f"  args: {neg_z2.args}")
++
++# Check if there are other attributes we can use
++print(f"\nneg_z1 attributes:")
++for attr in ['is_negative', 'is_positive', 'could_extract_minus_sign']:
++    if hasattr(neg_z1, attr):
++        print(f"  {attr}: {getattr(neg_z1, attr)}")
++
++# Let's also check what could_extract_minus_sign does if it exists
++if hasattr(neg_z1, 'could_extract_minus_sign'):
++    print(f"  could_extract_minus_sign(): {neg_z1.could_extract_minus_sign()}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..f4a3cacc56
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,12 @@
++from sympy import MatrixSymbol, pprint
++from sympy.abc import n
++
++# This should cause the error described in the PR
++try:
++    result = MatrixSymbol('x', n, n) + MatrixSymbol('y*', n, n)
++    print("MatAdd created successfully:")
++    print(result)
++    print("\nNow trying to pretty print...")
++    pprint(result)
++except Exception as e:
++    print(f"Error occurred: {type(e).__name__}: {e}")
+diff --git a/sympy/printing/pretty/pretty.py b/sympy/printing/pretty/pretty.py
+index 0545797d5f..263a9cae30 100644
+--- a/sympy/printing/pretty/pretty.py
++++ b/sympy/printing/pretty/pretty.py
+@@ -820,18 +820,50 @@ def _print_BlockMatrix(self, B):
+ 
+     def _print_MatAdd(self, expr):
+         s = None
+-        for item in expr.args:
+-            pform = self._print(item)
++        for i, item in enumerate(expr.args):
+             if s is None:
+-                s = pform     # First element
++                s = self._print(item)     # First element
+             else:
+-                if S(item.args[0]).is_negative:
+-                    s = prettyForm(*stringPict.next(s, ' '))
++                # Check if this term should be printed with a minus sign
++                is_negative = False
++                if item.is_Mul and _coeff_isneg(item):
++                    # Handle scalar multiplication like -2*A
++                    coeff, other = item.as_coeff_mul(rational=False)
++                    pform = self._print(Mul(-coeff, *other, evaluate=False))
++                    is_negative = True
++                elif hasattr(item, "could_extract_minus_sign") and item.could_extract_minus_sign():
++                    # Handle matrix negation like -A
++                    if len(item.args) == 2 and item.args[0] == -1:
++                        pform = self._print(item.args[1])
++                        is_negative = True
++                    else:
++                        pform = self._print(item)
++                else:
+                     pform = self._print(item)
++                
++                if is_negative:
++                    # Add minus sign with proper spacing
++                    if i == 0:
++                        if pform.height() > 1:
++                            pform_neg = "- "
++                        else:
++                            pform_neg = "-"
++                    else:
++                        pform_neg = " - "
++                    
++                    if (pform.binding > prettyForm.NEG or pform.binding == prettyForm.ADD):
++                        
++                        p = stringPict(*pform.parens())
++                    else:
++                        p = pform
++                    
++                    p = stringPict.next(pform_neg, p)
++                    pform = prettyForm(binding=prettyForm.NEG, *p)
++                    s = prettyForm(*stringPict.next(s, pform))
+                 else:
+-                    s = prettyForm(*stringPict.next(s, ' + '))
+-                s = prettyForm(*stringPict.next(s, pform))
+-
++                    s = prettyForm(*stringPict.next(s, " + "))
++                    s = prettyForm(*stringPict.next(s, pform))
++        
+         return s
+ 
+     def _print_MatMul(self, expr):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..c19fd0439c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,38 @@
++from sympy import MatrixSymbol, symbols, pprint
++from sympy.abc import n
++
++print("=== Testing edge cases ===")
++
++# Test various special characters that could cause parsing issues
++matrices = [
++    MatrixSymbol('a*', n, n),
++    MatrixSymbol('b+', n, n), 
++    MatrixSymbol('c-', n, n),
++    MatrixSymbol('d/', n, n),
++    MatrixSymbol('e()', n, n),
++    MatrixSymbol('f[]', n, n),
++    MatrixSymbol('g{}', n, n),
++    MatrixSymbol('h"', n, n),
++    MatrixSymbol("i'", n, n),
++]
++
++base = MatrixSymbol('x', n, n)
++
++for i, mat in enumerate(matrices):
++    print(f"\n--- Test {i+1}: {mat} ---")
++    try:
++        expr = base + mat
++        print(f"Expression: {expr}")
++        print("Pretty print:")
++        pprint(expr)
++        
++        # Also test with negative coefficient
++        expr_neg = base + (-1) * mat
++        print(f"With negative: {expr_neg}")
++        print("Pretty print:")
++        pprint(expr_neg)
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\n=== All edge case tests completed ===")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..33275e3b4c
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,39 @@
++from sympy import MatrixSymbol, symbols, pprint
++from sympy.abc import n
++
++# Test cases
++x = MatrixSymbol('x', n, n)
++y_star = MatrixSymbol('y*', n, n)
++z = MatrixSymbol('z', n, n)
++
++print("=== Test 1: Original failing case ===")
++expr1 = x + y_star
++print("Expression:", expr1)
++print("Pretty print:")
++pprint(expr1)
++
++print("\n=== Test 2: Matrix with negative coefficient ===")
++expr2 = x + (-2) * y_star
++print("Expression:", expr2)
++print("Pretty print:")
++pprint(expr2)
++
++print("\n=== Test 3: Multiple matrices with special characters ===")
++a_star = MatrixSymbol('a*', n, n)
++b_plus = MatrixSymbol('b+', n, n)
++expr3 = x + a_star + b_plus
++print("Expression:", expr3)
++print("Pretty print:")
++pprint(expr3)
++
++print("\n=== Test 4: Negative coefficient first ===")
++expr4 = (-3) * y_star + x
++print("Expression:", expr4)
++print("Pretty print:")
++pprint(expr4)
++
++print("\n=== Test 5: Multiple negative coefficients ===")
++expr5 = x + (-2) * y_star + (-1) * z
++print("Expression:", expr5)
++print("Pretty print:")
++pprint(expr5)
+diff --git a/test_matrix_coeff_extraction.py b/test_matrix_coeff_extraction.py
+new file mode 100644
+index 0000000000..c2dc966ebc
+--- /dev/null
++++ b/test_matrix_coeff_extraction.py
+@@ -0,0 +1,25 @@
++from sympy import MatrixSymbol
++from sympy.abc import n
++
++z = MatrixSymbol('z', n, n)
++neg_z = -z
++
++print("neg_z =", neg_z)
++print("neg_z.args =", neg_z.args)
++
++# Check if as_coeff_mul exists
++if hasattr(neg_z, 'as_coeff_mul'):
++    coeff, other = neg_z.as_coeff_mul()
++    print("as_coeff_mul():", coeff, other)
++
++# Check if we can extract the positive part
++if hasattr(neg_z, 'extract_multiplicatively'):
++    result = neg_z.extract_multiplicatively(-1)
++    print("extract_multiplicatively(-1):", result)
++
++# Try simple negation
++try:
++    pos_part = -neg_z
++    print("-neg_z =", pos_part)
++except:
++    print("Cannot negate neg_z")
+diff --git a/test_matrix_negative.py b/test_matrix_negative.py
+new file mode 100644
+index 0000000000..d76bef1698
+--- /dev/null
++++ b/test_matrix_negative.py
+@@ -0,0 +1,34 @@
++from sympy import MatrixSymbol, symbols, pprint
++from sympy.abc import n
++
++# Test different types of matrix expressions that might be in MatAdd
++x = MatrixSymbol('x', n, n)
++y = MatrixSymbol('y*', n, n)
++a = symbols('a')
++
++# Regular matrix symbols
++expr1 = x + y
++
++# Matrix with scalar coefficient
++expr2 = x + (-2) * y
++
++# Matrix with negative symbol coefficient  
++b = symbols('b', negative=True)
++expr3 = x + b * y
++
++print("expr1 =", expr1)
++print("expr1.args =", expr1.args)
++
++print("\nexpr2 =", expr2)  
++print("expr2.args =", expr2.args)
++for i, arg in enumerate(expr2.args):
++    print(f"  arg[{i}] = {arg}, type = {type(arg)}")
++    if hasattr(arg, 'args'):
++        print(f"    arg[{i}].args = {arg.args}")
++
++print("\nexpr3 =", expr3)
++print("expr3.args =", expr3.args)
++for i, arg in enumerate(expr3.args):
++    print(f"  arg[{i}] = {arg}, type = {type(arg)}")
++    if hasattr(arg, 'args'):
++        print(f"    arg[{i}].args = {arg.args}")

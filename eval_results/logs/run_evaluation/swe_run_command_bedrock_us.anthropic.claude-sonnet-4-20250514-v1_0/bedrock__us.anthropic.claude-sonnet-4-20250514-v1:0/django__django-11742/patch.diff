@@ -1,0 +1,780 @@
+diff --git a/charset_fix.patch b/charset_fix.patch
+new file mode 100644
+index 0000000000..779739e1b6
+--- /dev/null
++++ b/charset_fix.patch
+@@ -0,0 +1,51 @@
++--- a/django/db/models/fields/__init__.py
+++++ b/django/db/models/fields/__init__.py
++@@ -955,6 +955,7 @@ class CharField(Field):
++         return [
++             *super().check(**kwargs),
++             *self._check_max_length_attribute(**kwargs),
+++            *self._check_max_length_choices(**kwargs),
++         ]
++ 
++     def _check_max_length_attribute(self, **kwargs):
++@@ -975,6 +976,32 @@ class CharField(Field):
++         else:
++             return []
++ 
+++    def _check_max_length_choices(self, **kwargs):
+++        if not self.choices or self.max_length is None:
+++            return []
+++        
+++        # Find the longest choice value
+++        longest_choice_length = 0
+++        longest_choice_value = ""
+++        
+++        for choice in self.choices:
+++            if isinstance(choice, (list, tuple)) and len(choice) >= 2:
+++                # Handle (value, display) tuples
+++                choice_value = choice[0]
+++            else:
+++                # Handle grouped choices or malformed choices
+++                continue
+++                
+++            if isinstance(choice_value, str) and len(choice_value) > longest_choice_length:
+++                longest_choice_length = len(choice_value)
+++                longest_choice_value = choice_value
+++        
+++        if longest_choice_length > self.max_length:
+++            return [
+++                checks.Error(
+++                    "'max_length' is too small to fit the longest choice value '%s' (%d characters)." % (
+++                        longest_choice_value, longest_choice_length
+++                    ),
+++                    hint="Increase 'max_length' to at least %d." % longest_choice_length,
+++                    obj=self,
+++                    id='fields.E122',
+++                )
+++            ]
+++        
+++        return []
+++
++     def cast_db_type(self, connection):
++         if self.max_length is None:
++             return connection.ops.cast_char_field_without_max_length
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 9ce46e3f73..34db691b47 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -955,6 +955,7 @@ class CharField(Field):
+         return [
+             *super().check(**kwargs),
+             *self._check_max_length_attribute(**kwargs),
++            *self._check_max_length_choices(**kwargs),
+         ]
+ 
+     def _check_max_length_attribute(self, **kwargs):
+@@ -978,6 +979,48 @@ class CharField(Field):
+         else:
+             return []
+ 
++    def _check_max_length_choices(self, **kwargs):
++        if not self.choices or self.max_length is None:
++            return []
++        
++        # Find the longest choice value
++        longest_choice_length = 0
++        longest_choice_value = ""
++        
++        def check_choice_value(value):
++            nonlocal longest_choice_length, longest_choice_value
++            if isinstance(value, str) and len(value) > longest_choice_length:
++                longest_choice_length = len(value)
++                longest_choice_value = value
++        
++        for choice in self.choices:
++            if isinstance(choice, (list, tuple)) and len(choice) >= 2:
++                choice_value, choice_display = choice[0], choice[1]
++                
++                # Check if this is a grouped choice (value is string, display is list/tuple)
++                if isinstance(choice_display, (list, tuple)):
++                    # This is a grouped choice: ('Group Name', [('val1', 'disp1'), ('val2', 'disp2')])
++                    for sub_choice in choice_display:
++                        if isinstance(sub_choice, (list, tuple)) and len(sub_choice) >= 2:
++                            check_choice_value(sub_choice[0])
++                else:
++                    # This is a regular choice: ('value', 'display')
++                    check_choice_value(choice_value)
++        
++        if longest_choice_length > self.max_length:
++            return [
++                checks.Error(
++                    "'max_length' is too small to fit the longest choice value '%s' (%d characters)." % (
++                        longest_choice_value, longest_choice_length
++                    ),
++                    hint="Increase 'max_length' to at least %d." % longest_choice_length,
++                    obj=self,
++                    id='fields.E122',
++                )
++            ]
++        
++        return []
++
+     def cast_db_type(self, connection):
+         if self.max_length is None:
+             return connection.ops.cast_char_field_without_max_length
+diff --git a/fix_charfield.py b/fix_charfield.py
+new file mode 100644
+index 0000000000..b064b38501
+--- /dev/null
++++ b/fix_charfield.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++
++# Read the original file with UTF-8 encoding
++with open('django/db/models/fields/__init__.py', 'r', encoding='utf-8') as f:
++    content = f.read()
++
++# Find the CharField check method and add the new validation call
++old_check_method = '''    def check(self, **kwargs):
++        return [
++            *super().check(**kwargs),
++            *self._check_max_length_attribute(**kwargs),
++        ]'''
++
++new_check_method = '''    def check(self, **kwargs):
++        return [
++            *super().check(**kwargs),
++            *self._check_max_length_attribute(**kwargs),
++            *self._check_max_length_choices(**kwargs),
++        ]'''
++
++content = content.replace(old_check_method, new_check_method)
++
++# Add the new validation method after _check_max_length_attribute
++insertion_point = '''        else:
++            return []
++
++    def cast_db_type(self, connection):'''
++
++new_method = '''        else:
++            return []
++
++    def _check_max_length_choices(self, **kwargs):
++        if not self.choices or self.max_length is None:
++            return []
++        
++        # Find the longest choice value
++        longest_choice_length = 0
++        longest_choice_value = ""
++        
++        for choice in self.choices:
++            if isinstance(choice, (list, tuple)) and len(choice) >= 2:
++                # Handle (value, display) tuples
++                choice_value = choice[0]
++            else:
++                # Handle grouped choices or malformed choices
++                continue
++                
++            if isinstance(choice_value, str) and len(choice_value) > longest_choice_length:
++                longest_choice_length = len(choice_value)
++                longest_choice_value = choice_value
++        
++        if longest_choice_length > self.max_length:
++            return [
++                checks.Error(
++                    "'max_length' is too small to fit the longest choice value '%s' (%d characters)." % (
++                        longest_choice_value, longest_choice_length
++                    ),
++                    hint="Increase 'max_length' to at least %d." % longest_choice_length,
++                    obj=self,
++                    id='fields.E122',
++                )
++            ]
++        
++        return []
++
++    def cast_db_type(self, connection):'''
++
++content = content.replace(insertion_point, new_method)
++
++# Write the modified content back with UTF-8 encoding
++with open('django/db/models/fields/__init__.py', 'w', encoding='utf-8') as f:
++    f.write(content)
++
++print("CharField validation fix applied successfully!")
+diff --git a/fix_grouped_choices.py b/fix_grouped_choices.py
+new file mode 100644
+index 0000000000..782c61c949
+--- /dev/null
++++ b/fix_grouped_choices.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python3
++
++# Read the original file with UTF-8 encoding
++with open('django/db/models/fields/__init__.py', 'r', encoding='utf-8') as f:
++    content = f.read()
++
++# Find and replace the _check_max_length_choices method with improved version
++old_method = '''    def _check_max_length_choices(self, **kwargs):
++        if not self.choices or self.max_length is None:
++            return []
++        
++        # Find the longest choice value
++        longest_choice_length = 0
++        longest_choice_value = ""
++        
++        for choice in self.choices:
++            if isinstance(choice, (list, tuple)) and len(choice) >= 2:
++                # Handle (value, display) tuples
++                choice_value = choice[0]
++            else:
++                # Handle grouped choices or malformed choices
++                continue
++                
++            if isinstance(choice_value, str) and len(choice_value) > longest_choice_length:
++                longest_choice_length = len(choice_value)
++                longest_choice_value = choice_value
++        
++        if longest_choice_length > self.max_length:
++            return [
++                checks.Error(
++                    "'max_length' is too small to fit the longest choice value '%s' (%d characters)." % (
++                        longest_choice_value, longest_choice_length
++                    ),
++                    hint="Increase 'max_length' to at least %d." % longest_choice_length,
++                    obj=self,
++                    id='fields.E122',
++                )
++            ]
++        
++        return []'''
++
++new_method = '''    def _check_max_length_choices(self, **kwargs):
++        if not self.choices or self.max_length is None:
++            return []
++        
++        # Find the longest choice value
++        longest_choice_length = 0
++        longest_choice_value = ""
++        
++        def check_choice_value(value):
++            nonlocal longest_choice_length, longest_choice_value
++            if isinstance(value, str) and len(value) > longest_choice_length:
++                longest_choice_length = len(value)
++                longest_choice_value = value
++        
++        for choice in self.choices:
++            if isinstance(choice, (list, tuple)) and len(choice) >= 2:
++                choice_value, choice_display = choice[0], choice[1]
++                
++                # Check if this is a grouped choice (value is string, display is list/tuple)
++                if isinstance(choice_display, (list, tuple)):
++                    # This is a grouped choice: ('Group Name', [('val1', 'disp1'), ('val2', 'disp2')])
++                    for sub_choice in choice_display:
++                        if isinstance(sub_choice, (list, tuple)) and len(sub_choice) >= 2:
++                            check_choice_value(sub_choice[0])
++                else:
++                    # This is a regular choice: ('value', 'display')
++                    check_choice_value(choice_value)
++        
++        if longest_choice_length > self.max_length:
++            return [
++                checks.Error(
++                    "'max_length' is too small to fit the longest choice value '%s' (%d characters)." % (
++                        longest_choice_value, longest_choice_length
++                    ),
++                    hint="Increase 'max_length' to at least %d." % longest_choice_length,
++                    obj=self,
++                    id='fields.E122',
++                )
++            ]
++        
++        return []'''
++
++content = content.replace(old_method, new_method)
++
++# Write the modified content back with UTF-8 encoding
++with open('django/db/models/fields/__init__.py', 'w', encoding='utf-8') as f:
++    f.write(content)
++
++print("Grouped choices validation fix applied successfully!")
+diff --git a/test_comprehensive_max_length_choices.py b/test_comprehensive_max_length_choices.py
+new file mode 100644
+index 0000000000..3db087d65c
+--- /dev/null
++++ b/test_comprehensive_max_length_choices.py
+@@ -0,0 +1,145 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import checks
++
++def test_field_from_model(name, model_class, field_name, expected_errors=0):
++    print(f"\n=== Testing {name} ===")
++    field = model_class._meta.get_field(field_name)
++    print(f"Field: {field}")
++    if hasattr(field, 'max_length'):
++        print(f"Max length: {field.max_length}")
++    if hasattr(field, 'choices'):
++        print(f"Choices: {field.choices}")
++    
++    errors = field.check()
++    print(f"Errors found: {len(errors)}")
++    for error in errors:
++        print(f"  {error}")
++    
++    if len(errors) == expected_errors:
++        print(f"PASS: Expected {expected_errors} errors, got {len(errors)}")
++    else:
++        print(f"FAIL: Expected {expected_errors} errors, got {len(errors)}")
++    
++    return len(errors) == expected_errors
++
++# Test case models
++class TestModel1(models.Model):
++    # CharField with max_length smaller than longest choice (should error)
++    status = models.CharField(
++        max_length=5,
++        choices=[
++            ('short', 'Short'),
++            ('very_long_choice', 'Very Long Choice'),
++            ('medium', 'Medium'),
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModel2(models.Model):
++    # CharField with sufficient max_length (should pass)
++    status = models.CharField(
++        max_length=20,
++        choices=[
++            ('short', 'Short'),
++            ('medium_choice', 'Medium Choice'),
++            ('long', 'Long'),
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModel3(models.Model):
++    # CharField with no choices (should pass)
++    status = models.CharField(max_length=10)
++    class Meta:
++        app_label = 'test'
++
++class TestModel4(models.Model):
++    # CharField with empty choices (should pass)
++    status = models.CharField(max_length=10, choices=[])
++    class Meta:
++        app_label = 'test'
++
++class TestModel5(models.Model):
++    # CharField with no max_length (should error for missing max_length)
++    status = models.CharField(
++        choices=[
++            ('short', 'Short'),
++            ('long_choice', 'Long Choice'),
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModel6(models.Model):
++    # TextField with choices (should pass - TextField doesn't have max_length validation)
++    description = models.TextField(
++        choices=[
++            ('short', 'Short'),
++            ('very_very_long_choice_that_would_fail_for_charfield', 'Very Long Choice'),
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModel7(models.Model):
++    # CharField with exact max_length match (should pass)
++    status = models.CharField(
++        max_length=16,  # Exactly the length of 'very_long_choice'
++        choices=[
++            ('short', 'Short'),
++            ('very_long_choice', 'Very Long Choice'),
++            ('medium', 'Medium'),
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++# Run tests
++test_results = []
++
++test_results.append(test_field_from_model("CharField with insufficient max_length", TestModel1, 'status', expected_errors=1))
++test_results.append(test_field_from_model("CharField with sufficient max_length", TestModel2, 'status', expected_errors=0))
++test_results.append(test_field_from_model("CharField with no choices", TestModel3, 'status', expected_errors=0))
++test_results.append(test_field_from_model("CharField with empty choices", TestModel4, 'status', expected_errors=0))
++test_results.append(test_field_from_model("CharField with no max_length", TestModel5, 'status', expected_errors=1))
++test_results.append(test_field_from_model("TextField with choices", TestModel6, 'description', expected_errors=0))
++test_results.append(test_field_from_model("CharField with exact max_length match", TestModel7, 'status', expected_errors=0))
++
++# Summary
++print(f"\n=== SUMMARY ===")
++passed = sum(test_results)
++total = len(test_results)
++print(f"Tests passed: {passed}/{total}")
++
++if passed == total:
++    print("All tests passed!")
++else:
++    print("Some tests failed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..41e48e52ef
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,114 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++def test_field_from_model(name, model_class, field_name, expected_errors=0):
++    print(f"\n=== Testing {name} ===")
++    field = model_class._meta.get_field(field_name)
++    print(f"Field: {field}")
++    if hasattr(field, 'max_length'):
++        print(f"Max length: {field.max_length}")
++    if hasattr(field, 'choices'):
++        print(f"Choices: {field.choices}")
++    
++    errors = field.check()
++    print(f"Errors found: {len(errors)}")
++    for error in errors:
++        print(f"  {error}")
++    
++    if len(errors) == expected_errors:
++        print(f"PASS: Expected {expected_errors} errors, got {len(errors)}")
++    else:
++        print(f"FAIL: Expected {expected_errors} errors, got {len(errors)}")
++    
++    return len(errors) == expected_errors
++
++# Edge case models
++class TestModelGrouped(models.Model):
++    # CharField with grouped choices (should handle correctly)
++    status = models.CharField(
++        max_length=10,
++        choices=[
++            ('Basic', [
++                ('short', 'Short'),
++                ('medium', 'Medium'),
++            ]),
++            ('Advanced', [
++                ('long_choice', 'Long Choice'),
++                ('very_long_choice_that_exceeds_limit', 'Very Long Choice'),
++            ]),
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModelNonString(models.Model):
++    # CharField with non-string choices (should handle correctly)
++    priority = models.CharField(
++        max_length=5,
++        choices=[
++            (1, 'Low'),
++            (2, 'Medium'),
++            (3, 'High'),
++            ('urgent', 'Urgent'),  # This should be checked
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModelMixed(models.Model):
++    # CharField with mixed valid/invalid choices
++    status = models.CharField(
++        max_length=8,
++        choices=[
++            ('ok', 'OK'),
++            ('good', 'Good'),
++            ('excellent', 'Excellent'),  # 9 chars - should trigger error
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++# Run edge case tests
++test_results = []
++
++# Note: Grouped choices might not be handled by our current implementation
++# since we only check (value, display) tuples, not grouped structure
++test_results.append(test_field_from_model("CharField with grouped choices", TestModelGrouped, 'status', expected_errors=0))
++test_results.append(test_field_from_model("CharField with non-string choices", TestModelNonString, 'priority', expected_errors=0))
++test_results.append(test_field_from_model("CharField with mixed length choices", TestModelMixed, 'status', expected_errors=1))
++
++# Summary
++print(f"\n=== EDGE CASE SUMMARY ===")
++passed = sum(test_results)
++total = len(test_results)
++print(f"Tests passed: {passed}/{total}")
++
++if passed == total:
++    print("All edge case tests passed!")
++else:
++    print("Some edge case tests failed!")
+diff --git a/test_edge_cases_fixed.py b/test_edge_cases_fixed.py
+new file mode 100644
+index 0000000000..4a2a348723
+--- /dev/null
++++ b/test_edge_cases_fixed.py
+@@ -0,0 +1,131 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++def test_field_from_model(name, model_class, field_name, expected_errors=0):
++    print(f"\n=== Testing {name} ===")
++    field = model_class._meta.get_field(field_name)
++    print(f"Field: {field}")
++    if hasattr(field, 'max_length'):
++        print(f"Max length: {field.max_length}")
++    if hasattr(field, 'choices'):
++        print(f"Choices: {field.choices}")
++    
++    errors = field.check()
++    print(f"Errors found: {len(errors)}")
++    for error in errors:
++        print(f"  {error}")
++    
++    if len(errors) == expected_errors:
++        print(f"PASS: Expected {expected_errors} errors, got {len(errors)}")
++    else:
++        print(f"FAIL: Expected {expected_errors} errors, got {len(errors)}")
++    
++    return len(errors) == expected_errors
++
++# Edge case models
++class TestModelGroupedValid(models.Model):
++    # CharField with grouped choices that fit within max_length
++    status = models.CharField(
++        max_length=15,
++        choices=[
++            ('Basic', [
++                ('short', 'Short'),
++                ('medium', 'Medium'),
++            ]),
++            ('Advanced', [
++                ('long_choice', 'Long Choice'),
++                ('advanced', 'Advanced'),
++            ]),
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModelGroupedInvalid(models.Model):
++    # CharField with grouped choices that exceed max_length
++    status = models.CharField(
++        max_length=10,
++        choices=[
++            ('Basic', [
++                ('short', 'Short'),
++                ('medium', 'Medium'),
++            ]),
++            ('Advanced', [
++                ('long_choice', 'Long Choice'),
++                ('very_long_choice_that_exceeds_limit', 'Very Long Choice'),
++            ]),
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModelNonString(models.Model):
++    # CharField with non-string choices (should check string ones)
++    priority = models.CharField(
++        max_length=5,
++        choices=[
++            (1, 'Low'),
++            (2, 'Medium'),
++            (3, 'High'),
++            ('urgent', 'Urgent'),  # 6 chars - should trigger error
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++class TestModelMixed(models.Model):
++    # CharField with mixed length choices
++    status = models.CharField(
++        max_length=8,
++        choices=[
++            ('ok', 'OK'),
++            ('good', 'Good'),
++            ('excellent', 'Excellent'),  # 9 chars - should trigger error
++        ]
++    )
++    class Meta:
++        app_label = 'test'
++
++# Run edge case tests
++test_results = []
++
++test_results.append(test_field_from_model("CharField with valid grouped choices", TestModelGroupedValid, 'status', expected_errors=0))
++test_results.append(test_field_from_model("CharField with invalid grouped choices", TestModelGroupedInvalid, 'status', expected_errors=1))
++test_results.append(test_field_from_model("CharField with non-string choices", TestModelNonString, 'priority', expected_errors=1))  # 'urgent' is 6 chars, max_length is 5
++test_results.append(test_field_from_model("CharField with mixed length choices", TestModelMixed, 'status', expected_errors=1))
++
++# Summary
++print(f"\n=== EDGE CASE SUMMARY ===")
++passed = sum(test_results)
++total = len(test_results)
++print(f"Tests passed: {passed}/{total}")
++
++if passed == total:
++    print("All edge case tests passed!")
++else:
++    print("Some edge case tests failed!")
+diff --git a/test_max_length_choices.py b/test_max_length_choices.py
+new file mode 100644
+index 0000000000..bff1575271
+--- /dev/null
++++ b/test_max_length_choices.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import checks
++
++# Test case: CharField with max_length smaller than longest choice
++class TestModel(models.Model):
++    # This should trigger an error - max_length=5 but longest choice is 'very_long_choice' (17 chars)
++    status = models.CharField(
++        max_length=5,
++        choices=[
++            ('short', 'Short'),
++            ('very_long_choice', 'Very Long Choice'),
++            ('medium', 'Medium'),
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the field directly
++field = TestModel._meta.get_field('status')
++print(f"Field: {field}")
++print(f"Max length: {field.max_length}")
++print(f"Choices: {field.choices}")
++
++# Check the longest choice value
++longest_choice = max(choice[0] for choice in field.choices) if field.choices else ""
++print(f"Longest choice value: '{longest_choice}' (length: {len(longest_choice)})")
++
++# Run the field's check method directly
++print("\nRunning field.check()...")
++field_errors = field.check()
++print(f"Field check errors: {len(field_errors)}")
++for error in field_errors:
++    print(f"  {error}")
++
++# Run system checks
++print("\nRunning system checks...")
++errors = checks.run_checks()
++print(f"System check errors: {len(errors)}")
++for error in errors:
++    print(f"  {error}")
++
++if field.max_length and len(longest_choice) > field.max_length:
++    print(f"\nManual check: ERROR - Longest choice ({len(longest_choice)}) exceeds max_length ({field.max_length})")
++else:
++    print("\nManual check: OK - All choices fit within max_length")

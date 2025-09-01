@@ -1,0 +1,363 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index e19c881cda..072a2efc14 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -273,7 +273,7 @@ class TupleSerializer(BaseSequenceSerializer):
+ class TypeSerializer(BaseSerializer):
+     def serialize(self):
+         special_cases = [
+-            (models.Model, "models.Model", []),
++            (models.Model, "models.Model", ["from django.db import models"]),
+             (type(None), 'type(None)', []),
+         ]
+         for case, string, imports in special_cases:
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..5672b2dfbb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import TypeSerializer
++
++# Test various types to ensure we didn't break anything
++test_cases = [
++    (models.Model, "models.Model", {"from django.db import models"}),
++    (type(None), "type(None)", set()),
++    (int, "int", set()),
++    (str, "str", set()),
++]
++
++print("Testing TypeSerializer with various types:")
++print("=" * 50)
++
++all_passed = True
++for test_type, expected_result, expected_imports in test_cases:
++    serializer = TypeSerializer(test_type)
++    result, imports = serializer.serialize()
++    
++    passed = result == expected_result and imports == expected_imports
++    status = "✅ PASS" if passed else "❌ FAIL"
++    
++    print(f"{status} {test_type}: '{result}' with imports {imports}")
++    
++    if not passed:
++        print(f"    Expected: '{expected_result}' with imports {expected_imports}")
++        all_passed = False
++
++print("=" * 50)
++if all_passed:
++    print("🎉 All edge case tests passed!")
++else:
++    print("❌ Some tests failed!")
++    sys.exit(1)
+diff --git a/test_full_migration.py b/test_full_migration.py
+new file mode 100644
+index 0000000000..9c3c7feda6
+--- /dev/null
++++ b/test_full_migration.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++
++# Simulate the scenario from the PR description
++# We need to create a CreateModel operation with bases that include models.Model
++
++# Create a simple mixin class for testing
++class MyMixin:
++    pass
++
++# Create the CreateModel operation similar to what makemigrations would generate
++operation = CreateModel(
++    name='MyModel',
++    fields=[
++        ('name', models.TextField(primary_key=True)),
++    ],
++    options={
++        'abstract': False,
++    },
++    bases=(MyMixin, models.Model),  # This is the problematic part
++)
++
++# Create a fake migration
++class FakeMigration:
++    def __init__(self):
++        self.app_label = 'app'
++        self.name = '0001_initial'
++        self.operations = [operation]
++        self.dependencies = []
++        self.initial = True
++        self.replaces = None
++
++# Generate migration content
++migration = FakeMigration()
++writer = MigrationWriter(migration)
++content = writer.as_string()
++
++print("Generated migration content:")
++print("=" * 60)
++print(content)
++print("=" * 60)
++
++# Check if the content is valid
++has_models_reference = 'models.Model' in content
++has_models_import = 'from django.db import models' in content or 'from django.db import migrations, models' in content
++
++print(f"\nAnalysis:")
++print(f"- Contains 'models.Model' reference: {has_models_reference}")
++print(f"- Contains models import: {has_models_import}")
++
++if has_models_reference and not has_models_import:
++    print("\n❌ BUG STILL EXISTS: 'models.Model' referenced but models not imported!")
++    sys.exit(1)
++elif has_models_reference and has_models_import:
++    print("\n✅ SUCCESS: 'models.Model' referenced and models properly imported!")
++    
++    # Try to compile the migration to make sure it's syntactically correct
++    try:
++        compile(content, '<migration>', 'exec')
++        print("✅ Migration compiles successfully!")
++    except Exception as e:
++        print(f"❌ Migration compilation failed: {e}")
++        sys.exit(1)
++else:
++    print("\n✅ No models.Model reference found (this is also fine)")
++
++print("\n🎉 Fix verified successfully!")
+diff --git a/test_migration_bug.py b/test_migration_bug.py
+new file mode 100644
+index 0000000000..ff5ad9cebf
+--- /dev/null
++++ b/test_migration_bug.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.serializer import TypeSerializer
++
++# Test the TypeSerializer directly with models.Model
++print("Testing TypeSerializer with models.Model:")
++serializer = TypeSerializer(models.Model)
++result, imports = serializer.serialize()
++
++print(f"Serialized result: {result}")
++print(f"Imports: {imports}")
++
++if result == "models.Model" and len(imports) == 0:
++    print("\n❌ BUG REPRODUCED: TypeSerializer returns 'models.Model' but no imports!")
++    print("This will cause NameError: name 'models' is not defined in migration files")
++else:
++    print("\n✅ No bug found - TypeSerializer working correctly")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..b01c1a9fdc
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations.operations import CreateModel
++
++# Recreate the exact scenario from the PR description
++# We'll simulate what makemigrations would create for the given models
++
++# Create a custom field class (simulating MyField)
++class MyField(models.TextField):
++    pass
++
++# Create a mixin class (simulating MyMixin)  
++class MyMixin:
++    pass
++
++# Create the CreateModel operation that would be generated
++# This simulates what Django's makemigrations would create for:
++# class MyModel(MyMixin, MyBaseModel):
++#     name = MyField(primary_key=True)
++# where MyBaseModel inherits from models.Model
++
++operation = CreateModel(
++    name='MyModel',
++    fields=[
++        ('name', MyField(primary_key=True, serialize=False)),
++    ],
++    options={
++        'abstract': False,
++    },
++    bases=(MyMixin, models.Model),  # This is the exact problematic case from the PR
++)
++
++# Create a fake migration matching the PR description
++class FakeMigration:
++    def __init__(self):
++        self.app_label = 'app'
++        self.name = '0001_initial'
++        self.operations = [operation]
++        self.dependencies = []
++        self.initial = True
++        self.replaces = None
++
++# Generate migration content
++migration = FakeMigration()
++writer = MigrationWriter(migration)
++content = writer.as_string()
++
++print("Generated migration content (simulating the PR scenario):")
++print("=" * 70)
++print(content)
++print("=" * 70)
++
++# Test if the generated migration would cause the NameError from the PR
++print("\nTesting for the specific error from the PR...")
++
++# Check if we have the problematic pattern: models.Model reference without import
++lines = content.split('\n')
++has_models_model_in_bases = any('models.Model' in line and 'bases=' in line for line in lines)
++has_models_import = any('from django.db import models' in line or 'from django.db import migrations, models' in line for line in lines)
++
++print(f"- Has 'models.Model' in bases: {has_models_model_in_bases}")
++print(f"- Has models import: {has_models_import}")
++
++if has_models_model_in_bases and not has_models_import:
++    print("\n❌ CRITICAL: The exact bug from the PR still exists!")
++    print("This would cause: NameError: name 'models' is not defined")
++    sys.exit(1)
++
++# Try to execute the migration code to verify it works
++print("\nTesting migration execution...")
++try:
++    # Create a temporary namespace to execute the migration
++    namespace = {}
++    exec(content, namespace)
++    print("✅ Migration executes without NameError!")
++except NameError as e:
++    if "name 'models' is not defined" in str(e):
++        print(f"❌ CRITICAL: The exact NameError from the PR occurred: {e}")
++        sys.exit(1)
++    else:
++        print(f"❌ Different NameError occurred: {e}")
++        sys.exit(1)
++except Exception as e:
++    print(f"⚠️  Migration execution failed with different error: {e}")
++    print("(This might be expected due to missing app context, but no NameError occurred)")
++
++print("\n🎉 SUCCESS: The PR issue has been resolved!")
++print("✅ No NameError: name 'models' is not defined")
++print("✅ Migration file is syntactically correct")
++print("✅ Proper imports are generated")

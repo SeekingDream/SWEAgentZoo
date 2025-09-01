@@ -1,0 +1,328 @@
+diff --git a/debug_dtype.py b/debug_dtype.py
+new file mode 100644
+index 000000000..72116e3ed
+--- /dev/null
++++ b/debug_dtype.py
+@@ -0,0 +1,15 @@
++import pandas as pd
++import numpy as np
++
++# Test DataFrame
++df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++print("DataFrame dtype attribute:", getattr(df, "dtype", None))
++print("DataFrame dtype type:", type(getattr(df, "dtype", None)))
++print("Has 'kind' attribute:", hasattr(getattr(df, "dtype", None), 'kind'))
++print()
++
++# Test numpy array
++arr = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++print("Array dtype attribute:", getattr(arr, "dtype", None))
++print("Array dtype type:", type(getattr(arr, "dtype", None)))
++print("Has 'kind' attribute:", hasattr(getattr(arr, "dtype", None), 'kind'))
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..909a1b785
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,56 @@
++"""
++Final comprehensive test to verify the fix works correctly.
++"""
++from sklearn.utils.validation import check_array
++import pandas as pd
++import numpy as np
++import warnings
++
++def test_all_scenarios():
++    """Test all relevant scenarios"""
++    
++    scenarios = [
++        ("pandas DataFrame (object dtype)", pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object), True),
++        ("pandas DataFrame (float64 dtype)", pd.DataFrame([[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]], dtype=np.float64), False),
++        ("numpy array (object dtype)", np.array([[1, 2, 3], [2, 3, 4]], dtype=object), True),
++        ("numpy array (float64 dtype)", np.array([[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]], dtype=np.float64), False),
++    ]
++    
++    print("=== Final Comprehensive Test ===\n")
++    
++    all_passed = True
++    
++    for name, data, should_warn in scenarios:
++        print("Testing: {}".format(name))
++        
++        with warnings.catch_warnings(record=True) as w:
++            warnings.simplefilter("always")
++            result = check_array(data, warn_on_dtype=True)
++            
++            warning_issued = len(w) > 0
++            
++            if should_warn and warning_issued:
++                print("  PASS: Warning correctly issued")
++                print("    Message: {}".format(w[0].message))
++            elif not should_warn and not warning_issued:
++                print("  PASS: No warning correctly issued")
++            elif should_warn and not warning_issued:
++                print("  FAIL: Warning should have been issued but wasn't")
++                all_passed = False
++            else:  # not should_warn and warning_issued
++                print("  FAIL: Warning was issued but shouldn't have been")
++                print("    Message: {}".format(w[0].message))
++                all_passed = False
++                
++        print("  Result dtype: {}".format(result.dtype))
++        print()
++    
++    if all_passed:
++        print("ALL TESTS PASSED! The fix is working correctly.")
++    else:
++        print("Some tests failed.")
++    
++    return all_passed
++
++if __name__ == "__main__":
++    test_all_scenarios()
+diff --git a/reproduce_exact.py b/reproduce_exact.py
+new file mode 100644
+index 000000000..30217bef3
+--- /dev/null
++++ b/reproduce_exact.py
+@@ -0,0 +1,14 @@
++from sklearn.utils.validation import check_array
++import pandas as pd
++
++# Reproduce exactly as in the PR description
++df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++print("DataFrame info:")
++print(df.info())
++print("DataFrame dtypes:")
++print(df.dtypes)
++print()
++
++print("Calling check_array with warn_on_dtype=True:")
++checked = check_array(df, warn_on_dtype=True)
++print("Done.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..d65a7ffdf
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++from sklearn.utils.validation import check_array
++import pandas as pd
++import numpy as np
++
++print("Testing with pandas DataFrame:")
++df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++print(f"Original DataFrame dtype: {df.dtypes[0]}")
++checked = check_array(df, warn_on_dtype=True)
++print(f"Converted array dtype: {checked.dtype}")
++print()
++
++print("Testing with numpy array for comparison:")
++arr = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++print(f"Original array dtype: {arr.dtype}")
++checked_arr = check_array(arr, warn_on_dtype=True)
++print(f"Converted array dtype: {checked_arr.dtype}")
+diff --git a/sklearn/utils/validation.py b/sklearn/utils/validation.py
+index fe1f7236e..758463622 100644
+--- a/sklearn/utils/validation.py
++++ b/sklearn/utils/validation.py
+@@ -464,7 +464,11 @@ def check_array(array, accept_sparse=False, accept_large_sparse=True,
+     dtype_orig = getattr(array, "dtype", None)
+     if not hasattr(dtype_orig, 'kind'):
+         # not a data type (e.g. a column named dtype in a pandas DataFrame)
+-        dtype_orig = None
++        # Check if this is a DataFrame-like object with values attribute
++        if hasattr(array, 'values'):
++            dtype_orig = getattr(array.values, "dtype", None)
++        else:
++            dtype_orig = None
+ 
+     if dtype_numeric:
+         if dtype_orig is not None and dtype_orig.kind == "O":
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..ed247af01
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,52 @@
++from sklearn.utils.validation import check_array
++import pandas as pd
++import numpy as np
++import warnings
++
++print("=== Testing comprehensive scenarios ===")
++
++# Test 1: DataFrame with object dtype (should warn)
++print("\n1. DataFrame with object dtype:")
++df_obj = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    result = check_array(df_obj, warn_on_dtype=True)
++    if w:
++        print("PASS: Warning issued: {}".format(w[0].message))
++    else:
++        print("FAIL: No warning issued")
++
++# Test 2: DataFrame with float dtype (should not warn)
++print("\n2. DataFrame with float64 dtype:")
++df_float = pd.DataFrame([[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]], dtype=np.float64)
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    result = check_array(df_float, warn_on_dtype=True)
++    if w:
++        print("FAIL: Unexpected warning: {}".format(w[0].message))
++    else:
++        print("PASS: No warning issued (correct)")
++
++# Test 3: Regular numpy array with object dtype (should warn)
++print("\n3. Numpy array with object dtype:")
++arr_obj = np.array([[1, 2, 3], [2, 3, 4]], dtype=object)
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    result = check_array(arr_obj, warn_on_dtype=True)
++    if w:
++        print("PASS: Warning issued: {}".format(w[0].message))
++    else:
++        print("FAIL: No warning issued")
++
++# Test 4: Regular numpy array with float dtype (should not warn)
++print("\n4. Numpy array with float64 dtype:")
++arr_float = np.array([[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]], dtype=np.float64)
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    result = check_array(arr_float, warn_on_dtype=True)
++    if w:
++        print("FAIL: Unexpected warning: {}".format(w[0].message))
++    else:
++        print("PASS: No warning issued (correct)")
++
++print("\n=== All tests completed ===")
+diff --git a/test_mixed_dtypes.py b/test_mixed_dtypes.py
+new file mode 100644
+index 000000000..b7b15d24c
+--- /dev/null
++++ b/test_mixed_dtypes.py
+@@ -0,0 +1,58 @@
++"""
++Test mixed dtype DataFrames to ensure the fix handles edge cases properly.
++"""
++from sklearn.utils.validation import check_array
++import pandas as pd
++import numpy as np
++import warnings
++
++def test_mixed_dtype_dataframe():
++    """Test DataFrame with mixed dtypes"""
++    print("Testing DataFrame with mixed dtypes...")
++    
++    # Create DataFrame with mixed dtypes
++    df = pd.DataFrame({
++        'col1': [1, 2, 3],
++        'col2': ['a', 'b', 'c'],  # object dtype
++        'col3': [1.0, 2.0, 3.0]   # float64 dtype
++    })
++    
++    print(f"DataFrame dtypes:\n{df.dtypes}")
++    print(f"DataFrame values dtype: {df.values.dtype}")
++    
++    # Test with warn_on_dtype=True
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        try:
++            checked = check_array(df, warn_on_dtype=True)
++            if w:
++                print(f"Warning issued: {w[0].message}")
++            else:
++                print("No warning issued")
++            print(f"Converted dtype: {checked.dtype}")
++        except Exception as e:
++            print(f"Exception occurred (expected for mixed types): {e}")
++
++def test_homogeneous_object_dataframe():
++    """Test DataFrame with homogeneous object dtype"""
++    print("\nTesting DataFrame with homogeneous object dtype...")
++    
++    # Create DataFrame where all columns have object dtype but contain numbers
++    df = pd.DataFrame([[1, 2, 3], [4, 5, 6]], dtype=object)
++    
++    print(f"DataFrame dtypes:\n{df.dtypes}")
++    print(f"DataFrame values dtype: {df.values.dtype}")
++    
++    # Test with warn_on_dtype=True
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        checked = check_array(df, warn_on_dtype=True)
++        if w:
++            print(f"Warning issued: {w[0].message}")
++        else:
++            print("No warning issued")
++        print(f"Converted dtype: {checked.dtype}")
++
++if __name__ == "__main__":
++    test_mixed_dtype_dataframe()
++    test_homogeneous_object_dataframe()
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 000000000..1afa1e315
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,58 @@
++"""
++Test script to verify the fix for the PR issue:
++warn_on_dtype with DataFrame should issue a warning when dtype conversion occurs.
++"""
++from sklearn.utils.validation import check_array
++import pandas as pd
++import warnings
++
++def test_pr_issue_fix():
++    """Test the exact scenario from the PR description"""
++    print("Testing the exact PR scenario...")
++    
++    # Create DataFrame exactly as in PR description
++    df = pd.DataFrame([[1, 2, 3], [2, 3, 4]], dtype=object)
++    
++    # Capture warnings
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        checked = check_array(df, warn_on_dtype=True)
++        
++        # Check if warning was issued
++        if w and len(w) > 0:
++            warning = w[0]
++            print(f"SUCCESS: Warning issued as expected")
++            print(f"Warning message: {warning.message}")
++            print(f"Warning category: {warning.category.__name__}")
++            
++            # Verify it's the right type of warning
++            from sklearn.exceptions import DataConversionWarning
++            if warning.category == DataConversionWarning:
++                print("SUCCESS: Correct warning type (DataConversionWarning)")
++            else:
++                print(f"ERROR: Wrong warning type: {warning.category}")
++                
++            # Verify the message content
++            expected_parts = ["object", "float64", "converted"]
++            message_str = str(warning.message)
++            if all(part in message_str for part in expected_parts):
++                print("SUCCESS: Warning message contains expected content")
++            else:
++                print(f"ERROR: Warning message missing expected content: {message_str}")
++                
++        else:
++            print("ERROR: No warning was issued!")
++            return False
++            
++    # Verify the conversion actually happened
++    if checked.dtype == 'float64':
++        print("SUCCESS: Data was converted to float64 as expected")
++    else:
++        print(f"ERROR: Data was not converted to float64, got: {checked.dtype}")
++        return False
++        
++    print("All checks passed!")
++    return True
++
++if __name__ == "__main__":
++    test_pr_issue_fix()

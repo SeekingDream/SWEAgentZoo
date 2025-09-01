@@ -1,0 +1,182 @@
+diff --git a/django/views/debug.py b/django/views/debug.py
+index e6b7d4d821..86b5ebd5d7 100644
+--- a/django/views/debug.py
++++ b/django/views/debug.py
+@@ -84,12 +84,17 @@ class SafeExceptionReporterFilter:
+         """
+         Cleanse an individual setting key/value of sensitive content. If the
+         value is a dictionary, recursively cleanse the keys in that dictionary.
++        If the value is a list or tuple, recursively cleanse each item.
+         """
+         try:
+             if self.hidden_settings.search(key):
+                 cleansed = self.cleansed_substitute
+             elif isinstance(value, dict):
+                 cleansed = {k: self.cleanse_setting(k, v) for k, v in value.items()}
++            elif isinstance(value, (list, tuple)):
++                cleansed = type(value)(
++                    self.cleanse_setting(item if isinstance(item, str) else "", item) for item in value
++                )
+             else:
+                 cleansed = value
+         except TypeError:
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..fd480e7d49
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with edge cases
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        # Test various edge cases
++        EDGE_CASE_SETTINGS = {
++            # Empty containers
++            "empty_list": [],
++            "empty_tuple": (),
++            "empty_dict": {},
++            
++            # Mixed nested structures
++            "mixed": [
++                {"secret": "should_be_hidden"},
++                ("token", "should_be_hidden"),
++                ["api_key", "should_be_hidden"],
++                {
++                    "nested": {
++                        "password": "should_be_hidden",
++                        "normal": "should_be_visible"
++                    }
++                }
++            ],
++            
++            # Tuples (should preserve type)
++            "tuple_test": (
++                {"secret": "hidden"},
++                {"normal": "visible"}
++            ),
++            
++            # Non-sensitive keys
++            "normal_list": [
++                {"foo": "visible"},
++                {"bar": "visible"}
++            ],
++            
++            # Strings and other types (should not be processed as iterables)
++            "string_value": "this_contains_secret_but_should_not_be_processed",
++            "number": 12345,
++            "boolean": True,
++        }
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++print("Testing edge cases:")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nEDGE_CASE_SETTINGS after cleansing:")
++pprint.pprint(safe_settings["EDGE_CASE_SETTINGS"])
++
++# Check that tuple types are preserved
++mixed_value = safe_settings["EDGE_CASE_SETTINGS"]["mixed"]
++tuple_test = safe_settings["EDGE_CASE_SETTINGS"]["tuple_test"]
++
++print(f"\nType preservation check:")
++print(f"mixed[1] type: {type(mixed_value[1])} (should be tuple)")
++print(f"tuple_test type: {type(tuple_test)} (should be tuple)")
++
++# Check for any uncleansed secrets
++def find_secrets(obj, path=""):
++    if isinstance(obj, dict):
++        for k, v in obj.items():
++            current_path = f"{path}.{k}" if path else k
++            if any(sensitive in k.lower() for sensitive in ['secret', 'token', 'password', 'api']) and v != '********************':
++                print(f"UNCLEANSED: {current_path} = {v}")
++            find_secrets(v, current_path)
++    elif isinstance(obj, (list, tuple)):
++        for i, item in enumerate(obj):
++            current_path = f"{path}[{i}]" if path else f"[{i}]"
++            find_secrets(item, current_path)
++
++print(f"\nLooking for uncleansed secrets:")
++find_secrets(safe_settings["EDGE_CASE_SETTINGS"])
++print("Test completed!")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..8dd0263da5
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the settings cleansing issue
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        MY_SETTING = {
++            "foo": "value",
++            "secret": "value",
++            "token": "value",
++            "something": [
++                {"foo": "value"},
++                {"secret": "value"},
++                {"token": "value"},
++            ],
++            "else": [
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++            ]
++        }
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++print("Testing SafeExceptionReporterFilter.get_safe_settings():")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nMY_SETTING after cleansing:")
++pprint.pprint(safe_settings["MY_SETTING"])
++
++print("\nLooking for uncleansed secrets/tokens:")
++def find_secrets(obj, path=""):
++    if isinstance(obj, dict):
++        for k, v in obj.items():
++            current_path = f"{path}.{k}" if path else k
++            if k.lower() in ['secret', 'token'] and v != '********************':
++                print(f"UNCLEANSED: {current_path} = {v}")
++            find_secrets(v, current_path)
++    elif isinstance(obj, (list, tuple)):
++        for i, item in enumerate(obj):
++            current_path = f"{path}[{i}]" if path else f"[{i}]"
++            find_secrets(item, current_path)
++
++find_secrets(safe_settings["MY_SETTING"])

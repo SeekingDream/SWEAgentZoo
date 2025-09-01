@@ -1,0 +1,248 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 000000000..e801d5c8e
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,44 @@
++"""
++Final verification that the numpy array parameter bug is fixed.
++
++Original issue: ValueError when using print_changed_only=True with numpy array parameters
++like LogisticRegressionCV(Cs=np.array([0.1, 1]))
++
++The error was: "ValueError: The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()"
++"""
++
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++print("=== TESTING THE ORIGINAL BUG ===")
++print("Before fix: This would raise ValueError")
++print("After fix: This should work correctly")
++print()
++
++sklearn.set_config(print_changed_only=True)
++
++# Original failing case
++print("Original failing case:")
++result = LogisticRegressionCV(Cs=np.array([0.1, 1]))
++print(result)
++print("SUCCESS: No ValueError raised!")
++print()
++
++# Additional test cases
++print("Additional test cases:")
++print("1. Different array sizes:")
++print(LogisticRegressionCV(Cs=np.array([0.01, 0.1, 1, 10, 100])))
++
++print("2. Single element array:")
++print(LogisticRegressionCV(Cs=np.array([1.0])))
++
++print("3. Mixed parameters:")
++print(LogisticRegressionCV(Cs=np.array([0.1, 1]), cv=5, max_iter=200))
++
++print("4. Regular list (should still work):")
++print(LogisticRegressionCV(Cs=[0.1, 1]))
++
++print()
++print("=== ALL TESTS PASSED ===")
++print("The bug has been successfully fixed!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..fa695ad8e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,6 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++sklearn.set_config(print_changed_only=True)
++print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
+diff --git a/sklearn/utils/_pprint.py b/sklearn/utils/_pprint.py
+index b8686dba5..d493fc21a 100644
+--- a/sklearn/utils/_pprint.py
++++ b/sklearn/utils/_pprint.py
+@@ -65,6 +65,7 @@ BaseEstimator.__repr__ for pretty-printing estimators"""
+ 
+ from inspect import signature
+ import pprint
++import numpy as np
+ from collections import OrderedDict
+ 
+ from ..base import BaseEstimator
+@@ -84,6 +85,20 @@ class KeyValTupleParam(KeyValTuple):
+     pass
+ 
+ 
++def _safe_compare(a, b):
++    """Safely compare two values that might be numpy arrays."""
++    try:
++        # For numpy arrays, use array_equal which returns a single boolean
++        if hasattr(a, "shape") or hasattr(b, "shape"):
++            return not np.array_equal(a, b)
++        else:
++            return a != b
++    except (ValueError, TypeError):
++        # Fallback for cases where comparison fails
++        return True
++
++
++
+ def _changed_params(estimator):
+     """Return dict (param_name: value) of parameters that were given to
+     estimator with non-default values."""
+@@ -95,7 +110,7 @@ def _changed_params(estimator):
+     init_params = signature(init_func).parameters
+     init_params = {name: param.default for name, param in init_params.items()}
+     for k, v in params.items():
+-        if (v != init_params[k] and
++        if (_safe_compare(v, init_params[k]) and
+                 not (is_scalar_nan(init_params[k]) and is_scalar_nan(v))):
+             filtered_params[k] = v
+     return filtered_params
+diff --git a/sklearn/utils/tests/test_pprint.py b/sklearn/utils/tests/test_pprint.py
+index 4c85d7980..7187210a3 100644
+--- a/sklearn/utils/tests/test_pprint.py
++++ b/sklearn/utils/tests/test_pprint.py
+@@ -472,3 +472,22 @@ def test_builtin_prettyprinter():
+     # Used to be a bug
+ 
+     PrettyPrinter().pprint(LogisticRegression())
++
++def test_numpy_array_parameters():
++    """Test that numpy array parameters work with print_changed_only=True."""
++    import numpy as np
++    from sklearn.linear_model import LogisticRegressionCV
++    from sklearn import config_context
++    
++    # This should not raise a ValueError
++    with config_context(print_changed_only=True):
++        repr_str = repr(LogisticRegressionCV(Cs=np.array([0.1, 1])))
++        assert 'Cs=array([0.1, 1. ])' in repr_str
++        
++        # Test with different array shapes
++        repr_str = repr(LogisticRegressionCV(Cs=np.array([0.1, 1, 10])))
++        assert 'Cs=array([ 0.1,  1. , 10. ])' in repr_str
++        
++        # Test with single element array
++        repr_str = repr(LogisticRegressionCV(Cs=np.array([1.0])))
++        assert 'Cs=array([1.])' in repr_str
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..95d7e4f57
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,27 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++# Test the original issue
++sklearn.set_config(print_changed_only=True)
++print("Test 1 - Original issue:")
++print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
++
++# Test with different array types
++print("\nTest 2 - Different array types:")
++print(LogisticRegressionCV(Cs=np.array([0.1, 1, 10])))
++print(LogisticRegressionCV(Cs=np.array([1.0])))
++
++# Test with regular list (should still work)
++print("\nTest 3 - Regular list:")
++print(LogisticRegressionCV(Cs=[0.1, 1]))
++
++# Test with default values (should not show in changed_only mode)
++print("\nTest 4 - Default values:")
++print(LogisticRegressionCV())
++
++# Test with mixed parameters
++print("\nTest 5 - Mixed parameters:")
++print(LogisticRegressionCV(Cs=np.array([0.1, 1]), cv=5, max_iter=200))
++
++print("\nAll tests passed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..34a72db96
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,31 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++sklearn.set_config(print_changed_only=True)
++
++# Test with empty array
++print("Test 1 - Empty array:")
++try:
++    print(LogisticRegressionCV(Cs=np.array([])))
++    print("Empty array test passed")
++except Exception as e:
++    print(f"Empty array test failed: {e}")
++
++# Test with single element array
++print("\nTest 2 - Single element array:")
++try:
++    print(LogisticRegressionCV(Cs=np.array([1.0])))
++    print("Single element array test passed")
++except Exception as e:
++    print(f"Single element array test failed: {e}")
++
++# Test with 2D array
++print("\nTest 3 - 2D array:")
++try:
++    print(LogisticRegressionCV(Cs=np.array([[0.1, 1]])))
++    print("2D array test passed")
++except Exception as e:
++    print(f"2D array test failed: {e}")
++
++print("\nEdge case tests completed!")
+diff --git a/test_normal_mode.py b/test_normal_mode.py
+new file mode 100644
+index 000000000..846f87f66
+--- /dev/null
++++ b/test_normal_mode.py
+@@ -0,0 +1,8 @@
++import sklearn
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV
++
++# Test with print_changed_only=False (default behavior)
++sklearn.set_config(print_changed_only=False)
++print("Test with print_changed_only=False:")
++print(LogisticRegressionCV(Cs=np.array([0.1, 1])))
+diff --git a/test_other_estimators.py b/test_other_estimators.py
+new file mode 100644
+index 000000000..01528c7de
+--- /dev/null
++++ b/test_other_estimators.py
+@@ -0,0 +1,27 @@
++import sklearn
++import numpy as np
++from sklearn.svm import SVC
++from sklearn.ensemble import RandomForestClassifier
++
++sklearn.set_config(print_changed_only=True)
++
++# Test with SVC and gamma parameter as array
++print("Test 1 - SVC with gamma array:")
++try:
++    # Note: SVC doesn't actually accept gamma as array, but let's test the printing mechanism
++    svc = SVC()
++    # Manually set a parameter that could be an array for testing
++    svc.set_params(gamma=np.array([0.1, 1.0]))  # This might not be valid for SVC, but tests our printing
++    print("SVC test completed")
++except Exception as e:
++    print(f"SVC test failed: {e}")
++
++# Test with RandomForestClassifier
++print("\nTest 2 - RandomForestClassifier:")
++try:
++    print(RandomForestClassifier(n_estimators=100))
++    print("RandomForestClassifier test passed")
++except Exception as e:
++    print(f"RandomForestClassifier test failed: {e}")
++
++print("\nOther estimator tests completed!")

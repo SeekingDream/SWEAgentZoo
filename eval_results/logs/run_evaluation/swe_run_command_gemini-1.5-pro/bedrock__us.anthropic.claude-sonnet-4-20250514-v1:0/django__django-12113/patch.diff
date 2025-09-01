@@ -1,0 +1,746 @@
+diff --git a/django/db/backends/sqlite3/creation.py b/django/db/backends/sqlite3/creation.py
+index d97052f52d..f3050903f1 100644
+--- a/django/db/backends/sqlite3/creation.py
++++ b/django/db/backends/sqlite3/creation.py
+@@ -18,6 +18,11 @@ class DatabaseCreation(BaseDatabaseCreation):
+         test_database_name = self.connection.settings_dict['TEST']['NAME'] or ':memory:'
+         if test_database_name == ':memory:':
+             return 'file:memorydb_%s?mode=memory&cache=shared' % self.connection.alias
++        # For persistent test databases, ensure uniqueness by including the alias
++        if test_database_name and not self.is_in_memory_db(test_database_name):
++            # Split the path to insert the alias before the extension
++            root, ext = os.path.splitext(test_database_name)
++            return f"{root}_{self.connection.alias}{ext}"
+         return test_database_name
+ 
+     def _create_test_db(self, verbosity, autoclobber, keepdb=False):
+diff --git a/django/db/backends/sqlite3/creation.py.backup b/django/db/backends/sqlite3/creation.py.backup
+new file mode 100644
+index 0000000000..d97052f52d
+--- /dev/null
++++ b/django/db/backends/sqlite3/creation.py.backup
+@@ -0,0 +1,101 @@
++import os
++import shutil
++import sys
++from pathlib import Path
++
++from django.db.backends.base.creation import BaseDatabaseCreation
++
++
++class DatabaseCreation(BaseDatabaseCreation):
++
++    @staticmethod
++    def is_in_memory_db(database_name):
++        return not isinstance(database_name, Path) and (
++            database_name == ':memory:' or 'mode=memory' in database_name
++        )
++
++    def _get_test_db_name(self):
++        test_database_name = self.connection.settings_dict['TEST']['NAME'] or ':memory:'
++        if test_database_name == ':memory:':
++            return 'file:memorydb_%s?mode=memory&cache=shared' % self.connection.alias
++        return test_database_name
++
++    def _create_test_db(self, verbosity, autoclobber, keepdb=False):
++        test_database_name = self._get_test_db_name()
++
++        if keepdb:
++            return test_database_name
++        if not self.is_in_memory_db(test_database_name):
++            # Erase the old test database
++            if verbosity >= 1:
++                self.log('Destroying old test database for alias %s...' % (
++                    self._get_database_display_str(verbosity, test_database_name),
++                ))
++            if os.access(test_database_name, os.F_OK):
++                if not autoclobber:
++                    confirm = input(
++                        "Type 'yes' if you would like to try deleting the test "
++                        "database '%s', or 'no' to cancel: " % test_database_name
++                    )
++                if autoclobber or confirm == 'yes':
++                    try:
++                        os.remove(test_database_name)
++                    except Exception as e:
++                        self.log('Got an error deleting the old test database: %s' % e)
++                        sys.exit(2)
++                else:
++                    self.log('Tests cancelled.')
++                    sys.exit(1)
++        return test_database_name
++
++    def get_test_db_clone_settings(self, suffix):
++        orig_settings_dict = self.connection.settings_dict
++        source_database_name = orig_settings_dict['NAME']
++        if self.is_in_memory_db(source_database_name):
++            return orig_settings_dict
++        else:
++            root, ext = os.path.splitext(orig_settings_dict['NAME'])
++            return {**orig_settings_dict, 'NAME': '{}_{}.{}'.format(root, suffix, ext)}
++
++    def _clone_test_db(self, suffix, verbosity, keepdb=False):
++        source_database_name = self.connection.settings_dict['NAME']
++        target_database_name = self.get_test_db_clone_settings(suffix)['NAME']
++        # Forking automatically makes a copy of an in-memory database.
++        if not self.is_in_memory_db(source_database_name):
++            # Erase the old test database
++            if os.access(target_database_name, os.F_OK):
++                if keepdb:
++                    return
++                if verbosity >= 1:
++                    self.log('Destroying old test database for alias %s...' % (
++                        self._get_database_display_str(verbosity, target_database_name),
++                    ))
++                try:
++                    os.remove(target_database_name)
++                except Exception as e:
++                    self.log('Got an error deleting the old test database: %s' % e)
++                    sys.exit(2)
++            try:
++                shutil.copy(source_database_name, target_database_name)
++            except Exception as e:
++                self.log('Got an error cloning the test database: %s' % e)
++                sys.exit(2)
++
++    def _destroy_test_db(self, test_database_name, verbosity):
++        if test_database_name and not self.is_in_memory_db(test_database_name):
++            # Remove the SQLite database file
++            os.remove(test_database_name)
++
++    def test_db_signature(self):
++        """
++        Return a tuple that uniquely identifies a test database.
++
++        This takes into account the special cases of ":memory:" and "" for
++        SQLite since the databases will be distinct despite having the same
++        TEST NAME. See https://www.sqlite.org/inmemorydb.html
++        """
++        test_database_name = self._get_test_db_name()
++        sig = [self.connection.settings_dict['NAME']]
++        if self.is_in_memory_db(test_database_name):
++            sig.append(self.connection.alias)
++        return tuple(sig)
+diff --git a/django/db/backends/sqlite3/creation.py.temp b/django/db/backends/sqlite3/creation.py.temp
+new file mode 100644
+index 0000000000..d97052f52d
+--- /dev/null
++++ b/django/db/backends/sqlite3/creation.py.temp
+@@ -0,0 +1,101 @@
++import os
++import shutil
++import sys
++from pathlib import Path
++
++from django.db.backends.base.creation import BaseDatabaseCreation
++
++
++class DatabaseCreation(BaseDatabaseCreation):
++
++    @staticmethod
++    def is_in_memory_db(database_name):
++        return not isinstance(database_name, Path) and (
++            database_name == ':memory:' or 'mode=memory' in database_name
++        )
++
++    def _get_test_db_name(self):
++        test_database_name = self.connection.settings_dict['TEST']['NAME'] or ':memory:'
++        if test_database_name == ':memory:':
++            return 'file:memorydb_%s?mode=memory&cache=shared' % self.connection.alias
++        return test_database_name
++
++    def _create_test_db(self, verbosity, autoclobber, keepdb=False):
++        test_database_name = self._get_test_db_name()
++
++        if keepdb:
++            return test_database_name
++        if not self.is_in_memory_db(test_database_name):
++            # Erase the old test database
++            if verbosity >= 1:
++                self.log('Destroying old test database for alias %s...' % (
++                    self._get_database_display_str(verbosity, test_database_name),
++                ))
++            if os.access(test_database_name, os.F_OK):
++                if not autoclobber:
++                    confirm = input(
++                        "Type 'yes' if you would like to try deleting the test "
++                        "database '%s', or 'no' to cancel: " % test_database_name
++                    )
++                if autoclobber or confirm == 'yes':
++                    try:
++                        os.remove(test_database_name)
++                    except Exception as e:
++                        self.log('Got an error deleting the old test database: %s' % e)
++                        sys.exit(2)
++                else:
++                    self.log('Tests cancelled.')
++                    sys.exit(1)
++        return test_database_name
++
++    def get_test_db_clone_settings(self, suffix):
++        orig_settings_dict = self.connection.settings_dict
++        source_database_name = orig_settings_dict['NAME']
++        if self.is_in_memory_db(source_database_name):
++            return orig_settings_dict
++        else:
++            root, ext = os.path.splitext(orig_settings_dict['NAME'])
++            return {**orig_settings_dict, 'NAME': '{}_{}.{}'.format(root, suffix, ext)}
++
++    def _clone_test_db(self, suffix, verbosity, keepdb=False):
++        source_database_name = self.connection.settings_dict['NAME']
++        target_database_name = self.get_test_db_clone_settings(suffix)['NAME']
++        # Forking automatically makes a copy of an in-memory database.
++        if not self.is_in_memory_db(source_database_name):
++            # Erase the old test database
++            if os.access(target_database_name, os.F_OK):
++                if keepdb:
++                    return
++                if verbosity >= 1:
++                    self.log('Destroying old test database for alias %s...' % (
++                        self._get_database_display_str(verbosity, target_database_name),
++                    ))
++                try:
++                    os.remove(target_database_name)
++                except Exception as e:
++                    self.log('Got an error deleting the old test database: %s' % e)
++                    sys.exit(2)
++            try:
++                shutil.copy(source_database_name, target_database_name)
++            except Exception as e:
++                self.log('Got an error cloning the test database: %s' % e)
++                sys.exit(2)
++
++    def _destroy_test_db(self, test_database_name, verbosity):
++        if test_database_name and not self.is_in_memory_db(test_database_name):
++            # Remove the SQLite database file
++            os.remove(test_database_name)
++
++    def test_db_signature(self):
++        """
++        Return a tuple that uniquely identifies a test database.
++
++        This takes into account the special cases of ":memory:" and "" for
++        SQLite since the databases will be distinct despite having the same
++        TEST NAME. See https://www.sqlite.org/inmemorydb.html
++        """
++        test_database_name = self._get_test_db_name()
++        sig = [self.connection.settings_dict['NAME']]
++        if self.is_in_memory_db(test_database_name):
++            sig.append(self.connection.alias)
++        return tuple(sig)
+diff --git a/final_validation.py b/final_validation.py
+new file mode 100644
+index 0000000000..78887e57e3
+--- /dev/null
++++ b/final_validation.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++import shutil
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++# Test with the original (backup) version first
++print("=== Testing ORIGINAL behavior (before fix) ===")
++
++# Temporarily restore the original file
++shutil.copy('./django/db/backends/sqlite3/creation.py.backup', './django/db/backends/sqlite3/creation.py')
++
++from django.db.backends.sqlite3.creation import DatabaseCreation
++
++# Mock connection class
++class MockConnection:
++    def __init__(self, alias, test_name):
++        self.alias = alias
++        self.settings_dict = {
++            'TEST': {'NAME': test_name}
++        }
++
++# Test the problematic case with original code
++conn1 = MockConnection('default', '/tmp/test_shared.sqlite3')
++conn2 = MockConnection('other', '/tmp/test_shared.sqlite3')
++
++creation1 = DatabaseCreation(conn1)
++creation2 = DatabaseCreation(conn2)
++
++original_name1 = creation1._get_test_db_name()
++original_name2 = creation2._get_test_db_name()
++
++print(f"Original - default: {original_name1}")
++print(f"Original - other: {original_name2}")
++print(f"Original - Same names: {original_name1 == original_name2}")
++
++# Now test with the fixed version
++print("\n=== Testing FIXED behavior (after fix) ===")
++
++# Restore the fixed file
++shutil.copy('./django/db/backends/sqlite3/creation.py.backup', './django/db/backends/sqlite3/creation.py.temp')
++
++# Apply the fix again
++with open('./django/db/backends/sqlite3/creation.py.temp', 'r') as f:
++    content = f.read()
++
++# Replace the _get_test_db_name method with the fixed version
++fixed_method = '''    def _get_test_db_name(self):
++        test_database_name = self.connection.settings_dict['TEST']['NAME'] or ':memory:'
++        if test_database_name == ':memory:':
++            return 'file:memorydb_%s?mode=memory&cache=shared' % self.connection.alias
++        # For persistent test databases, ensure uniqueness by including the alias
++        if test_database_name and not self.is_in_memory_db(test_database_name):
++            # Split the path to insert the alias before the extension
++            root, ext = os.path.splitext(test_database_name)
++            return f"{root}_{self.connection.alias}{ext}"
++        return test_database_name'''
++
++# Find and replace the original method
++import re
++pattern = r'def _get_test_db_name\(self\):.*?return test_database_name'
++content = re.sub(pattern, fixed_method, content, flags=re.DOTALL)
++
++with open('./django/db/backends/sqlite3/creation.py', 'w') as f:
++    f.write(content)
++
++# Reload the module
++import importlib
++import django.db.backends.sqlite3.creation
++importlib.reload(django.db.backends.sqlite3.creation)
++
++from django.db.backends.sqlite3.creation import DatabaseCreation
++
++# Test with fixed code
++creation1_fixed = DatabaseCreation(conn1)
++creation2_fixed = DatabaseCreation(conn2)
++
++fixed_name1 = creation1_fixed._get_test_db_name()
++fixed_name2 = creation2_fixed._get_test_db_name()
++
++print(f"Fixed - default: {fixed_name1}")
++print(f"Fixed - other: {fixed_name2}")
++print(f"Fixed - Same names: {fixed_name1 == fixed_name2}")
++
++print("\n=== Comparison ===")
++print(f"Original had conflict: {original_name1 == original_name2}")
++print(f"Fixed has conflict: {fixed_name1 == fixed_name2}")
++print(f"Fix successful: {(original_name1 == original_name2) and (fixed_name1 != fixed_name2)}")
++
++# Clean up temp file
++os.remove('./django/db/backends/sqlite3/creation.py.temp')
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..043dfe0472
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++# Create temporary directory for test databases
++test_dir = tempfile.mkdtemp()
++print(f"Using test directory: {test_dir}")
++
++# Configure Django settings to reproduce the issue - SAME TEST NAME for both databases
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(test_dir, 'test_shared.sqlite3')  # Same name!
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(test_dir, 'test_shared.sqlite3')  # Same name!
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.sessions',
++        'django.contrib.messages',
++        'django.contrib.staticfiles',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Test the _get_test_db_name method
++from django.db import connections
++
++print("Testing _get_test_db_name() for each database:")
++for alias in ['default', 'other']:
++    connection = connections[alias]
++    test_name = connection.creation._get_test_db_name()
++    print(f"  {alias}: {test_name}")
++
++# Check if they're the same (which would cause the issue)
++default_name = connections['default'].creation._get_test_db_name()
++other_name = connections['other'].creation._get_test_db_name()
++
++if default_name == other_name:
++    print("ERROR: Both databases would use the same test database file!")
++    print("This would cause locking issues when running tests with --keepdb.")
++else:
++    print("OK: Databases use different test database files.")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..a2749afebd
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,125 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++import shutil
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++# Test case 1: Different TEST['NAME'] values (should work as before)
++print("=== Test Case 1: Different TEST['NAME'] values ===")
++test_dir1 = tempfile.mkdtemp()
++
++DATABASES1 = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(test_dir1, 'test_default.sqlite3')
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(test_dir1, 'test_other.sqlite3')
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES1,
++    INSTALLED_APPS=['django.contrib.auth', 'django.contrib.contenttypes'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connections
++
++for alias in ['default', 'other']:
++    connection = connections[alias]
++    test_name = connection.creation._get_test_db_name()
++    print(f"  {alias}: {test_name}")
++
++shutil.rmtree(test_dir1)
++
++# Test case 2: :memory: databases (should work as before)
++print("\n=== Test Case 2: :memory: databases ===")
++
++# Reset Django
++from django.conf import settings as django_settings
++django_settings._wrapped = None
++
++DATABASES2 = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': ':memory:'
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': ':memory:'
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES2,
++    INSTALLED_APPS=['django.contrib.auth', 'django.contrib.contenttypes'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connections
++
++for alias in ['default', 'other']:
++    connection = connections[alias]
++    test_name = connection.creation._get_test_db_name()
++    print(f"  {alias}: {test_name}")
++
++# Test case 3: No TEST['NAME'] specified (should use default behavior)
++print("\n=== Test Case 3: No TEST['NAME'] specified ===")
++
++# Reset Django again
++django_settings._wrapped = None
++
++DATABASES3 = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': 'main.sqlite3',
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3', 
++        'NAME': 'other.sqlite3',
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES3,
++    INSTALLED_APPS=['django.contrib.auth', 'django.contrib.contenttypes'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connections
++
++for alias in ['default', 'other']:
++    connection = connections[alias]
++    test_name = connection.creation._get_test_db_name()
++    print(f"  {alias}: {test_name}")
++
++print("\nAll test cases completed!")
+diff --git a/test_fix_validation.py b/test_fix_validation.py
+new file mode 100644
+index 0000000000..ad4039dec3
+--- /dev/null
++++ b/test_fix_validation.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++import shutil
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++# Test the fix directly by importing and testing the method
++from django.db.backends.sqlite3.creation import DatabaseCreation
++
++# Mock connection class for testing
++class MockConnection:
++    def __init__(self, alias, test_name):
++        self.alias = alias
++        self.settings_dict = {
++            'TEST': {'NAME': test_name}
++        }
++
++# Test cases
++print("=== Testing SQLite DatabaseCreation._get_test_db_name() ===")
++
++# Test case 1: Same TEST['NAME'] for different aliases (the main issue)
++print("\n1. Same TEST['NAME'] for different aliases:")
++conn1 = MockConnection('default', '/tmp/test_shared.sqlite3')
++conn2 = MockConnection('other', '/tmp/test_shared.sqlite3')
++
++creation1 = DatabaseCreation(conn1)
++creation2 = DatabaseCreation(conn2)
++
++name1 = creation1._get_test_db_name()
++name2 = creation2._get_test_db_name()
++
++print(f"  default: {name1}")
++print(f"  other: {name2}")
++print(f"  Unique: {name1 != name2}")
++
++# Test case 2: :memory: databases
++print("\n2. :memory: databases:")
++conn3 = MockConnection('default', ':memory:')
++conn4 = MockConnection('other', ':memory:')
++
++creation3 = DatabaseCreation(conn3)
++creation4 = DatabaseCreation(conn4)
++
++name3 = creation3._get_test_db_name()
++name4 = creation4._get_test_db_name()
++
++print(f"  default: {name3}")
++print(f"  other: {name4}")
++print(f"  Unique: {name3 != name4}")
++
++# Test case 3: No TEST['NAME'] (empty string)
++print("\n3. No TEST['NAME'] specified:")
++conn5 = MockConnection('default', '')
++conn6 = MockConnection('other', '')
++
++creation5 = DatabaseCreation(conn5)
++creation6 = DatabaseCreation(conn6)
++
++name5 = creation5._get_test_db_name()
++name6 = creation6._get_test_db_name()
++
++print(f"  default: {name5}")
++print(f"  other: {name6}")
++print(f"  Unique: {name5 != name6}")
++
++# Test case 4: Different TEST['NAME'] values
++print("\n4. Different TEST['NAME'] values:")
++conn7 = MockConnection('default', '/tmp/test_default.sqlite3')
++conn8 = MockConnection('other', '/tmp/test_other.sqlite3')
++
++creation7 = DatabaseCreation(conn7)
++creation8 = DatabaseCreation(conn8)
++
++name7 = creation7._get_test_db_name()
++name8 = creation8._get_test_db_name()
++
++print(f"  default: {name7}")
++print(f"  other: {name8}")
++print(f"  Unique: {name7 != name8}")
++
++print("\n=== Test Results ===")
++print(f"Case 1 (Same TEST['NAME']): {'PASS' if name1 != name2 else 'FAIL'}")
++print(f"Case 2 (:memory:): {'PASS' if name3 != name4 else 'FAIL'}")
++print(f"Case 3 (No TEST['NAME']): {'PASS' if name5 != name6 else 'FAIL'}")
++print(f"Case 4 (Different TEST['NAME']): {'PASS' if name7 != name8 else 'FAIL'}")
+diff --git a/test_multidb_scenario.py b/test_multidb_scenario.py
+new file mode 100644
+index 0000000000..9eeee726ac
+--- /dev/null
++++ b/test_multidb_scenario.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import tempfile
++import shutil
++import sqlite3
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++
++# Create temporary directory for test databases
++test_dir = tempfile.mkdtemp()
++print(f"Using test directory: {test_dir}")
++
++# Configure Django settings exactly like the failing scenario
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(test_dir, 'test_shared.sqlite3')  # Same name!
++        },
++    },
++    'other': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'TEST': {
++            'NAME': os.path.join(test_dir, 'test_shared.sqlite3')  # Same name!
++        },
++    }
++}
++
++settings.configure(
++    DEBUG=True,
++    DATABASES=DATABASES,
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'django.contrib.sessions',
++        'django.contrib.messages',
++        'django.contrib.staticfiles',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connections
++from django.contrib.auth.models import User
++
++print("=== Testing Multi-Database Scenario ===")
++
++# Get the test database names
++default_test_name = connections['default'].creation._get_test_db_name()
++other_test_name = connections['other'].creation._get_test_db_name()
++
++print(f"Default test DB: {default_test_name}")
++print(f"Other test DB: {other_test_name}")
++
++if default_test_name == other_test_name:
++    print("ERROR: Same test database names - would cause locking!")
++    sys.exit(1)
++
++print("SUCCESS: Different test database names - no locking issues!")
++
++# Test that we can actually create connections to both databases
++print("\n=== Testing Database Connections ===")
++
++try:
++    # Create the test databases
++    for alias in ['default', 'other']:
++        connection = connections[alias]
++        test_db_name = connection.creation._get_test_db_name()
++        
++        # Create the database file if it doesn't exist
++        if not os.path.exists(test_db_name):
++            # Create an empty SQLite database
++            conn = sqlite3.connect(test_db_name)
++            conn.execute('CREATE TABLE test_table (id INTEGER PRIMARY KEY)')
++            conn.commit()
++            conn.close()
++            print(f"Created test database: {test_db_name}")
++        
++        # Test that we can connect to it
++        connection.ensure_connection()
++        print(f"Successfully connected to {alias} database")
++        connection.close()
++
++    print("SUCCESS: Both databases can be accessed without locking issues!")
++
++except Exception as e:
++    print(f"ERROR: {e}")
++    sys.exit(1)
++
++finally:
++    # Cleanup
++    shutil.rmtree(test_dir)
++    print(f"Cleaned up test directory: {test_dir}")
++
++print("\n=== All Tests Passed! ===")

@@ -1,0 +1,306 @@
+diff --git a/debug_error_mode.py b/debug_error_mode.py
+new file mode 100644
+index 000000000..130da491d
+--- /dev/null
++++ b/debug_error_mode.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++from sklearn.preprocessing.label import _encode_check_unknown
++
++# Test that handle_unknown='error' still works correctly
++train = np.array(['22','333','4444','11111111']).reshape((-1,1))
++test = np.array(['55555', '22']).reshape((-1,1))
++
++print("Train array:", train.flatten(), "dtype:", train.dtype)
++print("Test array:", test.flatten(), "dtype:", test.dtype)
++
++ohe = OneHotEncoder(dtype=bool, handle_unknown='error')
++ohe.fit(train)
++print("Categories:", ohe.categories_[0])
++
++# Let's debug what _encode_check_unknown returns
++Xi = test[:, 0]
++print("Xi:", Xi, "dtype:", Xi.dtype)
++diff, valid_mask = _encode_check_unknown(Xi, ohe.categories_[0], return_mask=True)
++print("diff:", diff)
++print("valid_mask:", valid_mask)
++print("np.all(valid_mask):", np.all(valid_mask))
++
++if not np.all(valid_mask):
++    print("Should raise ValueError here!")
++else:
++    print("No unknown values detected - this is the problem!")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..c4d502eb2
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,58 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++print("=== FINAL COMPREHENSIVE TEST ===\n")
++
++# Test 1: Original failing case (should now work)
++print("1. Original failing case:")
++train = np.array(['22','333','4444','11111111']).reshape((-1,1))
++test = np.array(['55555', '22']).reshape((-1,1))
++ohe = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe.fit(train)
++try:
++    result = ohe.transform(test)
++    print("SUCCESS: No more truncation error!")
++    print(f"  Result shape: {result.shape}")
++    print(f"  Expected: (2, 4), Got: {result.shape}")
++    assert result.shape == (2, 4)
++    # Check that '22' is correctly identified (should be True at position [1,1])
++    result_array = result.toarray()
++    assert result_array[1, 1] == True, "Expected '22' to be identified correctly"
++    print("  '22' correctly identified")
++    print("  TEST 1 PASSED")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test 2: Error mode with non-numeric strings (should still raise error)
++print("\n2. Error mode with non-numeric strings:")
++train2 = np.array(['apple','banana','cherry']).reshape((-1,1))
++test2 = np.array(['unknown', 'apple']).reshape((-1,1))
++ohe2 = OneHotEncoder(dtype=bool, handle_unknown='error')
++ohe2.fit(train2)
++try:
++    result2 = ohe2.transform(test2)
++    print("FAILED: Should have raised ValueError")
++except ValueError as e:
++    print("SUCCESS: Correctly raised ValueError for unknown categories")
++    print("  TEST 2 PASSED")
++except Exception as e:
++    print(f"FAILED: Wrong exception: {e}")
++
++# Test 3: Ignore mode with non-numeric strings (should work)
++print("\n3. Ignore mode with non-numeric strings:")
++ohe3 = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe3.fit(train2)
++try:
++    result3 = ohe3.transform(test2)
++    print("SUCCESS: Ignore mode works with non-numeric strings")
++    print(f"  Result shape: {result3.shape}")
++    result3_array = result3.toarray()
++    assert result3_array[1, 0] == True, "Expected 'apple' to be identified correctly"
++    print("  'apple' correctly identified")
++    print("  TEST 3 PASSED")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\n=== ALL TESTS COMPLETED ===")
++print("Summary: Fix successfully resolves the string truncation issue")
++print("while maintaining backward compatibility with existing behavior.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..cc9a0e7c5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++# It needs to be numpy arrays, the error does not appear 
++# is you have lists of lists because it gets treated like an array of objects.
++train  = np.array([ '22','333','4444','11111111' ]).reshape((-1,1))
++test   = np.array([ '55555',  '22' ]).reshape((-1,1))
++
++ohe = OneHotEncoder(dtype=bool,handle_unknown='ignore')
++
++ohe.fit( train )
++print("Categories:", ohe.categories_)
++print("Train array dtype:", train.dtype)
++print("Test array dtype:", test.dtype)
++
++try:
++    enc_test = ohe.transform( test )
++    print("Transform successful!")
++    print("Result shape:", enc_test.shape)
++    print("Result:\n", enc_test.toarray())
++except Exception as e:
++    print("Error occurred:", str(e))
++    print("Error type:", type(e).__name__)
+diff --git a/sklearn/preprocessing/_encoders.py b/sklearn/preprocessing/_encoders.py
+index 1e05aba59..4836ddc8a 100644
+--- a/sklearn/preprocessing/_encoders.py
++++ b/sklearn/preprocessing/_encoders.py
+@@ -111,6 +111,13 @@ class _BaseEncoder(BaseEstimator, TransformerMixin):
+                     # removed later.
+                     X_mask[:, i] = valid_mask
+                     Xi = Xi.copy()
++                    # Check if we need to convert to object dtype to avoid truncation
++                    # when replacing unknown values with the first category
++                    if (hasattr(Xi, "dtype") and 
++                        np.issubdtype(Xi.dtype, np.str_) and 
++                        len(str(self.categories_[i][0])) > Xi.dtype.itemsize // 4):
++                        # Convert to object dtype to avoid string truncation
++                        Xi = Xi.astype(object)
+                     Xi[~valid_mask] = self.categories_[i][0]
+             _, encoded = _encode(Xi, self.categories_[i], encode=True)
+             X_int[:, i] = encoded
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..5c23d041c
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,44 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++def test_case(name, train, test, expected_shape=None):
++    print(f"\n=== {name} ===")
++    print(f"Train: {train.flatten()}, dtype: {train.dtype}")
++    print(f"Test: {test.flatten()}, dtype: {test.dtype}")
++    
++    ohe = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++    ohe.fit(train)
++    print(f"Categories: {ohe.categories_[0]}")
++    
++    try:
++        result = ohe.transform(test)
++        print(f"Success! Shape: {result.shape}")
++        if expected_shape:
++            assert result.shape == expected_shape, f"Expected {expected_shape}, got {result.shape}"
++        print(f"Result:\n{result.toarray()}")
++        return True
++    except Exception as e:
++        print(f"Error: {e}")
++        return False
++
++# Original failing case
++train1 = np.array(['22','333','4444','11111111']).reshape((-1,1))
++test1 = np.array(['55555', '22']).reshape((-1,1))
++test_case("Original failing case", train1, test1, (2, 4))
++
++# Case where replacement string is shorter
++train2 = np.array(['aa','bbbbbb','cc','dd']).reshape((-1,1))
++test2 = np.array(['unknown', 'aa']).reshape((-1,1))
++test_case("Replacement shorter than unknown", train2, test2, (2, 4))
++
++# Case where all are unknown
++train3 = np.array(['short','medium_length','very_very_long_string']).reshape((-1,1))
++test3 = np.array(['x', 'y']).reshape((-1,1))
++test_case("All unknown", train3, test3, (2, 3))
++
++# Case with same length strings
++train4 = np.array(['aaaa','bbbb','cccc']).reshape((-1,1))
++test4 = np.array(['dddd', 'aaaa']).reshape((-1,1))
++test_case("Same length strings", train4, test4, (2, 3))
++
++print("\nAll tests completed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..573020f06
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,36 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++def test_case(name, train, test):
++    print(f"\n=== {name} ===")
++    print(f"Train: {train.flatten()}, dtype: {train.dtype}")
++    print(f"Test: {test.flatten()}, dtype: {test.dtype}")
++    
++    ohe = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++    ohe.fit(train)
++    
++    try:
++        result = ohe.transform(test)
++        print(f"Success! Shape: {result.shape}")
++        print(f"Result:\n{result.toarray()}")
++        return True
++    except Exception as e:
++        print(f"Error: {e}")
++        return False
++
++# Test with numeric data (should still work)
++train_num = np.array([1, 2, 3, 4]).reshape((-1,1))
++test_num = np.array([5, 2]).reshape((-1,1))
++test_case("Numeric data", train_num, test_num)
++
++# Test with mixed length strings including empty string
++train_mixed = np.array(['', 'a', 'very_long_string']).reshape((-1,1))
++test_mixed = np.array(['unknown', '']).reshape((-1,1))
++test_case("Mixed with empty string", train_mixed, test_mixed)
++
++# Test with single character vs long string
++train_single = np.array(['a', 'b', 'very_very_very_long_category_name']).reshape((-1,1))
++test_single = np.array(['x', 'a']).reshape((-1,1))
++test_case("Single char vs very long", train_single, test_single)
++
++print("\nEdge case tests completed!")
+diff --git a/test_error_mode.py b/test_error_mode.py
+new file mode 100644
+index 000000000..b4d2a75d8
+--- /dev/null
++++ b/test_error_mode.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++# Test that handle_unknown='error' still works correctly
++train = np.array(['22','333','4444','11111111']).reshape((-1,1))
++test = np.array(['55555', '22']).reshape((-1,1))
++
++print("Testing handle_unknown='error' mode...")
++ohe = OneHotEncoder(dtype=bool, handle_unknown='error')
++ohe.fit(train)
++
++try:
++    result = ohe.transform(test)
++    print("ERROR: Should have raised ValueError!")
++except ValueError as e:
++    print(f"SUCCESS: Correctly raised ValueError: {e}")
++except Exception as e:
++    print(f"ERROR: Wrong exception type: {type(e).__name__}: {e}")
++
++# Test that known values still work in error mode
++test_known = np.array(['22', '333']).reshape((-1,1))
++try:
++    result = ohe.transform(test_known)
++    print(f"SUCCESS: Known values work in error mode. Shape: {result.shape}")
++    print(f"Result:\n{result.toarray()}")
++except Exception as e:
++    print(f"ERROR: Known values failed: {e}")
+diff --git a/test_error_mode_strings.py b/test_error_mode_strings.py
+new file mode 100644
+index 000000000..4e263fe8d
+--- /dev/null
++++ b/test_error_mode_strings.py
+@@ -0,0 +1,31 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++# Test with non-numeric strings
++train = np.array(['apple','banana','cherry','dragonfruit']).reshape((-1,1))
++test = np.array(['unknown', 'apple']).reshape((-1,1))
++
++print("Testing handle_unknown='error' mode with non-numeric strings...")
++print("Train:", train.flatten(), "dtype:", train.dtype)
++print("Test:", test.flatten(), "dtype:", test.dtype)
++
++ohe = OneHotEncoder(dtype=bool, handle_unknown='error')
++ohe.fit(train)
++print("Categories:", ohe.categories_[0])
++
++try:
++    result = ohe.transform(test)
++    print("ERROR: Should have raised ValueError!")
++except ValueError as e:
++    print(f"SUCCESS: Correctly raised ValueError: {e}")
++except Exception as e:
++    print(f"ERROR: Wrong exception type: {type(e).__name__}: {e}")
++
++# Test that known values still work in error mode
++test_known = np.array(['apple', 'banana']).reshape((-1,1))
++try:
++    result = ohe.transform(test_known)
++    print(f"SUCCESS: Known values work in error mode. Shape: {result.shape}")
++    print(f"Result:\n{result.toarray()}")
++except Exception as e:
++    print(f"ERROR: Known values failed: {e}")

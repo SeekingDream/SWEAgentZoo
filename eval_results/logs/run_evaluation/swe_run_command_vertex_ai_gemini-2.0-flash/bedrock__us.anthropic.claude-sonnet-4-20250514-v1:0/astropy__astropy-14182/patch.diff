@@ -1,0 +1,77 @@
+diff --git a/astropy/io/ascii/rst.py b/astropy/io/ascii/rst.py
+index abdeba8efb..1bcde82ff0 100644
+--- a/astropy/io/ascii/rst.py
++++ b/astropy/io/ascii/rst.py
+@@ -27,7 +27,6 @@ class SimpleRSTHeader(FixedWidthHeader):
+ 
+ 
+ class SimpleRSTData(FixedWidthData):
+-    start_line = 3
+     end_line = -1
+     splitter_class = FixedWidthTwoLineDataSplitter
+ 
+@@ -57,10 +56,22 @@ class RST(FixedWidth):
+     data_class = SimpleRSTData
+     header_class = SimpleRSTHeader
+ 
+-    def __init__(self):
+-        super().__init__(delimiter_pad=None, bookend=False)
++    def __init__(self, header_rows=None, **kwargs):
++        super().__init__(delimiter_pad=None, bookend=False, header_rows=header_rows, **kwargs)
+ 
+     def write(self, lines):
+         lines = super().write(lines)
+-        lines = [lines[1]] + lines + [lines[1]]
++        # Find the separator line (it contains position_char repeated)
++        separator_line_idx = None
++        for i, line in enumerate(lines):
++            if self.header.position_char in line and all(c in [self.header.position_char, " "] for c in line.strip()):
++                separator_line_idx = i
++                break
++        
++        if separator_line_idx is not None:
++            separator_line = lines[separator_line_idx]
++            lines = [separator_line] + lines + [separator_line]
++        else:
++            # Fallback to original behavior if no separator found
++            lines = [lines[1]] + lines + [lines[1]]
+         return lines
+diff --git a/debug_rst.py b/debug_rst.py
+new file mode 100644
+index 0000000000..f9f5131861
+--- /dev/null
++++ b/debug_rst.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++
++from astropy.table import QTable
++import astropy.units as u
++import io
++from astropy.io.ascii.rst import RST
++
++# Create test table
++tbl = QTable({'wave': [350,950]*u.nm, 'response': [0.7, 1.2]*u.count})
++
++# Create RST writer with header_rows
++rst_writer = RST(header_rows=["name", "unit"])
++print(f"RST writer data.start_line: {rst_writer.data.start_line}")
++print(f"RST writer header.header_rows: {rst_writer.header.header_rows}")
++print(f"RST writer data.header_rows: {rst_writer.data.header_rows}")
++
++# Let's see what the parent write method produces before RST.write modifies it
++lines = rst_writer.header.write(tbl.columns)
++lines.extend(rst_writer.data.write(tbl.columns))
++print("Lines from parent write method:")
++for i, line in enumerate(lines):
++    print(f"{i}: {repr(line)}")
+diff --git a/pyproject.toml b/pyproject.toml
+index 0d1ee66ab9..ec234472e2 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",

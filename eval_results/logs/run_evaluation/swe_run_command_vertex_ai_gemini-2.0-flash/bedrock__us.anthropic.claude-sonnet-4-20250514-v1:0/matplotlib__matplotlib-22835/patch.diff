@@ -1,0 +1,271 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..32c783bbec
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,56 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("=== FINAL COMPREHENSIVE TEST ===")
++print("Testing the fix for BoundaryNorm format_cursor_data crash")
++
++# Original bug scenario
++print("\n1. Original bug scenario:")
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++success = True
++try:
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print(f"   ✓ SUCCESS: No crash, cursor data = {cursor_data}")
++except Exception as e:
++    print(f"   ✗ FAILED: {type(e).__name__}: {e}")
++    success = False
++plt.close()
++
++# Test that other norms still work
++print("\n2. Compatibility with other norms:")
++norms_to_test = [
++    ("Normalize", mpl.colors.Normalize(vmin=-2, vmax=2)),
++    ("LogNorm", mpl.colors.LogNorm(vmin=0.1, vmax=10)),
++    ("PowerNorm", mpl.colors.PowerNorm(gamma=0.5, vmin=0, vmax=1)),
++]
++
++for name, norm in norms_to_test:
++    fig, ax = plt.subplots()
++    if name == "LogNorm":
++        X = np.random.uniform(0.1, 10, (5, 5))
++    else:
++        X = np.random.randn(5, 5)
++    pc = ax.imshow(X, cmap='viridis', norm=norm)
++    
++    try:
++        cursor_data = pc.format_cursor_data(X[0, 0])
++        print(f"   ✓ {name}: SUCCESS - {cursor_data}")
++    except Exception as e:
++        print(f"   ✗ {name}: FAILED - {type(e).__name__}: {e}")
++        success = False
++    plt.close()
++
++if success:
++    print("\n🎉 ALL TESTS PASSED! The fix is working correctly.")
++    print("   - BoundaryNorm no longer crashes format_cursor_data")
++    print("   - Other normalizers continue to work as expected")
++    print("   - The fix gracefully handles non-invertible norms")
++else:
++    print("\n❌ SOME TESTS FAILED! Please review the implementation.")
++
++print("\n=== TEST COMPLETE ===")
+diff --git a/lib/matplotlib/artist.py b/lib/matplotlib/artist.py
+index 1f33b9d3ec..81f50abc2c 100644
+--- a/lib/matplotlib/artist.py
++++ b/lib/matplotlib/artist.py
+@@ -1304,10 +1304,14 @@ class Artist:
+             normed = self.norm(data)
+             if np.isfinite(normed):
+                 # Midpoints of neighboring color intervals.
+-                neighbors = self.norm.inverse(
+-                    (int(self.norm(data) * n) + np.array([0, 1])) / n)
+-                delta = abs(neighbors - data).max()
+-                g_sig_digits = cbook._g_sig_digits(data, delta)
++                try:
++                    neighbors = self.norm.inverse(
++                        (int(self.norm(data) * n) + np.array([0, 1])) / n)
++                    delta = abs(neighbors - data).max()
++                    g_sig_digits = cbook._g_sig_digits(data, delta)
++                except ValueError:
++                    # Some norms (e.g., BoundaryNorm) are not invertible
++                    g_sig_digits = 3  # Consistent with default below.
+             else:
+                 g_sig_digits = 3  # Consistent with default below.
+             return "[{:-#.{}g}]".format(data, g_sig_digits)
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..d110aba3e4
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,18 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++# Reproduce the bug
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++# Try to trigger the format_cursor_data method
++# This would normally be called when mousing over the image
++try:
++    # Simulate what happens when cursor data is formatted
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print("No error occurred - cursor data:", cursor_data)
++except Exception as e:
++    print(f"Error occurred: {type(e).__name__}: {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..941e84d030
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,53 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("Testing edge cases...")
++
++# Test with different BoundaryNorm configurations
++print("\n1. Testing BoundaryNorm with different boundaries:")
++boundaries_list = [
++    np.linspace(0, 1, 3),      # Simple case
++    np.array([-10, -1, 0, 1, 10]),  # Asymmetric
++    np.logspace(-2, 2, 5),     # Log-spaced boundaries
++]
++
++for i, boundaries in enumerate(boundaries_list):
++    fig, ax = plt.subplots()
++    norm = mpl.colors.BoundaryNorm(boundaries, 256)
++    X = np.random.uniform(boundaries[0], boundaries[-1], (5, 5))
++    pc = ax.imshow(X, cmap='viridis', norm=norm)
++    try:
++        cursor_data = pc.format_cursor_data(X[0, 0])
++        print(f"   Test {i+1}: SUCCESS - cursor data = {cursor_data}")
++    except Exception as e:
++        print(f"   Test {i+1}: FAILED - {type(e).__name__}: {e}")
++    plt.close()
++
++# Test with extreme values
++print("\n2. Testing with extreme values:")
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-1e6, 1e6, 5), 256)
++X = np.array([[1e5, -1e5], [0, 1e6]])
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++try:
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print(f"   SUCCESS: cursor data = {cursor_data}")
++except Exception as e:
++    print(f"   FAILED: {type(e).__name__}: {e}")
++plt.close()
++
++# Test with NaN and inf values
++print("\n3. Testing with NaN/inf values:")
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++test_values = [np.nan, np.inf, -np.inf]
++for val in test_values:
++    try:
++        cursor_data = pc.format_cursor_data(val)
++        print(f"   Value {val}: SUCCESS - cursor data = {cursor_data}")
++    except Exception as e:
++        print(f"   Value {val}: FAILED - {type(e).__name__}: {e}")
++plt.close()
++
++print("\nEdge case tests completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..2012b147ea
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,60 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("Testing BoundaryNorm fix...")
++
++# Test 1: BoundaryNorm (the original bug case)
++print("\n1. Testing BoundaryNorm:")
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++try:
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print(f"   SUCCESS: cursor data = {cursor_data}")
++except Exception as e:
++    print(f"   FAILED: {type(e).__name__}: {e}")
++plt.close()
++
++# Test 2: Regular Normalize (should still work)
++print("\n2. Testing regular Normalize:")
++fig, ax = plt.subplots()
++norm = mpl.colors.Normalize(vmin=-2, vmax=2)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++try:
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print(f"   SUCCESS: cursor data = {cursor_data}")
++except Exception as e:
++    print(f"   FAILED: {type(e).__name__}: {e}")
++plt.close()
++
++# Test 3: LogNorm (should still work)
++print("\n3. Testing LogNorm:")
++fig, ax = plt.subplots()
++norm = mpl.colors.LogNorm(vmin=0.1, vmax=10)
++X = np.random.uniform(0.1, 10, (10, 10))
++pc = ax.imshow(X, cmap='viridis', norm=norm)
++try:
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print(f"   SUCCESS: cursor data = {cursor_data}")
++except Exception as e:
++    print(f"   FAILED: {type(e).__name__}: {e}")
++plt.close()
++
++# Test 4: Edge case - masked data
++print("\n4. Testing masked data with BoundaryNorm:")
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.ma.masked_array(np.random.randn(10, 10), mask=np.zeros((10, 10)))
++X.mask[0, 0] = True  # Mask one element
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++try:
++    cursor_data = pc.format_cursor_data(X[0, 0])
++    print(f"   SUCCESS: cursor data = {cursor_data}")
++except Exception as e:
++    print(f"   FAILED: {type(e).__name__}: {e}")
++plt.close()
++
++print("\nAll tests completed!")
+diff --git a/test_interactive_simulation.py b/test_interactive_simulation.py
+new file mode 100644
+index 0000000000..143f83c735
+--- /dev/null
++++ b/test_interactive_simulation.py
+@@ -0,0 +1,31 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import matplotlib as mpl
++
++print("Simulating interactive mouse-over behavior...")
++
++# Create the exact scenario from the bug report
++fig, ax = plt.subplots()
++norm = mpl.colors.BoundaryNorm(np.linspace(-4, 4, 5), 256)
++X = np.random.randn(10, 10)
++pc = ax.imshow(X, cmap='RdBu_r', norm=norm)
++
++print(f"Image data shape: {X.shape}")
++print(f"BoundaryNorm boundaries: {norm.boundaries}")
++print(f"Colormap: {pc.get_cmap().name}")
++
++# Simulate mouse-over at different positions
++print("\nSimulating mouse-over at different positions:")
++test_positions = [(0, 0), (5, 5), (9, 9), (2, 7)]
++
++for i, (row, col) in enumerate(test_positions):
++    data_value = X[row, col]
++    try:
++        # This is what gets called internally when mouse moves over the image
++        cursor_data = pc.format_cursor_data(data_value)
++        print(f"Position ({row}, {col}): data={data_value:.3f}, formatted={cursor_data}")
++    except Exception as e:
++        print(f"Position ({row}, {col}): FAILED - {type(e).__name__}: {e}")
++
++print("\nInteractive simulation completed successfully!")
++plt.close()

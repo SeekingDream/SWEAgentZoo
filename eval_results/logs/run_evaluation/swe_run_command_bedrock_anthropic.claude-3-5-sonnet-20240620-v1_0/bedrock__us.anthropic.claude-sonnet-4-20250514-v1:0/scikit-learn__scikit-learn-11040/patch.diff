@@ -1,0 +1,144 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..7f8a8dcb5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++from sklearn.neighbors import NearestNeighbors
++from sklearn.datasets import make_blobs
++
++print("Testing the issue...")
++X, y = make_blobs()
++neighbors = NearestNeighbors(n_neighbors=3.)
++neighbors.fit(X)
++
++try:
++    neighbors.kneighbors(X)
++    print("No error occurred")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
++
++# Also test the kneighbors method with float n_neighbors
++try:
++    neighbors2 = NearestNeighbors(n_neighbors=3)
++    neighbors2.fit(X)
++    neighbors2.kneighbors(X, n_neighbors=3.)
++    print("kneighbors with float n_neighbors worked")
++except Exception as e:
++    print(f"kneighbors error: {type(e).__name__}: {e}")
+diff --git a/sklearn/neighbors/base.py b/sklearn/neighbors/base.py
+index 3e5e729c2..15f79bb73 100644
+--- a/sklearn/neighbors/base.py
++++ b/sklearn/neighbors/base.py
+@@ -109,6 +109,15 @@ class NeighborsBase(six.with_metaclass(ABCMeta, BaseEstimator)):
+ 
+         self.n_neighbors = n_neighbors
+         self.radius = radius
++
++        # Validate n_neighbors parameter
++        if n_neighbors is not None:
++            if not isinstance(n_neighbors, int):
++                if isinstance(n_neighbors, float) and n_neighbors.is_integer():
++                    n_neighbors = int(n_neighbors)
++                    self.n_neighbors = n_neighbors
++                else:
++                    raise ValueError("n_neighbors must be an integer, got %r" % n_neighbors)
+         self.algorithm = algorithm
+         self.leaf_size = leaf_size
+         self.metric = metric
+@@ -328,6 +337,14 @@ class KNeighborsMixin(object):
+         if n_neighbors is None:
+             n_neighbors = self.n_neighbors
+ 
++        # Validate n_neighbors parameter
++        if n_neighbors is not None:
++            if not isinstance(n_neighbors, int):
++                if isinstance(n_neighbors, float) and n_neighbors.is_integer():
++                    n_neighbors = int(n_neighbors)
++                else:
++                    raise ValueError("n_neighbors must be an integer, got %r" % n_neighbors)
++
+         if X is not None:
+             query_is_train = False
+             X = check_array(X, accept_sparse='csr')
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 000000000..f18f823ce
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,19 @@
++from sklearn.neighbors import NearestNeighbors
++from sklearn.datasets import make_blobs
++
++print("Testing exact PR scenario...")
++
++# Original failing case from PR description
++X, y = make_blobs()
++neighbors = NearestNeighbors(n_neighbors=3.)
++neighbors.fit(X)
++result = neighbors.kneighbors(X)
++print("Original case with n_neighbors=3. in constructor: SUCCESS")
++
++# Also test kneighbors method with float
++neighbors2 = NearestNeighbors(n_neighbors=3)
++neighbors2.fit(X)
++result2 = neighbors2.kneighbors(X, n_neighbors=3.)
++print("kneighbors method with n_neighbors=3.: SUCCESS")
++
++print("All PR scenarios work correctly!")
+diff --git a/test_validation.py b/test_validation.py
+new file mode 100644
+index 000000000..9f5ff08b3
+--- /dev/null
++++ b/test_validation.py
+@@ -0,0 +1,50 @@
++from sklearn.neighbors import NearestNeighbors
++from sklearn.datasets import make_blobs
++import numpy as np
++
++print("Testing comprehensive n_neighbors validation...")
++X, y = make_blobs()
++
++# Test cases
++test_cases = [
++    (3, "integer - should work"),
++    (3.0, "float that is integer - should work"),
++    (3.5, "float that is not integer - should fail"),
++    ("3", "string - should fail"),
++    (None, "None in constructor - should work"),
++    (-1, "negative integer - should work for now (will fail later)"),
++]
++
++for n_neighbors_val, description in test_cases:
++    print(f"\nTesting {description}: n_neighbors={n_neighbors_val}")
++    try:
++        if n_neighbors_val is None:
++            # Test with None in constructor (should use default)
++            neighbors = NearestNeighbors()
++        else:
++            neighbors = NearestNeighbors(n_neighbors=n_neighbors_val)
++        neighbors.fit(X)
++        neighbors.kneighbors(X[:1])
++        print("  SUCCESS")
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")
++
++# Test kneighbors method parameter validation
++print("\nTesting kneighbors method parameter validation...")
++neighbors = NearestNeighbors(n_neighbors=3)
++neighbors.fit(X)
++
++kneighbors_test_cases = [
++    (3, "integer - should work"),
++    (3.0, "float that is integer - should work"),
++    (3.5, "float that is not integer - should fail"),
++    ("3", "string - should fail"),
++]
++
++for n_neighbors_val, description in kneighbors_test_cases:
++    print(f"\nTesting kneighbors {description}: n_neighbors={n_neighbors_val}")
++    try:
++        neighbors.kneighbors(X[:1], n_neighbors=n_neighbors_val)
++        print("  SUCCESS")
++    except Exception as e:
++        print(f"  ERROR: {type(e).__name__}: {e}")

@@ -1,0 +1,281 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..d60937a3c1
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.admin.utils import display_for_field
++from django.db.models.fields.json import JSONField
++from django.db import models
++from django.forms.fields import InvalidJSONInput
++import json
++import datetime
++import decimal
++
++def test_comprehensive():
++    print("Comprehensive test of display_for_field:")
++    
++    # Test JSONField (our fix)
++    json_field = JSONField()
++    json_value = {"foo": "bar", "list": [1, 2, 3]}
++    result = display_for_field(json_value, json_field, "EMPTY")
++    print(f"JSONField: {result} (Expected: {json.dumps(json_value)})")
++    assert result == json.dumps(json_value), "JSONField test failed"
++    
++    # Test that other field types still work
++    
++    # BooleanField
++    bool_field = models.BooleanField()
++    bool_result = display_for_field(True, bool_field, "EMPTY")
++    print(f"BooleanField: {bool_result}")
++    
++    # CharField (should go to display_for_value)
++    char_field = models.CharField()
++    char_result = display_for_field("test string", char_field, "EMPTY")
++    print(f"CharField: {char_result}")
++    assert char_result == "test string", "CharField test failed"
++    
++    # None value with JSONField
++    none_result = display_for_field(None, json_field, "EMPTY")
++    print(f"JSONField with None: {none_result}")
++    assert none_result == "EMPTY", "None value test failed"
++    
++    # InvalidJSONInput
++    invalid_input = InvalidJSONInput("bad json {")
++    invalid_result = display_for_field(invalid_input, json_field, "EMPTY")
++    print(f"InvalidJSONInput: {invalid_result}")
++    assert invalid_result == invalid_input, "InvalidJSONInput test failed"
++    
++    print("\nAll tests passed! ✅")
++
++if __name__ == "__main__":
++    test_comprehensive()
+diff --git a/django/contrib/admin/utils.py b/django/contrib/admin/utils.py
+index e4ddc8f017..cac2fa4339 100644
+--- a/django/contrib/admin/utils.py
++++ b/django/contrib/admin/utils.py
+@@ -4,6 +4,7 @@ from collections import defaultdict
+ 
+ from django.core.exceptions import FieldDoesNotExist
+ from django.db import models, router
++from django.db.models.fields.json import JSONField
+ from django.db.models.constants import LOOKUP_SEP
+ from django.db.models.deletion import Collector
+ from django.forms.utils import pretty_name
+@@ -398,6 +399,8 @@ def display_for_field(value, field, empty_value_display):
+         return formats.number_format(value)
+     elif isinstance(field, models.FileField) and value:
+         return format_html('<a href="{}">{}</a>', value.url, value)
++    elif isinstance(field, JSONField):
++        return field.formfield().prepare_value(value)
+     else:
+         return display_for_value(value, empty_value_display)
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..e9f611e212
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++# Simulate the issue described in the PR
++import json
++from django.contrib.admin.utils import display_for_field
++from django.db import models
++
++# Mock a JSONField for testing
++class MockJSONField:
++    def __init__(self):
++        pass
++
++# Test the current behavior
++def test_current_behavior():
++    print("Testing current behavior:")
++    
++    # Simulate a JSON value as it would be stored
++    json_value = {"foo": "bar"}
++    field = MockJSONField()
++    
++    # This is what currently happens - it goes to display_for_value
++    # which eventually calls str() on the dict, resulting in {'foo': 'bar'}
++    result = display_for_field(json_value, field, "")
++    print(f"Current result: {result}")
++    print(f"Type: {type(result)}")
++    
++    # What we want instead
++    expected = json.dumps(json_value)
++    print(f"Expected result: {expected}")
++    print(f"Expected type: {type(expected)}")
++
++if __name__ == "__main__":
++    test_current_behavior()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..da25269c66
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.admin.utils import display_for_field
++from django.db.models.fields.json import JSONField
++from django.forms.fields import InvalidJSONInput
++import json
++
++def test_jsonfield_display():
++    print("Testing JSONField display fix:")
++    
++    # Create a JSONField instance
++    field = JSONField()
++    
++    # Test case 1: Normal JSON data
++    json_value = {"foo": "bar", "nested": {"key": "value"}}
++    result = display_for_field(json_value, field, "")
++    print(f"Test 1 - Normal JSON:")
++    print(f"  Input: {json_value}")
++    print(f"  Result: {result}")
++    print(f"  Expected: {json.dumps(json_value)}")
++    print(f"  Match: {result == json.dumps(json_value)}")
++    print()
++    
++    # Test case 2: Simple values
++    simple_value = "simple string"
++    result2 = display_for_field(simple_value, field, "")
++    print(f"Test 2 - Simple string:")
++    print(f"  Input: {simple_value}")
++    print(f"  Result: {result2}")
++    print(f"  Expected: {json.dumps(simple_value)}")
++    print(f"  Match: {result2 == json.dumps(simple_value)}")
++    print()
++    
++    # Test case 3: None value
++    result3 = display_for_field(None, field, "EMPTY")
++    print(f"Test 3 - None value:")
++    print(f"  Input: None")
++    print(f"  Result: {result3}")
++    print(f"  Expected: EMPTY")
++    print(f"  Match: {result3 == 'EMPTY'}")
++    print()
++    
++    # Test case 4: List
++    list_value = [1, 2, 3, "test"]
++    result4 = display_for_field(list_value, field, "")
++    print(f"Test 4 - List:")
++    print(f"  Input: {list_value}")
++    print(f"  Result: {result4}")
++    print(f"  Expected: {json.dumps(list_value)}")
++    print(f"  Match: {result4 == json.dumps(list_value)}")
++
++if __name__ == "__main__":
++    test_jsonfield_display()
+diff --git a/test_invalid_json.py b/test_invalid_json.py
+new file mode 100644
+index 0000000000..0d863b5c68
+--- /dev/null
++++ b/test_invalid_json.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.admin.utils import display_for_field
++from django.db.models.fields.json import JSONField
++from django.forms.fields import InvalidJSONInput
++
++def test_invalid_json_input():
++    print("Testing InvalidJSONInput handling:")
++    
++    # Create a JSONField instance
++    field = JSONField()
++    
++    # Test InvalidJSONInput case
++    invalid_input = InvalidJSONInput("invalid json {")
++    result = display_for_field(invalid_input, field, "")
++    print(f"InvalidJSONInput test:")
++    print(f"  Input: {invalid_input}")
++    print(f"  Result: {result}")
++    print(f"  Type: {type(result)}")
++    
++    # The prepare_value method should return the InvalidJSONInput as-is
++    expected = field.formfield().prepare_value(invalid_input)
++    print(f"  Expected: {expected}")
++    print(f"  Match: {result == expected}")
++
++if __name__ == "__main__":
++    test_invalid_json_input()

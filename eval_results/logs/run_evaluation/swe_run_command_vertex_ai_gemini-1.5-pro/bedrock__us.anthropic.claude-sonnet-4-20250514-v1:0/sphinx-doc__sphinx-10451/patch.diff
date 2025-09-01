@@ -1,0 +1,591 @@
+diff --git a/sphinx/ext/autodoc/typehints.py b/sphinx/ext/autodoc/typehints.py
+index d912cd7d5..7784892cc 100644
+--- a/sphinx/ext/autodoc/typehints.py
++++ b/sphinx/ext/autodoc/typehints.py
+@@ -3,6 +3,7 @@
+ import re
+ from collections import OrderedDict
+ from typing import Any, Dict, Iterable, Set, cast
++from inspect import Parameter
+ 
+ from docutils import nodes
+ from docutils.nodes import Element
+@@ -24,10 +25,16 @@ def record_typehints(app: Sphinx, objtype: str, name: str, obj: Any,
+         if callable(obj):
+             annotations = app.env.temp_data.setdefault('annotations', {})
+             annotation = annotations.setdefault(name, OrderedDict())
++            # Store parameter kinds to identify *args and **kwargs
++            param_kinds = app.env.temp_data.setdefault('param_kinds', {})
++            param_kind = param_kinds.setdefault(name, {})
++            
+             sig = inspect.signature(obj, type_aliases=app.config.autodoc_type_aliases)
+             for param in sig.parameters.values():
+                 if param.annotation is not param.empty:
+                     annotation[param.name] = typing.stringify(param.annotation, mode)
++                # Store parameter kind information
++                param_kind[param.name] = param.kind
+             if sig.return_annotation is not sig.empty:
+                 annotation['return'] = typing.stringify(sig.return_annotation, mode)
+     except (TypeError, ValueError):
+@@ -51,6 +58,7 @@ def merge_typehints(app: Sphinx, domain: str, objtype: str, contentnode: Element
+         return
+ 
+     annotations = app.env.temp_data.get('annotations', {})
++    param_kinds = app.env.temp_data.get('param_kinds', {})
+     if annotations.get(fullname, {}):
+         field_lists = [n for n in contentnode if isinstance(n, nodes.field_list)]
+         if field_lists == []:
+@@ -60,9 +68,9 @@ def merge_typehints(app: Sphinx, domain: str, objtype: str, contentnode: Element
+         for field_list in field_lists:
+             if app.config.autodoc_typehints_description_target == "all":
+                 if objtype == 'class':
+-                    modify_field_list(field_list, annotations[fullname], suppress_rtype=True)
++                    modify_field_list(field_list, annotations[fullname], param_kinds.get(fullname, {}), suppress_rtype=True)
+                 else:
+-                    modify_field_list(field_list, annotations[fullname])
++                    modify_field_list(field_list, annotations[fullname], param_kinds.get(fullname, {}))
+             elif app.config.autodoc_typehints_description_target == "documented_params":
+                 augment_descriptions_with_types(
+                     field_list, annotations[fullname], force_rtype=True
+@@ -87,7 +95,11 @@ def insert_field_list(node: Element) -> nodes.field_list:
+ 
+ 
+ def modify_field_list(node: nodes.field_list, annotations: Dict[str, str],
++                      param_kinds: Dict[str, Any] = None,
+                       suppress_rtype: bool = False) -> None:
++    if param_kinds is None:
++        param_kinds = {}
++        
+     arguments: Dict[str, Dict[str, bool]] = {}
+     fields = cast(Iterable[nodes.field], node)
+     for field in fields:
+@@ -115,15 +127,30 @@ def modify_field_list(node: nodes.field_list, annotations: Dict[str, str],
+         if name == 'return':
+             continue
+ 
+-        arg = arguments.get(name, {})
++        # Check if this parameter is *args or **kwargs
++        param_kind = param_kinds.get(name)
++        if param_kind == Parameter.VAR_POSITIONAL:
++            # This is *args - check if it's already documented with proper formatting
++            if '*' + name in arguments:
++                continue  # Skip adding duplicate type info
++            formatted_name = '*' + name
++        elif param_kind == Parameter.VAR_KEYWORD:
++            # This is **kwargs - check if it's already documented with proper formatting  
++            if '**' + name in arguments:
++                continue  # Skip adding duplicate type info
++            formatted_name = '**' + name
++        else:
++            formatted_name = name
++
++        arg = arguments.get(formatted_name, {})
+         if not arg.get('type'):
+             field = nodes.field()
+-            field += nodes.field_name('', 'type ' + name)
++            field += nodes.field_name('', 'type ' + formatted_name)
+             field += nodes.field_body('', nodes.paragraph('', annotation))
+             node += field
+         if not arg.get('param'):
+             field = nodes.field()
+-            field += nodes.field_name('', 'param ' + name)
++            field += nodes.field_name('', 'param ' + formatted_name)
+             field += nodes.field_body('', nodes.paragraph('', ''))
+             node += field
+ 
+diff --git a/sphinx/ext/autodoc/typehints.py.backup b/sphinx/ext/autodoc/typehints.py.backup
+new file mode 100644
+index 000000000..d912cd7d5
+--- /dev/null
++++ b/sphinx/ext/autodoc/typehints.py.backup
+@@ -0,0 +1,198 @@
++"""Generating content for autodoc using typehints"""
++
++import re
++from collections import OrderedDict
++from typing import Any, Dict, Iterable, Set, cast
++
++from docutils import nodes
++from docutils.nodes import Element
++
++from sphinx import addnodes
++from sphinx.application import Sphinx
++from sphinx.util import inspect, typing
++
++
++def record_typehints(app: Sphinx, objtype: str, name: str, obj: Any,
++                     options: Dict, args: str, retann: str) -> None:
++    """Record type hints to env object."""
++    if app.config.autodoc_typehints_format == 'short':
++        mode = 'smart'
++    else:
++        mode = 'fully-qualified'
++
++    try:
++        if callable(obj):
++            annotations = app.env.temp_data.setdefault('annotations', {})
++            annotation = annotations.setdefault(name, OrderedDict())
++            sig = inspect.signature(obj, type_aliases=app.config.autodoc_type_aliases)
++            for param in sig.parameters.values():
++                if param.annotation is not param.empty:
++                    annotation[param.name] = typing.stringify(param.annotation, mode)
++            if sig.return_annotation is not sig.empty:
++                annotation['return'] = typing.stringify(sig.return_annotation, mode)
++    except (TypeError, ValueError):
++        pass
++
++
++def merge_typehints(app: Sphinx, domain: str, objtype: str, contentnode: Element) -> None:
++    if domain != 'py':
++        return
++    if app.config.autodoc_typehints not in ('both', 'description'):
++        return
++
++    try:
++        signature = cast(addnodes.desc_signature, contentnode.parent[0])
++        if signature['module']:
++            fullname = '.'.join([signature['module'], signature['fullname']])
++        else:
++            fullname = signature['fullname']
++    except KeyError:
++        # signature node does not have valid context info for the target object
++        return
++
++    annotations = app.env.temp_data.get('annotations', {})
++    if annotations.get(fullname, {}):
++        field_lists = [n for n in contentnode if isinstance(n, nodes.field_list)]
++        if field_lists == []:
++            field_list = insert_field_list(contentnode)
++            field_lists.append(field_list)
++
++        for field_list in field_lists:
++            if app.config.autodoc_typehints_description_target == "all":
++                if objtype == 'class':
++                    modify_field_list(field_list, annotations[fullname], suppress_rtype=True)
++                else:
++                    modify_field_list(field_list, annotations[fullname])
++            elif app.config.autodoc_typehints_description_target == "documented_params":
++                augment_descriptions_with_types(
++                    field_list, annotations[fullname], force_rtype=True
++                )
++            else:
++                augment_descriptions_with_types(
++                    field_list, annotations[fullname], force_rtype=False
++                )
++
++
++def insert_field_list(node: Element) -> nodes.field_list:
++    field_list = nodes.field_list()
++    desc = [n for n in node if isinstance(n, addnodes.desc)]
++    if desc:
++        # insert just before sub object descriptions (ex. methods, nested classes, etc.)
++        index = node.index(desc[0])
++        node.insert(index - 1, [field_list])
++    else:
++        node += field_list
++
++    return field_list
++
++
++def modify_field_list(node: nodes.field_list, annotations: Dict[str, str],
++                      suppress_rtype: bool = False) -> None:
++    arguments: Dict[str, Dict[str, bool]] = {}
++    fields = cast(Iterable[nodes.field], node)
++    for field in fields:
++        field_name = field[0].astext()
++        parts = re.split(' +', field_name)
++        if parts[0] == 'param':
++            if len(parts) == 2:
++                # :param xxx:
++                arg = arguments.setdefault(parts[1], {})
++                arg['param'] = True
++            elif len(parts) > 2:
++                # :param xxx yyy:
++                name = ' '.join(parts[2:])
++                arg = arguments.setdefault(name, {})
++                arg['param'] = True
++                arg['type'] = True
++        elif parts[0] == 'type':
++            name = ' '.join(parts[1:])
++            arg = arguments.setdefault(name, {})
++            arg['type'] = True
++        elif parts[0] == 'rtype':
++            arguments['return'] = {'type': True}
++
++    for name, annotation in annotations.items():
++        if name == 'return':
++            continue
++
++        arg = arguments.get(name, {})
++        if not arg.get('type'):
++            field = nodes.field()
++            field += nodes.field_name('', 'type ' + name)
++            field += nodes.field_body('', nodes.paragraph('', annotation))
++            node += field
++        if not arg.get('param'):
++            field = nodes.field()
++            field += nodes.field_name('', 'param ' + name)
++            field += nodes.field_body('', nodes.paragraph('', ''))
++            node += field
++
++    if 'return' in annotations and 'return' not in arguments:
++        annotation = annotations['return']
++        if annotation == 'None' and suppress_rtype:
++            return
++
++        field = nodes.field()
++        field += nodes.field_name('', 'rtype')
++        field += nodes.field_body('', nodes.paragraph('', annotation))
++        node += field
++
++
++def augment_descriptions_with_types(
++    node: nodes.field_list,
++    annotations: Dict[str, str],
++    force_rtype: bool
++) -> None:
++    fields = cast(Iterable[nodes.field], node)
++    has_description = set()  # type: Set[str]
++    has_type = set()  # type: Set[str]
++    for field in fields:
++        field_name = field[0].astext()
++        parts = re.split(' +', field_name)
++        if parts[0] == 'param':
++            if len(parts) == 2:
++                # :param xxx:
++                has_description.add(parts[1])
++            elif len(parts) > 2:
++                # :param xxx yyy:
++                name = ' '.join(parts[2:])
++                has_description.add(name)
++                has_type.add(name)
++        elif parts[0] == 'type':
++            name = ' '.join(parts[1:])
++            has_type.add(name)
++        elif parts[0] in ('return', 'returns'):
++            has_description.add('return')
++        elif parts[0] == 'rtype':
++            has_type.add('return')
++
++    # Add 'type' for parameters with a description but no declared type.
++    for name in annotations:
++        if name in ('return', 'returns'):
++            continue
++        if name in has_description and name not in has_type:
++            field = nodes.field()
++            field += nodes.field_name('', 'type ' + name)
++            field += nodes.field_body('', nodes.paragraph('', annotations[name]))
++            node += field
++
++    # Add 'rtype' if 'return' is present and 'rtype' isn't.
++    if 'return' in annotations:
++        rtype = annotations['return']
++        if 'return' not in has_type and ('return' in has_description or
++                                         (force_rtype and rtype != "None")):
++            field = nodes.field()
++            field += nodes.field_name('', 'rtype')
++            field += nodes.field_body('', nodes.paragraph('', rtype))
++            node += field
++
++
++def setup(app: Sphinx) -> Dict[str, Any]:
++    app.connect('autodoc-process-signature', record_typehints)
++    app.connect('object-description-transform', merge_typehints)
++
++    return {
++        'version': 'builtin',
++        'parallel_read_safe': True,
++        'parallel_write_safe': True,
++    }
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..3d85d9f3b
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,108 @@
++"""Test script to verify edge cases for the *args/**kwargs fix."""
++
++import tempfile
++import os
++import sys
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++# Test case 1: Function with *args and **kwargs
++test_code1 = '''
++def func_with_varargs(x: int, *args: str, **kwargs: float) -> None:
++    """Function with varargs.
++
++    :param x: Some integer
++    :param *args: Some strings
++    :param **kwargs: Some floats
++    """
++    pass
++'''
++
++# Test case 2: Method without explicit docstring for *args/**kwargs
++test_code2 = '''
++class TestClass:
++    def method_no_vararg_docs(self, x: int, *args: str, **kwargs: float) -> None:
++        """Method without vararg docs.
++
++        :param x: Some integer
++        """
++        pass
++'''
++
++# Test case 3: Regular parameters (should not be affected)
++test_code3 = '''
++def regular_func(a: int, b: str, c: float = 1.0) -> bool:
++    """Regular function.
++
++    :param a: An integer
++    :param b: A string
++    """
++    return True
++'''
++
++def test_case(test_code, test_name):
++    print(f"\n=== {test_name} ===")
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = os.path.join(tmpdir, 'source')
++        outdir = os.path.join(tmpdir, 'build')
++        doctreedir = os.path.join(tmpdir, 'doctrees')
++        
++        os.makedirs(srcdir)
++        
++        with open(os.path.join(srcdir, 'test_module.py'), 'w') as f:
++            f.write(test_code)
++        
++        sys.path.insert(0, srcdir)
++        
++        conf_content = '''
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++extensions = ['sphinx.ext.autodoc']
++autodoc_typehints = "description"
++'''
++        with open(os.path.join(srcdir, 'conf.py'), 'w') as f:
++            f.write(conf_content)
++        
++        if 'func_with_varargs' in test_code:
++            index_content = '''
++Test Documentation
++==================
++
++.. autofunction:: test_module.func_with_varargs
++'''
++        elif 'TestClass' in test_code:
++            index_content = '''
++Test Documentation
++==================
++
++.. autoclass:: test_module.TestClass
++   :members:
++'''
++        else:
++            index_content = '''
++Test Documentation
++==================
++
++.. autofunction:: test_module.regular_func
++'''
++        
++        with open(os.path.join(srcdir, 'index.rst'), 'w') as f:
++            f.write(index_content)
++        
++        with docutils_namespace():
++            app = Sphinx(srcdir, srcdir, outdir, doctreedir, 'text')
++            app.build()
++        
++        with open(os.path.join(outdir, 'index.txt'), 'r') as f:
++            output = f.read()
++            print(output)
++        
++        sys.path.remove(srcdir)
++
++# Run all test cases
++test_case(test_code1, "Function with documented *args/**kwargs")
++test_case(test_code2, "Method with undocumented *args/**kwargs")
++test_case(test_code3, "Regular function (should be unaffected)")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 000000000..e8deb3f9b
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,77 @@
++"""Test script to reproduce the *args/**kwargs duplication issue."""
++
++import tempfile
++import os
++import sys
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++# Create a test class with the problematic signature
++test_code = '''
++class _ClassWithDocumentedInitAndStarArgs:
++    """Class docstring."""
++
++    def __init__(self, x: int, *args: int, **kwargs: int) -> None:
++        """Init docstring.
++
++        :param x: Some integer
++        :param *args: Some integer
++        :param **kwargs: Some integer
++        """
++        pass
++'''
++
++# Create temporary directory structure
++with tempfile.TemporaryDirectory() as tmpdir:
++    # Create source directory
++    srcdir = os.path.join(tmpdir, 'source')
++    outdir = os.path.join(tmpdir, 'build')
++    doctreedir = os.path.join(tmpdir, 'doctrees')
++    
++    os.makedirs(srcdir)
++    
++    # Write the test module
++    with open(os.path.join(srcdir, 'test_module.py'), 'w') as f:
++        f.write(test_code)
++    
++    # Add source directory to Python path
++    sys.path.insert(0, srcdir)
++    
++    # Write conf.py
++    conf_content = '''
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++extensions = ['sphinx.ext.autodoc']
++autodoc_typehints = "description"
++'''
++    with open(os.path.join(srcdir, 'conf.py'), 'w') as f:
++        f.write(conf_content)
++    
++    # Write index.rst - explicitly show __init__ method
++    index_content = '''
++Test Documentation
++==================
++
++.. autoclass:: test_module._ClassWithDocumentedInitAndStarArgs
++   :members:
++   :special-members: __init__
++'''
++    with open(os.path.join(srcdir, 'index.rst'), 'w') as f:
++        f.write(index_content)
++    
++    # Build the documentation
++    with docutils_namespace():
++        app = Sphinx(srcdir, srcdir, outdir, doctreedir, 'text')
++        app.build()
++    
++    # Read the output
++    with open(os.path.join(outdir, 'index.txt'), 'r') as f:
++        output = f.read()
++        print("Generated output:")
++        print("=" * 50)
++        print(output)
++    
++    # Clean up sys.path
++    sys.path.remove(srcdir)
+diff --git a/test_simple_cases.py b/test_simple_cases.py
+new file mode 100644
+index 000000000..0f1733219
+--- /dev/null
++++ b/test_simple_cases.py
+@@ -0,0 +1,76 @@
++"""Simple test cases for the fix."""
++
++import tempfile
++import os
++import sys
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++# Test case: Method with undocumented *args/**kwargs (should get type annotations)
++test_code = '''
++class TestClass:
++    """Test class."""
++    
++    def method_no_vararg_docs(self, x: int, *args: str, **kwargs: float) -> None:
++        """Method without vararg docs.
++
++        :param x: Some integer
++        """
++        pass
++
++def regular_func(a: int, b: str) -> bool:
++    """Regular function.
++
++    :param a: An integer
++    :param b: A string
++    """
++    return True
++'''
++
++with tempfile.TemporaryDirectory() as tmpdir:
++    srcdir = os.path.join(tmpdir, 'source')
++    outdir = os.path.join(tmpdir, 'build')
++    doctreedir = os.path.join(tmpdir, 'doctrees')
++    
++    os.makedirs(srcdir)
++    
++    with open(os.path.join(srcdir, 'test_module.py'), 'w') as f:
++        f.write(test_code)
++    
++    sys.path.insert(0, srcdir)
++    
++    conf_content = '''
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++extensions = ['sphinx.ext.autodoc']
++autodoc_typehints = "description"
++'''
++    with open(os.path.join(srcdir, 'conf.py'), 'w') as f:
++        f.write(conf_content)
++    
++    index_content = '''
++Test Documentation
++==================
++
++.. autoclass:: test_module.TestClass
++   :members:
++
++.. autofunction:: test_module.regular_func
++'''
++    
++    with open(os.path.join(srcdir, 'index.rst'), 'w') as f:
++        f.write(index_content)
++    
++    with docutils_namespace():
++        app = Sphinx(srcdir, srcdir, outdir, doctreedir, 'text')
++        app.build()
++    
++    with open(os.path.join(outdir, 'index.txt'), 'r') as f:
++        output = f.read()
++        print("Generated output:")
++        print("=" * 50)
++        print(output)
++    
++    sys.path.remove(srcdir)
+diff --git a/tox.ini b/tox.ini
+index 105a02597..90ada0821 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -29,7 +29,7 @@ setenv =
+     PYTHONWARNINGS = all
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -X warn_default_encoding -m pytest --durations 25 {posargs}
++    python -X dev -X warn_default_encoding -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:du-latest]
+ commands =

@@ -1,0 +1,152 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..ffd84462ea
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++class TestModel(models.Model):
++    duration = models.DurationField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test various duration formats
++valid_cases = [
++    ("45", "0:00:45"),           # seconds only
++    ("1:45", "0:01:45"),         # minutes:seconds
++    ("2:30:45", "2:30:45"),      # hours:minutes:seconds
++    ("14:00", "0:14:00"),        # minutes:seconds (14 minutes)
++    ("1 2:30:45", "1 day, 2:30:45"),  # days hours:minutes:seconds
++    ("0:00:01.500000", "0:00:01.500000"),  # with microseconds
++]
++
++invalid_cases = [
++    "invalid",
++    "25:61:61",  # Invalid time values
++    "",
++    "abc:def",
++]
++
++field = TestModel._meta.get_field('duration')
++
++print("Testing valid duration formats:")
++for input_val, expected in valid_cases:
++    try:
++        result = field.to_python(input_val)
++        print("PASS: '{}' -> {} (expected: {})".format(input_val, result, expected))
++    except ValidationError as e:
++        print("FAIL: '{}' -> ERROR: {}".format(input_val, e))
++
++print("\nTesting invalid duration formats (should show new error message):")
++for input_val in invalid_cases:
++    try:
++        result = field.to_python(input_val)
++        print("FAIL: '{}' -> {} (should have failed)".format(input_val, result))
++    except ValidationError as e:
++        print("PASS: '{}' -> ERROR with correct format:".format(input_val))
++        print("   {}".format(e.messages[0]))
++        # Check if the new format is in the error message
++        if "[[HH:]MM:]ss[.uuuuuu]" in str(e.messages[0]):
++            print("   PASS: Contains correct format pattern")
++        else:
++            print("   FAIL: Does not contain correct format pattern")
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index f32ce64629..71005490f3 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1587,7 +1587,7 @@ class DurationField(Field):
+     empty_strings_allowed = False
+     default_error_messages = {
+         'invalid': _("'%(value)s' value has an invalid format. It must be in "
+-                     "[DD] [HH:[MM:]]ss[.uuuuuu] format.")
++                     "[DD] [[HH:]MM:]ss[.uuuuuu] format.")
+     }
+     description = _("Duration")
+ 
+diff --git a/test_duration.py b/test_duration.py
+new file mode 100644
+index 0000000000..0e498dfa03
+--- /dev/null
++++ b/test_duration.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++class TestModel(models.Model):
++    duration = models.DurationField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test various duration formats
++test_cases = [
++    "14:00",      # Should be 14 minutes (00:14:00)
++    "1:30:45",    # Should be 1 hour 30 minutes 45 seconds
++    "45",         # Should be 45 seconds
++    "1:45",       # Should be 1 minute 45 seconds
++    "invalid",    # Should raise ValidationError
++]
++
++field = TestModel._meta.get_field('duration')
++
++print("Testing duration field parsing:")
++for case in test_cases:
++    try:
++        result = field.to_python(case)
++        print(f"'{case}' -> {result}")
++    except ValidationError as e:
++        print(f"'{case}' -> ERROR: {e}")
++        print(f"Error message: {e.message}")

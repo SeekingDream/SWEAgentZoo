@@ -1,0 +1,211 @@
+diff --git a/django/contrib/staticfiles/handlers.py b/django/contrib/staticfiles/handlers.py
+index 711d8864ad..b0f30f3ec5 100644
+--- a/django/contrib/staticfiles/handlers.py
++++ b/django/contrib/staticfiles/handlers.py
+@@ -1,6 +1,7 @@
+ from urllib.parse import urlparse
+ from urllib.request import url2pathname
+ 
++from asgiref.sync import sync_to_async
+ from django.conf import settings
+ from django.contrib.staticfiles import utils
+ from django.contrib.staticfiles.views import serve
+@@ -52,6 +53,12 @@ class StaticFilesHandlerMixin:
+         except Http404 as e:
+             return response_for_exception(request, e)
+ 
++    async def get_response_async(self, request):
++        try:
++            return await sync_to_async(self.serve)(request)
++        except Http404 as e:
++            return await sync_to_async(response_for_exception)(request, e)
++
+ 
+ class StaticFilesHandler(StaticFilesHandlerMixin, WSGIHandler):
+     """
+diff --git a/test_asgi_handler.py b/test_asgi_handler.py
+new file mode 100644
+index 0000000000..8a95761bb0
+--- /dev/null
++++ b/test_asgi_handler.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++
++# Test to verify ASGIStaticFilesHandler has the required method
++import ast
++import sys
++
++def check_method_inheritance():
++    """Check that ASGIStaticFilesHandler will have get_response_async method"""
++    
++    # Read the file
++    with open('./django/contrib/staticfiles/handlers.py', 'r') as f:
++        content = f.read()
++    
++    # Parse AST
++    tree = ast.parse(content)
++    
++    # Find classes
++    mixin_class = None
++    asgi_class = None
++    
++    for node in ast.walk(tree):
++        if isinstance(node, ast.ClassDef):
++            if node.name == 'StaticFilesHandlerMixin':
++                mixin_class = node
++            elif node.name == 'ASGIStaticFilesHandler':
++                asgi_class = node
++    
++    if not mixin_class or not asgi_class:
++        print("ERROR: Required classes not found")
++        return False
++    
++    # Check mixin has get_response_async
++    has_async_method = False
++    for node in mixin_class.body:
++        if isinstance(node, ast.AsyncFunctionDef) and node.name == 'get_response_async':
++            has_async_method = True
++            break
++    
++    if not has_async_method:
++        print("ERROR: StaticFilesHandlerMixin missing get_response_async")
++        return False
++    
++    # Check ASGIStaticFilesHandler inherits from StaticFilesHandlerMixin
++    inherits_from_mixin = False
++    for base in asgi_class.bases:
++        if isinstance(base, ast.Name) and base.id == 'StaticFilesHandlerMixin':
++            inherits_from_mixin = True
++            break
++    
++    if not inherits_from_mixin:
++        print("ERROR: ASGIStaticFilesHandler doesn't inherit from StaticFilesHandlerMixin")
++        return False
++    
++    print("OK: StaticFilesHandlerMixin has get_response_async method")
++    print("OK: ASGIStaticFilesHandler inherits from StaticFilesHandlerMixin")
++    print("OK: ASGIStaticFilesHandler will have get_response_async via inheritance")
++    
++    return True
++
++if __name__ == "__main__":
++    try:
++        if check_method_inheritance():
++            print("SUCCESS: Fix should resolve the original issue!")
++        else:
++            sys.exit(1)
++    except Exception as e:
++        print(f"ERROR: {e}")
++        sys.exit(1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..6c7791964d
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++# Test script to verify the fix works
++import sys
++import os
++
++# Add the django directory to the path so we can import
++sys.path.insert(0, './django')
++
++try:
++    # Try to import the fixed module
++    from django.contrib.staticfiles.handlers import ASGIStaticFilesHandler, StaticFilesHandlerMixin
++    
++    # Check that the async method exists
++    if hasattr(StaticFilesHandlerMixin, 'get_response_async'):
++        print("✓ get_response_async method exists in StaticFilesHandlerMixin")
++    else:
++        print("✗ get_response_async method missing in StaticFilesHandlerMixin")
++        sys.exit(1)
++    
++    # Check that it's an async method (coroutine function)
++    import inspect
++    if inspect.iscoroutinefunction(StaticFilesHandlerMixin.get_response_async):
++        print("✓ get_response_async is properly defined as async")
++    else:
++        print("✗ get_response_async is not an async function")
++        sys.exit(1)
++    
++    # Check that ASGIStaticFilesHandler inherits the method
++    if hasattr(ASGIStaticFilesHandler, 'get_response_async'):
++        print("✓ ASGIStaticFilesHandler has get_response_async method")
++    else:
++        print("✗ ASGIStaticFilesHandler missing get_response_async method")
++        sys.exit(1)
++    
++    print("All checks passed! The fix appears to be working correctly.")
++    
++except ImportError as e:
++    print(f"✗ Import error: {e}")
++    sys.exit(1)
++except Exception as e:
++    print(f"✗ Unexpected error: {e}")
++    sys.exit(1)
+diff --git a/test_syntax.py b/test_syntax.py
+new file mode 100644
+index 0000000000..5c5b682429
+--- /dev/null
++++ b/test_syntax.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++
++# Simple syntax check for the handlers file
++import ast
++import sys
++
++try:
++    # Read and parse the file to check for syntax errors
++    with open('./django/contrib/staticfiles/handlers.py', 'r') as f:
++        content = f.read()
++    
++    # Parse the AST to check syntax
++    tree = ast.parse(content)
++    
++    # Look for the StaticFilesHandlerMixin class
++    mixin_class = None
++    for node in ast.walk(tree):
++        if isinstance(node, ast.ClassDef) and node.name == 'StaticFilesHandlerMixin':
++            mixin_class = node
++            break
++    
++    if not mixin_class:
++        print("Error: StaticFilesHandlerMixin class not found")
++        sys.exit(1)
++    
++    # Check for both get_response methods
++    has_sync_method = False
++    has_async_method = False
++    
++    for node in mixin_class.body:
++        if isinstance(node, ast.FunctionDef) and node.name == 'get_response':
++            has_sync_method = True
++        elif isinstance(node, ast.AsyncFunctionDef) and node.name == 'get_response_async':
++            has_async_method = True
++    
++    if has_sync_method:
++        print("OK: get_response method found")
++    else:
++        print("ERROR: get_response method missing")
++        sys.exit(1)
++    
++    if has_async_method:
++        print("OK: get_response_async method found")
++    else:
++        print("ERROR: get_response_async method missing")
++        sys.exit(1)
++    
++    print("OK: File syntax is valid")
++    print("OK: Both sync and async methods are present")
++    print("All checks passed!")
++    
++except SyntaxError as e:
++    print(f"Syntax error in file: {e}")
++    sys.exit(1)
++except Exception as e:
++    print(f"Error: {e}")
++    sys.exit(1)

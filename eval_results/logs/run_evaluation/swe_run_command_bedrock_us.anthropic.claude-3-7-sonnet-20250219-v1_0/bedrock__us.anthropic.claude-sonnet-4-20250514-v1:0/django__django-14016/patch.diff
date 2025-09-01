@@ -1,0 +1,376 @@
+diff --git a/django/db/models/query_utils.py b/django/db/models/query_utils.py
+index c2623f099f..67049c1f2f 100644
+--- a/django/db/models/query_utils.py
++++ b/django/db/models/query_utils.py
+@@ -63,6 +63,39 @@ class Q(tree.Node):
+     def __and__(self, other):
+         return self._combine(other, self.AND)
+ 
++    def __deepcopy__(self, memodict):
++        """Custom deepcopy that handles non-pickleable objects like dict_keys."""
++        obj = type(self)()
++        obj.connector = self.connector
++        obj.negated = self.negated
++        # Handle children individually to convert non-pickleable objects
++        obj.children = []
++        for child in self.children:
++            if isinstance(child, tuple) and len(child) == 2:
++                # This is a (key, value) pair from kwargs
++                key, value = child
++                # Convert non-pickleable iterables to lists
++                if hasattr(value, "__iter__") and not isinstance(value, (str, bytes)):
++                    try:
++                        # Test if the value is pickleable
++                        import pickle
++                        pickle.dumps(value)
++                        # If pickleable, use deepcopy
++                        obj.children.append((key, copy.deepcopy(value, memodict)))
++                    except (TypeError, AttributeError):
++                        # If not pickleable, convert to list if iterable
++                        try:
++                            obj.children.append((key, list(value)))
++                        except TypeError:
++                            # If not iterable, just copy as-is
++                            obj.children.append((key, value))
++                else:
++                    obj.children.append((key, copy.deepcopy(value, memodict)))
++            else:
++                # For Q objects and other children, use regular deepcopy
++                obj.children.append(copy.deepcopy(child, memodict))
++        return obj
++
+     def __invert__(self):
+         obj = type(self)()
+         obj.add(self, self.AND)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..d0eb085ebb
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Q
++
++print("=== Final test: Exact reproduction of PR issue ===")
++
++# This is the exact example from the PR description
++print(">>> from django.db.models import Q")
++print(">>> Q(x__in={}.keys())")
++q1 = Q(x__in={}.keys())
++print(repr(q1))
++
++print(">>> Q() | Q(x__in={}.keys())")
++try:
++    result = Q() | Q(x__in={}.keys())
++    print(repr(result))
++    print("SUCCESS: No TypeError occurred!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    print("FAILED: The issue is not fixed")
++
++print("\n=== Test completed ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..9112b1c543
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the issue
++from django.db.models import Q
++
++print("Testing Q object with dict_keys...")
++
++# This should work
++q1 = Q(x__in={}.keys())
++print(f"Q(x__in={{}}.keys()) = {q1}")
++
++# This should fail with TypeError: cannot pickle 'dict_keys' object
++try:
++    result = Q() | Q(x__in={}.keys())
++    print(f"Q() | Q(x__in={{}}.keys()) = {result}")
++    print("SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\nTesting with regular list (should work)...")
++try:
++    result = Q() | Q(x__in=[])
++    print(f"Q() | Q(x__in=[]) = {result}")
++    print("SUCCESS: No error occurred!")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..31dd373031
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++
++# Add the current directory to Python path to import django
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++# Set up minimal Django settings
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Q
++
++def test_case(description, q_expr):
++    print(f"\n{description}")
++    try:
++        result = Q() | q_expr
++        print(f"SUCCESS: {result}")
++        return True
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++# Test various non-pickleable and pickleable objects
++print("=== Comprehensive Q Object Tests ===")
++
++# Test 1: dict_keys (the original issue)
++test_case("dict_keys", Q(x__in={1: 'a', 2: 'b'}.keys()))
++
++# Test 2: dict_values 
++test_case("dict_values", Q(x__in={1: 'a', 2: 'b'}.values()))
++
++# Test 3: dict_items
++test_case("dict_items", Q(x__in={1: 'a', 2: 'b'}.items()))
++
++# Test 4: Regular list (should still work)
++test_case("list", Q(x__in=[1, 2, 3]))
++
++# Test 5: Tuple (should still work)
++test_case("tuple", Q(x__in=(1, 2, 3)))
++
++# Test 6: Set (should work)
++test_case("set", Q(x__in={1, 2, 3}))
++
++# Test 7: String (should not be converted)
++test_case("string", Q(name__contains="test"))
++
++# Test 8: Generator expression (non-pickleable)
++test_case("generator", Q(x__in=(i for i in range(3))))
++
++# Test 9: Range object (might be non-pickleable in some Python versions)
++test_case("range", Q(x__in=range(5)))
++
++# Test 10: Complex Q object combination
++q1 = Q(x__in={1: 'a', 2: 'b'}.keys())
++q2 = Q(y__in=[3, 4, 5])
++test_case("complex combination", q1 & q2)
++
++# Test 11: Nested Q objects
++test_case("nested Q", Q() | (Q(a=1) & Q(b__in={}.keys())))
++
++print("\n=== All tests completed ===")
+diff --git a/test_deepcopy_behavior.py b/test_deepcopy_behavior.py
+new file mode 100644
+index 0000000000..a8e0b7effd
+--- /dev/null
++++ b/test_deepcopy_behavior.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Q
++import copy
++
++print("=== Testing deepcopy behavior directly ===")
++
++# Test direct deepcopy
++q_with_dict_keys = Q(x__in={1: 'a', 2: 'b'}.keys())
++print(f"Original Q: {q_with_dict_keys}")
++
++try:
++    copied_q = copy.deepcopy(q_with_dict_keys)
++    print(f"Deepcopy result: {copied_q}")
++    print("SUCCESS: Direct deepcopy works")
++except Exception as e:
++    print(f"ERROR in direct deepcopy: {type(e).__name__}: {e}")
++
++print("\n=== Testing scenarios that trigger deepcopy in _combine ===")
++
++# Case 1: Empty Q() | Q(with dict_keys) - should trigger deepcopy of second Q
++try:
++    result = Q() | Q(x__in={1: 'a', 2: 'b'}.keys())
++    print(f"Q() | Q(x__in=dict_keys): {result}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++# Case 2: Q(with dict_keys) | Q() - should trigger deepcopy of first Q  
++try:
++    result = Q(x__in={1: 'a', 2: 'b'}.keys()) | Q()
++    print(f"Q(x__in=dict_keys) | Q(): {result}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++# Case 3: Non-empty Q | Q(with dict_keys) - should NOT trigger deepcopy, uses add() instead
++try:
++    result = Q(a=1) | Q(x__in={1: 'a', 2: 'b'}.keys())
++    print(f"Q(a=1) | Q(x__in=dict_keys): {result}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("=== Tests completed ===")
+diff --git a/test_operators.py b/test_operators.py
+new file mode 100644
+index 0000000000..76de0fad7f
+--- /dev/null
++++ b/test_operators.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, os.getcwd())
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Q
++
++print("=== Testing all Q operators with non-pickleable objects ===")
++
++# Test & operator
++try:
++    result = Q(a=1) & Q(x__in={}.keys())
++    print(f"& operator: SUCCESS - {result}")
++except Exception as e:
++    print(f"& operator: ERROR - {type(e).__name__}: {e}")
++
++# Test | operator  
++try:
++    result = Q(a=1) | Q(x__in={}.keys())
++    print(f"| operator: SUCCESS - {result}")
++except Exception as e:
++    print(f"| operator: ERROR - {type(e).__name__}: {e}")
++
++# Test ~ operator (invert)
++try:
++    result = ~Q(x__in={}.keys())
++    print(f"~ operator: SUCCESS - {result}")
++except Exception as e:
++    print(f"~ operator: ERROR - {type(e).__name__}: {e}")
++
++# Test chained operations
++try:
++    result = ~(Q(a=1) | Q(x__in={}.keys())) & Q(b=2)
++    print(f"Chained operations: SUCCESS - {result}")
++except Exception as e:
++    print(f"Chained operations: ERROR - {type(e).__name__}: {e}")
++
++print("=== All operator tests completed ===")

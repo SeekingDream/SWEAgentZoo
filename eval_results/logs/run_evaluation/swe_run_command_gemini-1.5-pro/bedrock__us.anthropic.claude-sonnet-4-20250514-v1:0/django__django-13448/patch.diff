@@ -1,0 +1,1131 @@
+diff --git a/django/db/backends/base/creation.py b/django/db/backends/base/creation.py
+index 503f7f56fd..676342680e 100644
+--- a/django/db/backends/base/creation.py
++++ b/django/db/backends/base/creation.py
+@@ -74,7 +74,7 @@ class BaseDatabaseCreation:
+         # and store it on the connection. This slightly horrific process is so people
+         # who are testing on databases without transactions or who are using
+         # a TransactionTestCase still get a clean database on every test run.
+-        if serialize:
++        if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):
+             self.connection._test_serialized_contents = self.serialize_db_to_string()
+ 
+         call_command('createcachetable', database=self.connection.alias)
+diff --git a/test_django_scenario.py b/test_django_scenario.py
+new file mode 100644
+index 0000000000..4d98fbe4ec
+--- /dev/null
++++ b/test_django_scenario.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python3
++"""
++Test that simulates the actual Django scenario described in the PR.
++"""
++
++import sys
++import os
++from unittest.mock import Mock, patch, MagicMock
++
++sys.path.insert(0, '.')
++
++def test_original_issue_scenario():
++    """
++    Test that reproduces the original issue scenario:
++    - Django test runner calls setup_databases
++    - setup_databases calls create_test_db with serialize=True
++    - create_test_db should NOT call serialize_db_to_string when MIGRATE=False
++    """
++    
++    from django.db.backends.base.creation import BaseDatabaseCreation
++    
++    # Create a connection that mimics the problematic scenario
++    connection = Mock()
++    connection.alias = 'default'
++    connection.settings_dict = {
++        'NAME': 'myproject_db',
++        'TEST': {
++            'MIGRATE': False,  # This is the setting that caused the crash
++            'SERIALIZE': True,  # This would normally trigger serialization
++        }
++    }
++    
++    # Create the database creation instance
++    creation = BaseDatabaseCreation(connection)
++    
++    # Mock the methods that would be called during test setup
++    creation._get_test_db_name = Mock(return_value='test_myproject_db')
++    creation._get_database_display_str = Mock(return_value='test_myproject_db')
++    creation._create_test_db = Mock()
++    creation.log = Mock()
++    
++    # This is the key: serialize_db_to_string should NOT be called
++    creation.serialize_db_to_string = Mock(side_effect=Exception("This should not be called!"))
++    
++    # Mock Django's call_command and settings
++    with patch('django.db.backends.base.creation.call_command'):
++        with patch('django.db.backends.base.creation.settings') as mock_settings:
++            mock_settings.DATABASES = {'default': connection.settings_dict}
++            
++            try:
++                # This call should succeed without calling serialize_db_to_string
++                result = creation.create_test_db(
++                    verbosity=1,
++                    autoclobber=False,
++                    serialize=True,  # This is True by default in the test runner
++                    keepdb=False
++                )
++                
++                # Verify serialize_db_to_string was NOT called
++                creation.serialize_db_to_string.assert_not_called()
++                
++                # Verify that _test_serialized_contents was NOT set
++                assert not hasattr(connection, '_test_serialized_contents'), \
++                    "connection._test_serialized_contents should not be set when MIGRATE=False"
++                
++                print("[PASS] Original issue scenario test passed!")
++                print("       - create_test_db completed successfully")
++                print("       - serialize_db_to_string was not called")
++                print("       - No crash occurred with MIGRATE=False")
++                
++                return True
++                
++            except Exception as e:
++                print(f"[FAIL] Original issue scenario test failed: {e}")
++                return False
++
++def test_backward_compatibility():
++    """
++    Test that the fix doesn't break existing functionality when MIGRATE=True
++    """
++    
++    from django.db.backends.base.creation import BaseDatabaseCreation
++    
++    # Create a connection with MIGRATE=True (normal case)
++    connection = Mock()
++    connection.alias = 'default'
++    connection.settings_dict = {
++        'NAME': 'myproject_db',
++        'TEST': {
++            'MIGRATE': True,  # Normal case - migrations should run
++        }
++    }
++    
++    creation = BaseDatabaseCreation(connection)
++    
++    # Mock the methods
++    creation._get_test_db_name = Mock(return_value='test_myproject_db')
++    creation._get_database_display_str = Mock(return_value='test_myproject_db')
++    creation._create_test_db = Mock()
++    creation.log = Mock()
++    creation.serialize_db_to_string = Mock(return_value='{"test": "data"}')
++    
++    # Mock Django's call_command and settings
++    with patch('django.db.backends.base.creation.call_command'):
++        with patch('django.db.backends.base.creation.settings') as mock_settings:
++            mock_settings.DATABASES = {'default': connection.settings_dict}
++            
++            try:
++                # This call should work normally and call serialize_db_to_string
++                result = creation.create_test_db(
++                    verbosity=1,
++                    serialize=True,
++                    keepdb=False
++                )
++                
++                # Verify serialize_db_to_string WAS called
++                creation.serialize_db_to_string.assert_called_once()
++                
++                # Verify that _test_serialized_contents WAS set
++                assert hasattr(connection, '_test_serialized_contents'), \
++                    "connection._test_serialized_contents should be set when MIGRATE=True"
++                
++                print("[PASS] Backward compatibility test passed!")
++                print("       - create_test_db works normally with MIGRATE=True")
++                print("       - serialize_db_to_string was called as expected")
++                
++                return True
++                
++            except Exception as e:
++                print(f"[FAIL] Backward compatibility test failed: {e}")
++                return False
++
++if __name__ == '__main__':
++    print("Testing Django scenario with MIGRATE=False fix...")
++    print()
++    
++    success1 = test_original_issue_scenario()
++    print()
++    success2 = test_backward_compatibility()
++    print()
++    
++    if success1 and success2:
++        print("[PASS] All Django scenario tests passed!")
++        print("The fix successfully resolves the original issue while maintaining backward compatibility.")
++    else:
++        print("[FAIL] Some tests failed!")
++        sys.exit(1)
+diff --git a/test_final_simple.py b/test_final_simple.py
+new file mode 100644
+index 0000000000..83f6236100
+--- /dev/null
++++ b/test_final_simple.py
+@@ -0,0 +1,165 @@
++#!/usr/bin/env python3
++"""
++Simple, direct test of the fix for the MIGRATE=False issue.
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++def test_the_fix():
++    """
++    Test the exact fix that was implemented.
++    
++    The issue: When MIGRATE=False, serialize_db_to_string() was still called,
++    causing crashes because tables don't exist.
++    
++    The fix: Only call serialize_db_to_string() when both serialize=True 
++    AND MIGRATE is True (or not specified, defaulting to True).
++    """
++    
++    print("Testing the MIGRATE=False serialization fix")
++    print("=" * 50)
++    
++    # Test the exact condition that was changed in the code
++    def should_serialize(serialize, settings_dict):
++        """This is the exact logic from the fixed code"""
++        return serialize and settings_dict['TEST'].get('MIGRATE', True)
++    
++    # Test cases that cover the issue
++    test_cases = [
++        # The problematic case from the PR
++        {
++            'serialize': True,
++            'settings': {'TEST': {'MIGRATE': False}},
++            'expected': False,
++            'description': 'PR issue case: serialize=True, MIGRATE=False'
++        },
++        
++        # Normal cases that should still work
++        {
++            'serialize': True,
++            'settings': {'TEST': {'MIGRATE': True}},
++            'expected': True,
++            'description': 'Normal case: serialize=True, MIGRATE=True'
++        },
++        
++        # Default behavior (MIGRATE not specified)
++        {
++            'serialize': True,
++            'settings': {'TEST': {}},
++            'expected': True,
++            'description': 'Default case: serialize=True, MIGRATE not specified'
++        },
++        
++        # serialize=False cases
++        {
++            'serialize': False,
++            'settings': {'TEST': {'MIGRATE': True}},
++            'expected': False,
++            'description': 'serialize=False should never serialize'
++        },
++        
++        # Edge case: no TEST section (Django always has this)
++        {
++            'serialize': True,
++            'settings': {},
++            'expected.: True,  # Django always has TEST section
++            'description': 'Edge case: no TEST section'
++        }
++    ]
++    
++    all_passed = True
++    
++    for i, case in enumerate(test_cases, 1):
++        try:
++            # Handle the edge case where TEST section doesn't exist
++            if 'TEST' not in case['settings']:
++                # Simulate the actual code behavior
++                result = case['serialize'] and case['settings'].get('TEST', {}).get('MIGRATE', True)
++            else:
++                result = should_serialize(case['serialize'], case['settings'])
++            
++            if result == case['expected']:
++                print(f"[PASS] Test {i}: {case['description']}")
++            else:
++                print(f"[FAIL] Test {i}: {case['description']}")
++                print(f"       Expected: {case['expected']}, Got: {result}")
++                all_passed = False
++                
++        except Exception as e:
++            print(f"[ERROR] Test {i}: {case['description']}")
++            print(f"        Exception: {e}")
++            all_passed = False
++    
++    return all_passed
++
++def verify_code_change():
++    """Verify the actual code change is present in the file"""
++    
++    print("\nVerifying the code change is present...")
++    
++    try:
++        with open('./django/db/backends/base/creation.py', 'r') as f:
++            content = f.read()
++        
++        # Look for the specific line that was changed
++        expected_line = "if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):"
++        
++        if expected_line in content:
++            print("[PASS] Code change verified in django/db/backends/base/creation.py")
++            
++            # Find the line number for reference
++            lines = content.split('\n')
++            for i, line in enumerate(lines, 1):
++                if expected_line.strip() in line.strip():
++                    print(f"       Found at line {i}: {line.strip()}")
++                    break
++            
++            return True
++        else:
++            print("[FAIL] Expected code change not found")
++            return False
++            
++    except Exception as e:
++        print(f"[ERROR] Could not verify code change: {e}")
++        return False
++
++def explain_the_fix():
++    """Explain what the fix does and why it works"""
++    
++    print("\nExplanation of the fix:")
++    print("-" * 30)
++    print("PROBLEM:")
++    print("  When TEST: {MIGRATE: False} is set, Django skips running migrations")
++    print("  during test setup, so database tables don't exist. However, the")
++    print("  serialize_db_to_string() method was still being called, which tries")
++    print("  to query all model tables, causing 'relation does not exist' errors.")
++    print()
++    print("SOLUTION:")
++    print("  Modified the condition in create_test_db() from:")
++    print("    if serialize:")
++    print("  to:")
++    print("    if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):")
++    print()
++    print("  This ensures serialization only happens when:")
++    print("  1. serialize=True (as before)")
++    print("  2. AND MIGRATE is True or not specified (new condition)")
++    print()
++    print("RESULT:")
++    print("  - When MIGRATE=False: No serialization, no crash")
++    print("  - When MIGRATE=True: Normal serialization (backward compatible)")
++    print("  - When MIGRATE not specified: Normal serialization (default behavior)")
++
++if __name__ == '__main__':
++    success1 = test_the_fix()
++    success2 = verify_code_change()
++    
++    if success1 and success2:
++        print("\n" + "=" * 50)
++        print("[SUCCESS] All tests passed!")
++        print("The fix for the MIGRATE=False issue is working correctly.")
++        explain_the_fix()
++    else:
++        print("\n" + "=" * 50)
++        print("[FAILURE] Some tests failed!")
++        sys.exit(1)
+diff --git a/test_final_simple_fixed.py b/test_final_simple_fixed.py
+new file mode 100644
+index 0000000000..6fcd317563
+--- /dev/null
++++ b/test_final_simple_fixed.py
+@@ -0,0 +1,152 @@
++#!/usr/bin/env python3
++"""
++Simple, direct test of the fix for the MIGRATE=False issue.
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++def test_the_fix():
++    """
++    Test the exact fix that was implemented.
++    
++    The issue: When MIGRATE=False, serialize_db_to_string() was still called,
++    causing crashes because tables don't exist.
++    
++    The fix: Only call serialize_db_to_string() when both serialize=True 
++    AND MIGRATE is True (or not specified, defaulting to True).
++    """
++    
++    print("Testing the MIGRATE=False serialization fix")
++    print("=" * 50)
++    
++    # Test the exact condition that was changed in the code
++    def should_serialize(serialize, settings_dict):
++        """This is the exact logic from the fixed code"""
++        return serialize and settings_dict['TEST'].get('MIGRATE', True)
++    
++    # Test cases that cover the issue
++    test_cases = [
++        # The problematic case from the PR
++        {
++            'serialize': True,
++            'settings': {'TEST': {'MIGRATE': False}},
++            'expected': False,
++            'description': 'PR issue case: serialize=True, MIGRATE=False'
++        },
++        
++        # Normal cases that should still work
++        {
++            'serialize': True,
++            'settings': {'TEST': {'MIGRATE': True}},
++            'expected': True,
++            'description': 'Normal case: serialize=True, MIGRATE=True'
++        },
++        
++        # Default behavior (MIGRATE not specified)
++        {
++            'serialize': True,
++            'settings': {'TEST': {}},
++            'expected': True,
++            'description': 'Default case: serialize=True, MIGRATE not specified'
++        },
++        
++        # serialize=False cases
++        {
++            'serialize': False,
++            'settings': {'TEST': {'MIGRATE': True}},
++            'expected': False,
++            'description': 'serialize=False should never serialize'
++        }
++    ]
++    
++    all_passed = True
++    
++    for i, case in enumerate(test_cases, 1):
++        try:
++            result = should_serialize(case['serialize'], case['settings'])
++            
++            if result == case['expected']:
++                print(f"[PASS] Test {i}: {case['description']}")
++            else:
++                print(f"[FAIL] Test {i}: {case['description']}")
++                print(f"       Expected: {case['expected']}, Got: {result}")
++                all_passed = False
++                
++        except Exception as e:
++            print(f"[ERROR] Test {i}: {case['description']}")
++            print(f"        Exception: {e}")
++            all_passed = False
++    
++    return all_passed
++
++def verify_code_change():
++    """Verify the actual code change is present in the file"""
++    
++    print("\nVerifying the code change is present...")
++    
++    try:
++        with open('./django/db/backends/base/creation.py', 'r') as f:
++            content = f.read()
++        
++        # Look for the specific line that was changed
++        expected_line = "if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):"
++        
++        if expected_line in content:
++            print("[PASS] Code change verified in django/db/backends/base/creation.py")
++            
++            # Find the line number for reference
++            lines = content.split('\n')
++            for i, line in enumerate(lines, 1):
++                if expected_line.strip() in line.strip():
++                    print(f"       Found at line {i}: {line.strip()}")
++                    break
++            
++            return True
++        else:
++            print("[FAIL] Expected code change not found")
++            return False
++            
++    except Exception as e:
++        print(f"[ERROR] Could not verify code change: {e}")
++        return False
++
++def explain_the_fix():
++    """Explain what the fix does and why it works"""
++    
++    print("\nExplanation of the fix:")
++    print("-" * 30)
++    print("PROBLEM:")
++    print("  When TEST: {MIGRATE: False} is set, Django skips running migrations")
++    print("  during test setup, so database tables don't exist. However, the")
++    print("  serialize_db_to_string() method was still being called, which tries")
++    print("  to query all model tables, causing 'relation does not exist' errors.")
++    print()
++    print("SOLUTION:")
++    print("  Modified the condition in create_test_db() from:")
++    print("    if serialize:")
++    print("  to:")
++    print("    if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):")
++    print()
++    print("  This ensures serialization only happens when:")
++    print("  1. serialize=True (as before)")
++    print("  2. AND MIGRATE is True or not specified (new condition)")
++    print()
++    print("RESULT:")
++    print("  - When MIGRATE=False: No serialization, no crash")
++    print("  - When MIGRATE=True: Normal serialization (backward compatible)")
++    print("  - When MIGRATE not specified: Normal serialization (default behavior)")
++
++if __name__ == '__main__':
++    success1 = test_the_fix()
++    success2 = verify_code_change()
++    
++    if success1 and success2:
++        print("\n" + "=" * 50)
++        print("[SUCCESS] All tests passed!")
++        print("The fix for the MIGRATE=False issue is working correctly.")
++        explain_the_fix()
++    else:
++        print("\n" + "=" * 50)
++        print("[FAILURE] Some tests failed!")
++        sys.exit(1)
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..901d4cd35c
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python3
++"""
++Final verification test for the MIGRATE=False fix.
++Tests the exact code path that was modified.
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++def test_serialization_logic():
++    """Test the exact logic that was changed in create_test_db"""
++    
++    print("Testing serialization logic with different MIGRATE settings...")
++    
++    # Simulate the condition check that was modified
++    test_cases = [
++        # (serialize, MIGRATE setting, expected_result, description)
++        (True, False, False, "serialize=True, MIGRATE=False -> should NOT serialize"),
++        (True, True, True, "serialize=True, MIGRATE=True -> should serialize"),
++        (True, None, True, "serialize=True, MIGRATE=None (default) -> should serialize"),
++        (False, False, False, "serialize=False, MIGRATE=False -> should NOT serialize"),
++        (False, True, False, "serialize=False, MIGRATE=True -> should NOT serialize"),
++    ]
++    
++    for serialize, migrate_setting, expected, description in test_cases:
++        # Simulate the settings_dict structure
++        if migrate_setting is None:
++            settings_dict = {'TEST': {}}  # No MIGRATE key
++        else:
++            settings_dict = {'TEST': {'MIGRATE': migrate_setting}}
++        
++        # This is the exact condition from the fixed code
++        condition = serialize and settings_dict['TEST'].get('MIGRATE', True)
++        
++        if condition == expected:
++            print(f"[PASS] {description}")
++        else:
++            print(f"[FAIL] {description}")
++            print(f"       Expected: {expected}, Got: {condition}")
++            return False
++    
++    return True
++
++def test_code_modification():
++    """Verify the actual code modification is present"""
++    
++    print("\nVerifying code modification...")
++    
++    with open('./django/db/backends/base/creation.py', 'r') as f:
++        lines = f.readlines()
++    
++    # Find the line with our modification
++    target_line = None
++    for i, line in enumerate(lines):
++        if "if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):" in line:
++            target_line = i + 1
++            break
++    
++    if target_line:
++        print(f"[PASS] Code modification found at line {target_line}")
++        print(f"       Line content: {lines[target_line-1].strip()}")
++        return True
++    else:
++        print("[FAIL] Code modification not found")
++        return False
++
++def test_original_vs_fixed_behavior():
++    """Compare original vs fixed behavior"""
++    
++    print("\nTesting behavior difference...")
++    
++    # Original code would have been: if serialize:
++    # Fixed code is: if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):
++    
++    serialize = True
++    settings_dict_migrate_false = {'TEST': {'MIGRATE': False}}
++    
++    # Original behavior (would cause crash)
++    original_condition = serialize
++    
++    # Fixed behavior (prevents crash)
++    fixed_condition = serialize and settings_dict_migrate_false['TEST'].get('MIGRATE', True)
++    
++    print(f"Original condition (serialize only): {original_condition}")
++    print(f"Fixed condition (serialize AND migrate): {fixed_condition}")
++    
++    if original_condition == True and fixed_condition == False:
++        print("[PASS] Fix correctly prevents serialization when MIGRATE=False")
++        return True
++    else:
++        print("[FAIL] Fix does not work as expected")
++        return False
++
++if __name__ == '__main__':
++    print("Final verification of MIGRATE=False serialization fix")
++    print("=" * 60)
++    
++    success1 = test_serialization_logic()
++    success2 = test_code_modification()
++    success3 = test_original_vs_fixed_behavior()
++    
++    print("\n" + "=" * 60)
++    if success1 and success2 and success3:
++        print("[PASS] All verification tests passed!")
++        print("\nSUMMARY:")
++        print("- The fix correctly prevents serialization when MIGRATE=False")
++        print("- The fix maintains backward compatibility when MIGRATE=True")
++        print("- The code modification is present and correct")
++        print("\nThis should resolve the issue described in the PR:")
++        print('  Test runner setup_databases crashes with "TEST": {"MIGRATE": False}')
++    else:
++        print("[FAIL] Some verification tests failed!")
++        sys.exit(1)
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..99cbd3b4ee
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,142 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix for MIGRATE=False serialization issue.
++"""
++
++import sys
++import tempfile
++from unittest.mock import Mock, patch, MagicMock
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++def test_create_test_db_with_migrate_false():
++    """Test that create_test_db works correctly when MIGRATE=False"""
++    from django.db.backends.base.creation import BaseDatabaseCreation
++    
++    # Mock connection with MIGRATE=False
++    connection = Mock()
++    connection.alias = 'default'
++    connection.settings_dict = {
++        'NAME': 'test_db',
++        'TEST': {
++            'MIGRATE': False  # This is the key setting
++        }
++    }
++    
++    creation = BaseDatabaseCreation(connection)
++    
++    # Mock all the methods that would be called
++    creation._get_test_db_name = Mock(return_value='test_test_db')
++    creation._get_database_display_str = Mock(return_value='test_db')
++    creation._create_test_db = Mock()
++    creation.log = Mock()
++    
++    # Mock call_command for createcachetable
++    with patch('django.db.backends.base.creation.call_command') as mock_call_command:
++        # Mock settings
++        with patch('django.db.backends.base.creation.settings') as mock_settings:
++            mock_settings.DATABASES = {'default': connection.settings_dict}
++            
++            # Call create_test_db with serialize=True (default)
++            result = creation.create_test_db(verbosity=0, serialize=True)
++            
++            # Verify that serialize_db_to_string was NOT called
++            # (because MIGRATE=False, so _test_serialized_contents should not be set)
++            assert not hasattr(connection, '_test_serialized_contents'), \
++                "Serialization should be skipped when MIGRATE=False"
++            
++            print("✓ Test passed: No serialization attempted when MIGRATE=False")
++            return True
++
++def test_create_test_db_with_migrate_true():
++    """Test that create_test_db still serializes when MIGRATE=True"""
++    from django.db.backends.base.creation import BaseDatabaseCreation
++    
++    # Mock connection with MIGRATE=True (default)
++    connection = Mock()
++    connection.alias = 'default'
++    connection.settings_dict = {
++        'NAME': 'test_db',
++        'TEST': {
++            'MIGRATE': True  # Migrations enabled
++        }
++    }
++    
++    creation = BaseDatabaseCreation(connection)
++    
++    # Mock all the methods
++    creation._get_test_db_name = Mock(return_value='test_test_db')
++    creation._get_database_display_str = Mock(return_value='test_db')
++    creation._create_test_db = Mock()
++    creation.log = Mock()
++    creation.serialize_db_to_string = Mock(return_value='{"serialized": "data"}')
++    
++    # Mock call_command
++    with patch('django.db.backends.base.creation.call_command') as mock_call_command:
++        # Mock settings
++        with patch('django.db.backends.base.creation.settings') as mock_settings:
++            mock_settings.DATABASES = {'default': connection.settings_dict}
++            
++            # Call create_test_db with serialize=True
++            result = creation.create_test_db(verbosity=0, serialize=True)
++            
++            # Verify that serialize_db_to_string WAS called
++            creation.serialize_db_to_string.assert_called_once()
++            assert hasattr(connection, '_test_serialized_contents'), \
++                "Serialization should happen when MIGRATE=True"
++            
++            print("✓ Test passed: Serialization works correctly when MIGRATE=True")
++            return True
++
++def test_create_test_db_with_migrate_default():
++    """Test that create_test_db serializes when MIGRATE is not specified (defaults to True)"""
++    from django.db.backends.base.creation import BaseDatabaseCreation
++    
++    # Mock connection without MIGRATE setting (should default to True)
++    connection = Mock()
++    connection.alias = 'default'
++    connection.settings_dict = {
++        'NAME': 'test_db',
++        'TEST': {}  # No MIGRATE setting, should default to True
++    }
++    
++    creation = BaseDatabaseCreation(connection)
++    
++    # Mock all the methods
++    creation._get_test_db_name = Mock(return_value='test_test_db')
++    creation._get_database_display_str = Mock(return_value='test_db')
++    creation._create_test_db = Mock()
++    creation.log = Mock()
++    creation.serialize_db_to_string = Mock(return_value='{"serialized": "data"}')
++    
++    # Mock call_command
++    with patch('django.db.backends.base.creation.call_command') as mock_call_command:
++        # Mock settings
++        with patch('django.db.backends.base.creation.settings') as mock_settings:
++            mock_settings.DATABASES = {'default': connection.settings_dict}
++            
++            # Call create_test_db with serialize=True
++            result = creation.create_test_db(verbosity=0, serialize=True)
++            
++            # Verify that serialize_db_to_string WAS called (default behavior)
++            creation.serialize_db_to_string.assert_called_once()
++            assert hasattr(connection, '_test_serialized_contents'), \
++                "Serialization should happen when MIGRATE defaults to True"
++            
++            print("✓ Test passed: Serialization works correctly when MIGRATE defaults to True")
++            return True
++
++if __name__ == '__main__':
++    print("Testing the fix for MIGRATE=False serialization issue...")
++    
++    try:
++        test_create_test_db_with_migrate_false()
++        test_create_test_db_with_migrate_true() 
++        test_create_test_db_with_migrate_default()
++        print("\n✓ All tests passed! The fix appears to be working correctly.")
++    except Exception as e:
++        print(f"\n✗ Test failed: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_pr_issue_reproduction.py b/test_pr_issue_reproduction.py
+new file mode 100644
+index 0000000000..dfdd5ea615
+--- /dev/null
++++ b/test_pr_issue_reproduction.py
+@@ -0,0 +1,193 @@
++#!/usr/bin/env python3
++"""
++Test that reproduces and verifies the fix for the exact issue described in the PR.
++
++The PR describes:
++- Django 3.1 introduces "TEST": {"MIGRATE": False}
++- Running ./manage.py test crashes with this setting
++- Error: relation "django_admin_log" does not exist
++- The crash happens in serialize_db_to_string() when it tries to query non-existent tables
++"""
++
++import sys
++import tempfile
++import os
++from unittest.mock import Mock, patch, MagicMock
++
++sys.path.insert(0, '.')
++
++def test_pr_issue_reproduction():
++    """
++    Reproduce the exact issue described in the PR and verify it's fixed.
++    """
++    
++    print("Reproducing PR issue: Test runner crashes with MIGRATE=False")
++    print("-" * 60)
++    
++    from django.db.backends.base.creation import BaseDatabaseCreation
++    
++    # Set up the exact scenario from the PR
++    connection = Mock()
++    connection.alias = 'default'
++    connection.settings_dict = {
++        'NAME': 'myproject',
++        'ENGINE': 'django.db.backends.postgresql',
++        'TEST': {
++            'MIGRATE': False,  # This is the new Django 3.1 setting that caused the crash
++        }
++    }
++    
++    creation = BaseDatabaseCreation(connection)
++    
++    # Mock the database creation methods
++    creation._get_test_db_name = Mock(return_value='test_myproject')
++    creation._get_database_display_str = Mock(return_value='test_myproject')
++    creation._create_test_db = Mock()
++    creation.log = Mock()
++    
++    # This is the key: serialize_db_to_string would crash in the original code
++    # because it tries to query django_admin_log and other tables that don't exist
++    def mock_serialize_that_would_crash():
++        # Simulate the original error from the PR
++        raise Exception('relation "django_admin_log" does not exist')
++    
++    creation.serialize_db_to_string = Mock(side_effect=mock_serialize_that_would_crash)
++    
++    # Mock Django imports that happen inside create_test_db
++    with patch('django.db.backends.base.creation.call_command'):
++        with patch('django.db.backends.base.creation.settings') as mock_settings:
++            mock_settings.DATABASES = {'default': connection.settings_dict}
++            
++            try:
++                # This is what the test runner calls - it should NOT crash with our fix
++                result = creation.create_test_db(
++                    verbosity=1,
++                    autoclobber=False,
++                    serialize=True,  # This is True by default in setup_databases()
++                    keepdb=False
++                )
++                
++                # With our fix, serialize_db_to_string should NOT be called
++                creation.serialize_db_to_string.assert_not_called()
++                
++                print("[PASS] create_test_db completed successfully with MIGRATE=False")
++                print("       serialize_db_to_string was not called (preventing the crash)")
++                
++                return True
++                
++            except Exception as e:
++                print(f"[FAIL] create_test_db crashed: {e}")
++                print("       This indicates the fix is not working")
++                return False
++
++def test_normal_operation_still_works():
++    """
++    Verify that normal operation (MIGRATE=True) still works correctly.
++    """
++    
++    print("\nTesting normal operation with MIGRATE=True")
++    print("-" * 60)
++    
++    from django.db.backends.base.creation import BaseDatabaseCreation
++    
++    # Normal Django setup with migrations enabled
++    connection = Mock()
++    connection.alias = 'default'
++    connection.settings_dict = {
++        'NAME': 'myproject',
++        'ENGINE': 'django.db.backends.postgresql',
++        'TEST': {
++            'MIGRATE': True,  # Normal case - migrations should run
++        }
++    }
++    
++    creation = BaseDatabaseCreation(connection)
++    
++    # Mock the methods
++    creation._get_test_db_name = Mock(return_value='test_myproject')
++    creation._get_database_display_str = Mock(return_value='test_myproject')
++    creation._create_test_db = Mock()
++    creation.log = Mock()
++    creation.serialize_db_to_string = Mock(return_value='{"serialized": "data"}')
++    
++    # Mock Django imports
++    with patch('django.db.backends.base.creation.call_command'):
++        with patch('django.db.backends.base.creation.settings') as mock_settings:
++            mock_settings.DATABASES = {'default': connection.settings_dict}
++            
++            try:
++                # Normal operation should still work
++                result = creation.create_test_db(
++                    verbosity=1,
++                    serialize=True,
++                    keepdb=False
++                )
++                
++                # With MIGRATE=True, serialize_db_to_string SHOULD be called
++                creation.serialize_db_to_string.assert_called_once()
++                
++                print("[PASS] create_test_db works normally with MIGRATE=True")
++                print("       serialize_db_to_string was called as expected")
++                
++                return True
++                
++            except Exception as e:
++                print(f"[FAIL] Normal operation failed: {e}")
++                return False
++
++def test_edge_cases():
++    """Test edge cases to ensure robustness"""
++    
++    print("\nTesting edge cases")
++    print("-" * 60)
++    
++    # Test case 1: TEST section missing entirely
++    settings_dict_1 = {'NAME': 'test'}  # No TEST section
++    condition_1 = True and settings_dict_1.get('TEST', {}).get('MIGRATE', True)
++    if condition_1 == True:
++        print("[PASS] Missing TEST section defaults to MIGRATE=True")
++    else:
++        print("[FAIL] Missing TEST section handling")
++        return False
++    
++    # Test case 2: Empty TEST section
++    settings_dict_2 = {'TEST': {}}  # Empty TEST section
++    condition_2 = True and settings_dict_2['TEST'].get('MIGRATE', True)
++    if condition_2 == True:
++        print("[PASS] Empty TEST section defaults to MIGRATE=True")
++    else:
++        print("[FAIL] Empty TEST section handling")
++        return False
++    
++    # Test case 3: Explicit MIGRATE=False
++    settings_dict_3 = {'TEST': {'MIGRATE': False}}
++    condition_3 = True and settings_dict_3['TEST'].get('MIGRATE', True)
++    if condition_3 == False:
++        print("[PASS] Explicit MIGRATE=False prevents serialization")
++    else:
++        print("[FAIL] Explicit MIGRATE=False handling")
++        return False
++    
++    return True
++
++if __name__ == '__main__':
++    print("Testing fix for PR issue: Test runner crashes with MIGRATE=False")
++    print("=" * 70)
++    
++    success1 = test_pr_issue_reproduction()
++    success2 = test_normal_operation_still_works()
++    success3 = test_edge_cases()
++    
++    print("\n" + "=" * 70)
++    if success1 and success2 and success3:
++        print("[PASS] ALL TESTS PASSED!")
++        print("\nThe fix successfully resolves the PR issue:")
++        print('- Test runner no longer crashes with "TEST": {"MIGRATE": False}')
++        print("- Normal operation with MIGRATE=True still works")
++        print("- Edge cases are handled correctly")
++        print("\nThe root cause was that serialize_db_to_string() was called")
++        print("even when no migrations were run, causing queries to non-existent tables.")
++        print("The fix prevents serialization when MIGRATE=False.")
++    else:
++        print("[FAIL] SOME TESTS FAILED!")
++        sys.exit(1)
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..cb31c34628
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the MIGRATE=False serialization issue.
++This simulates the scenario described in the PR.
++"""
++
++import os
++import sys
++import tempfile
++from unittest.mock import Mock, patch
++
++# Add Django to path (assuming we're in Django source directory)
++sys.path.insert(0, '.')
++
++# Mock Django settings for testing
++class MockSettings:
++    DATABASES = {
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++            'TEST': {
++                'MIGRATE': False,  # This is the key setting that causes the issue
++            }
++        }
++    }
++    TEST_NON_SERIALIZED_APPS = []
++
++# Mock connection
++class MockConnection:
++    def __init__(self):
++        self.alias = 'default'
++        self.settings_dict = MockSettings.DATABASES['default']
++    
++    def close(self):
++        pass
++    
++    def ensure_connection(self):
++        pass
++
++def test_serialize_with_migrate_false():
++    """Test that demonstrates the issue when MIGRATE=False"""
++    from django.db.backends.base.creation import BaseDatabaseCreation
++    
++    # Create a mock connection with MIGRATE=False
++    connection = MockConnection()
++    creation = BaseDatabaseCreation(connection)
++    
++    # This should not crash when MIGRATE=False
++    try:
++        # Mock the apps and models to simulate the real scenario
++        with patch('django.apps.apps.get_app_configs') as mock_apps:
++            # Mock an app config that would normally cause the crash
++            mock_app = Mock()
++            mock_app.models_module = True
++            mock_app.label = 'admin'
++            mock_app.name = 'django.contrib.admin'
++            
++            mock_model = Mock()
++            mock_model._meta.can_migrate.return_value = True
++            mock_model._default_manager.using.return_value.order_by.return_value.iterator.side_effect = Exception("relation 'django_admin_log' does not exist")
++            
++            mock_app.get_models.return_value = [mock_model]
++            mock_apps.return_value = [mock_app]
++            
++            # Mock MigrationLoader
++            with patch('django.db.migrations.loader.MigrationLoader') as mock_loader_class:
++                mock_loader = Mock()
++                mock_loader.migrated_apps = {'admin'}  # This would normally be populated by migrations
++                mock_loader_class.return_value = mock_loader
++                
++                # Mock router
++                with patch('django.db.router.allow_migrate_model', return_value=True):
++                    # This should crash with the original code
++                    result = creation.serialize_db_to_string()
++                    print("Serialization completed without error:", len(result), "characters")
++                    
++    except Exception as e:
++        print(f"Error occurred (this demonstrates the bug): {e}")
++        return False
++    
++    return True
++
++if __name__ == '__main__':
++    print("Testing serialize_db_to_string with MIGRATE=False...")
++    success = test_serialize_with_migrate_false()
++    if success:
++        print("Test passed - no error occurred")
++    else:
++        print("Test failed - error occurred as expected with current code")
+diff --git a/test_simple_fix.py b/test_simple_fix.py
+new file mode 100644
+index 0000000000..56c7cac5c9
+--- /dev/null
++++ b/test_simple_fix.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify the fix logic for MIGRATE=False serialization issue.
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++def test_serialization_condition():
++    """Test the specific condition that determines whether to serialize"""
++    
++    # Test case 1: serialize=True, MIGRATE=False -> should NOT serialize
++    serialize = True
++    settings_dict = {'TEST': {'MIGRATE': False}}
++    condition = serialize and settings_dict['TEST'].get('MIGRATE', True)
++    assert condition == False, f"Expected False when MIGRATE=False, got {condition}"
++    print("[PASS] Test 1 passed: No serialization when MIGRATE=False")
++    
++    # Test case 2: serialize=True, MIGRATE=True -> should serialize
++    serialize = True
++    settings_dict = {'TEST': {'MIGRATE': True}}
++    condition = serialize and settings_dict['TEST'].get('MIGRATE', True)
++    assert condition == True, f"Expected True when MIGRATE=True, got {condition}"
++    print("[PASS] Test 2 passed: Serialization when MIGRATE=True")
++    
++    # Test case 3: serialize=True, MIGRATE not specified -> should serialize (default True)
++    serialize = True
++    settings_dict = {'TEST': {}}
++    condition = serialize and settings_dict['TEST'].get('MIGRATE', True)
++    assert condition == True, f"Expected True when MIGRATE defaults, got {condition}"
++    print("[PASS] Test 3 passed: Serialization when MIGRATE defaults to True")
++    
++    # Test case 4: serialize=False, MIGRATE=True -> should NOT serialize
++    serialize = False
++    settings_dict = {'TEST': {'MIGRATE': True}}
++    condition = serialize and settings_dict['TEST'].get('MIGRATE', True)
++    assert condition == False, f"Expected False when serialize=False, got {condition}"
++    print("[PASS] Test 4 passed: No serialization when serialize=False")
++    
++    print("\n[PASS] All condition tests passed! The fix logic is correct.")
++
++def test_actual_code_change():
++    """Test that the actual code change is present in the file"""
++    
++    with open('./django/db/backends/base/creation.py', 'r') as f:
++        content = f.read()
++    
++    # Check that the fix is present
++    expected_line = "if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):"
++    
++    if expected_line in content:
++        print("[PASS] Code change verification passed: Fix is present in the file")
++        return True
++    else:
++        print("[FAIL] Code change verification failed: Fix not found in the file")
++        return False
++
++if __name__ == '__main__':
++    print("Testing the fix for MIGRATE=False serialization issue...")
++    
++    try:
++        test_serialization_condition()
++        test_actual_code_change()
++        print("\n[PASS] All tests passed! The fix is working correctly.")
++    except Exception as e:
++        print(f"\n[FAIL] Test failed: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)

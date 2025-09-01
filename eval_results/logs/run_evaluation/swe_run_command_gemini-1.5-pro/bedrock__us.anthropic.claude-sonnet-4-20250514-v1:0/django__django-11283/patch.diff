@@ -1,0 +1,807 @@
+diff --git a/django/contrib/auth/migrations/0011_update_proxy_permissions.py b/django/contrib/auth/migrations/0011_update_proxy_permissions.py
+index 0e66649695..ac5c807601 100644
+--- a/django/contrib/auth/migrations/0011_update_proxy_permissions.py
++++ b/django/contrib/auth/migrations/0011_update_proxy_permissions.py
+@@ -24,10 +24,29 @@ def update_proxy_model_permissions(apps, schema_editor, reverse=False):
+         proxy_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=False)
+         old_content_type = proxy_content_type if reverse else concrete_content_type
+         new_content_type = concrete_content_type if reverse else proxy_content_type
+-        Permission.objects.filter(
++        
++        # Get permissions that need to be updated
++        permissions_to_update = Permission.objects.filter(
+             permissions_query,
+             content_type=old_content_type,
+-        ).update(content_type=new_content_type)
++        )
++        
++        # Check for existing permissions with the same codename and new content_type
++        # to avoid IntegrityError due to unique constraint violation
++        for permission in permissions_to_update:
++            existing_permission = Permission.objects.filter(
++                content_type=new_content_type,
++                codename=permission.codename,
++            ).first()
++            
++            if existing_permission:
++                # If a permission with the same codename already exists for the new content_type,
++                # delete the old permission instead of updating it to avoid constraint violation
++                permission.delete()
++            else:
++                # Safe to update since no conflict exists
++                permission.content_type = new_content_type
++                permission.save()
+ 
+ 
+ def revert_proxy_model_permissions(apps, schema_editor):
+diff --git a/django/contrib/auth/migrations/0011_update_proxy_permissions.py.backup b/django/contrib/auth/migrations/0011_update_proxy_permissions.py.backup
+new file mode 100644
+index 0000000000..0e66649695
+--- /dev/null
++++ b/django/contrib/auth/migrations/0011_update_proxy_permissions.py.backup
+@@ -0,0 +1,48 @@
++from django.db import migrations
++from django.db.models import Q
++
++
++def update_proxy_model_permissions(apps, schema_editor, reverse=False):
++    """
++    Update the content_type of proxy model permissions to use the ContentType
++    of the proxy model.
++    """
++    Permission = apps.get_model('auth', 'Permission')
++    ContentType = apps.get_model('contenttypes', 'ContentType')
++    for Model in apps.get_models():
++        opts = Model._meta
++        if not opts.proxy:
++            continue
++        proxy_default_permissions_codenames = [
++            '%s_%s' % (action, opts.model_name)
++            for action in opts.default_permissions
++        ]
++        permissions_query = Q(codename__in=proxy_default_permissions_codenames)
++        for codename, name in opts.permissions:
++            permissions_query = permissions_query | Q(codename=codename, name=name)
++        concrete_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=True)
++        proxy_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=False)
++        old_content_type = proxy_content_type if reverse else concrete_content_type
++        new_content_type = concrete_content_type if reverse else proxy_content_type
++        Permission.objects.filter(
++            permissions_query,
++            content_type=old_content_type,
++        ).update(content_type=new_content_type)
++
++
++def revert_proxy_model_permissions(apps, schema_editor):
++    """
++    Update the content_type of proxy model permissions to use the ContentType
++    of the concrete model.
++    """
++    update_proxy_model_permissions(apps, schema_editor, reverse=True)
++
++
++class Migration(migrations.Migration):
++    dependencies = [
++        ('auth', '0010_alter_group_name_max_length'),
++        ('contenttypes', '0002_remove_content_type_name'),
++    ]
++    operations = [
++        migrations.RunPython(update_proxy_model_permissions, revert_proxy_model_permissions),
++    ]
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..d20377de99
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test that simulates the actual scenario described in the PR.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++def test_comprehensive_scenario():
++    """
++    Test the comprehensive scenario that simulates the actual PR issue.
++    This tests running the actual migration with the fix.
++    """
++    print("Testing comprehensive scenario...")
++    
++    # Create tables up to migration 0010 (before the problematic one)
++    from django.core.management import execute_from_command_line
++    execute_from_command_line(['manage.py', 'migrate', 'contenttypes'])
++    execute_from_command_line(['manage.py', 'migrate', 'auth', '0010'])
++    
++    from django.contrib.auth.models import Permission
++    from django.contrib.contenttypes.models import ContentType
++    
++    # Get existing content types
++    user_ct = ContentType.objects.get(app_label='auth', model='user')
++    
++    # Simulate the scenario: create a proxy content type and permissions
++    # This simulates what happens when models are "recreated as a proxy"
++    proxy_ct = ContentType.objects.create(app_label='auth', model='agency')  # Using 'agency' like in the PR
++    
++    # Create permissions for the concrete model (User)
++    concrete_perm = Permission.objects.create(
++        content_type=user_ct,
++        codename='add_agency',  # Using the same codename from the PR error
++        name='Can add agency'
++    )
++    
++    # Create permissions for the proxy model (this is what causes the issue)
++    proxy_perm = Permission.objects.create(
++        content_type=proxy_ct,
++        codename='add_agency',  # Same codename - this will cause the duplicate key error
++        name='Can add agency proxy'
++    )
++    
++    print("Created scenario matching the PR description:")
++    print(f"- Concrete model permissions: {Permission.objects.filter(content_type=user_ct, codename='add_agency').count()}")
++    print(f"- Proxy model permissions: {Permission.objects.filter(content_type=proxy_ct, codename='add_agency').count()}")
++    
++    # Now try to run the problematic migration 0011
++    print("Running migration auth.0011_update_proxy_permissions...")
++    try:
++        execute_from_command_line(['manage.py', 'migrate', 'auth', '0011'])
++        print("SUCCESS: Migration completed without IntegrityError!")
++        
++        # Check the final state
++        concrete_perms_after = Permission.objects.filter(content_type=user_ct, codename='add_agency')
++        proxy_perms_after = Permission.objects.filter(content_type=proxy_ct, codename='add_agency')
++        
++        print(f"After migration:")
++        print(f"- Concrete model permissions: {concrete_perms_after.count()}")
++        print(f"- Proxy model permissions: {proxy_perms_after.count()}")
++        
++        # The migration should have handled the duplicates properly
++        total_perms = concrete_perms_after.count() + proxy_perms_after.count()
++        if total_perms <= 2:  # Should not have more permissions than we started with
++            print("SUCCESS: Migration handled duplicates correctly!")
++            return True
++        else:
++            print(f"ERROR: Too many permissions after migration: {total_perms}")
++            return False
++            
++    except Exception as e:
++        print(f"ERROR: Migration failed: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == '__main__':
++    test_comprehensive_scenario()
+diff --git a/test_fixed_migration.py b/test_fixed_migration.py
+new file mode 100644
+index 0000000000..678e60acdc
+--- /dev/null
++++ b/test_fixed_migration.py
+@@ -0,0 +1,171 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fixed proxy permissions migration.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import Permission
++from django.contrib.contenttypes.models import ContentType
++from django.db import IntegrityError
++from django.db.models import Q
++
++def update_proxy_model_permissions_fixed(apps, schema_editor, reverse=False):
++    """
++    Fixed version of update_proxy_model_permissions that handles duplicates.
++    """
++    Permission = apps.get_model('auth', 'Permission')
++    ContentType = apps.get_model('contenttypes', 'ContentType')
++    for Model in apps.get_models():
++        opts = Model._meta
++        if not opts.proxy:
++            continue
++        proxy_default_permissions_codenames = [
++            '%s_%s' % (action, opts.model_name)
++            for action in opts.default_permissions
++        ]
++        permissions_query = Q(codename__in=proxy_default_permissions_codenames)
++        for codename, name in opts.permissions:
++            permissions_query = permissions_query | Q(codename=codename, name=name)
++        concrete_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=True)
++        proxy_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=False)
++        old_content_type = proxy_content_type if reverse else concrete_content_type
++        new_content_type = concrete_content_type if reverse else proxy_content_type
++        
++        # Get permissions that need to be updated
++        permissions_to_update = Permission.objects.filter(
++            permissions_query,
++            content_type=old_content_type,
++        )
++        
++        # Check for existing permissions with the same codename and new content_type
++        # to avoid IntegrityError due to unique constraint violation
++        for permission in permissions_to_update:
++            existing_permission = Permission.objects.filter(
++                content_type=new_content_type,
++                codename=permission.codename,
++            ).first()
++            
++            if existing_permission:
++                # If a permission with the same codename already exists for the new content_type,
++                # delete the old permission instead of updating it to avoid constraint violation
++                permission.delete()
++            else:
++                # Safe to update since no conflict exists
++                permission.content_type = new_content_type
++                permission.save()
++
++def test_fixed_migration():
++    """Test the fixed proxy permissions migration."""
++    print("Testing fixed proxy permissions migration...")
++    
++    # Create tables
++    from django.core.management import execute_from_command_line
++    execute_from_command_line(['manage.py', 'migrate', 'contenttypes'])
++    execute_from_command_line(['manage.py', 'migrate', 'auth', '0010'])
++    
++    # Get existing content types
++    user_ct = ContentType.objects.get(app_label='auth', model='user')
++    
++    # Create a proxy content type
++    proxy_ct = ContentType.objects.create(app_label='auth', model='userproxy')
++    
++    # Create permissions for the concrete model
++    concrete_perm = Permission.objects.create(
++        content_type=user_ct,
++        codename='test_user',
++        name='Can test user'
++    )
++    
++    # Create permissions for the proxy model (simulating the duplicate scenario)
++    proxy_perm = Permission.objects.create(
++        content_type=proxy_ct,
++        codename='test_user',
++        name='Can test user proxy'
++    )
++    print("Created permissions for both concrete and proxy models")
++    print(f"Initial concrete permissions: {Permission.objects.filter(content_type=user_ct, codename='test_user').count()}")
++    print(f"Initial proxy permissions: {Permission.objects.filter(content_type=proxy_ct, codename='test_user').count()}")
++    
++    # Test fixed approach
++    print("Testing fixed approach...")
++    try:
++        from django.apps import apps
++        
++        # Create a mock model that looks like a proxy
++        class MockProxyModel:
++            class _meta:
++                proxy = True
++                model_name = 'user'
++                default_permissions = ('test',)
++                permissions = []
++        
++        # Mock apps.get_models to return our test case
++        original_get_models = apps.get_models
++        def mock_get_models():
++            return [MockProxyModel]
++        
++        apps.get_models = mock_get_models
++        
++        # Mock ContentType.objects.get_for_model
++        original_get_for_model = ContentType.objects.get_for_model
++        def mock_get_for_model(model, for_concrete_model=True):
++            if for_concrete_model:
++                return user_ct
++            else:
++                return proxy_ct
++        
++        ContentType.objects.get_for_model = mock_get_for_model
++        
++        # Run the fixed migration function
++        update_proxy_model_permissions_fixed(apps, None, reverse=False)
++        
++        # Restore original methods
++        apps.get_models = original_get_models
++        ContentType.objects.get_for_model = original_get_for_model
++        
++        print("SUCCESS: Fixed approach completed without IntegrityError")
++        
++        # Check the results
++        concrete_perms = Permission.objects.filter(content_type=user_ct, codename='test_user')
++        proxy_perms = Permission.objects.filter(content_type=proxy_ct, codename='test_user')
++        
++        print(f"Final concrete permissions: {concrete_perms.count()}")
++        print(f"Final proxy permissions: {proxy_perms.count()}")
++        
++        if concrete_perms.count() == 0 and proxy_perms.count() == 1:
++            print("SUCCESS: Duplicate permission was properly handled by deleting the old one")
++            return True
++        else:
++            print("ERROR: Unexpected permission counts")
++            return False
++        
++    except Exception as e:
++        print(f"ERROR: Fixed approach failed: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == '__main__':
++    test_fixed_migration()
+diff --git a/test_normal_case.py b/test_normal_case.py
+new file mode 100644
+index 0000000000..6b684e8a5a
+--- /dev/null
++++ b/test_normal_case.py
+@@ -0,0 +1,165 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fixed migration still works for the normal case (no duplicates).
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import Permission
++from django.contrib.contenttypes.models import ContentType
++from django.db import IntegrityError
++from django.db.models import Q
++
++def update_proxy_model_permissions_fixed(apps, schema_editor, reverse=False):
++    """
++    Fixed version of update_proxy_model_permissions that handles duplicates.
++    """
++    Permission = apps.get_model('auth', 'Permission')
++    ContentType = apps.get_model('contenttypes', 'ContentType')
++    for Model in apps.get_models():
++        opts = Model._meta
++        if not opts.proxy:
++            continue
++        proxy_default_permissions_codenames = [
++            '%s_%s' % (action, opts.model_name)
++            for action in opts.default_permissions
++        ]
++        permissions_query = Q(codename__in=proxy_default_permissions_codenames)
++        for codename, name in opts.permissions:
++            permissions_query = permissions_query | Q(codename=codename, name=name)
++        concrete_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=True)
++        proxy_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=False)
++        old_content_type = proxy_content_type if reverse else concrete_content_type
++        new_content_type = concrete_content_type if reverse else proxy_content_type
++        
++        # Get permissions that need to be updated
++        permissions_to_update = Permission.objects.filter(
++            permissions_query,
++            content_type=old_content_type,
++        )
++        
++        # Check for existing permissions with the same codename and new content_type
++        # to avoid IntegrityError due to unique constraint violation
++        for permission in permissions_to_update:
++            existing_permission = Permission.objects.filter(
++                content_type=new_content_type,
++                codename=permission.codename,
++            ).first()
++            
++            if existing_permission:
++                # If a permission with the same codename already exists for the new content_type,
++                # delete the old permission instead of updating it to avoid constraint violation
++                permission.delete()
++            else:
++                # Safe to update since no conflict exists
++                permission.content_type = new_content_type
++                permission.save()
++
++def test_normal_case():
++    """Test the normal case where no duplicates exist."""
++    print("Testing normal case (no duplicates)...")
++    
++    # Create tables
++    from django.core.management import execute_from_command_line
++    execute_from_command_line(['manage.py', 'migrate', 'contenttypes'])
++    execute_from_command_line(['manage.py', 'migrate', 'auth', '0010'])
++    
++    # Get existing content types
++    user_ct = ContentType.objects.get(app_label='auth', model='user')
++    
++    # Create a proxy content type
++    proxy_ct = ContentType.objects.create(app_label='auth', model='userproxy')
++    
++    # Create permissions ONLY for the concrete model (normal case)
++    concrete_perm = Permission.objects.create(
++        content_type=user_ct,
++        codename='test_user',
++        name='Can test user'
++    )
++    
++    print("Created permission only for concrete model (normal case)")
++    print(f"Initial concrete permissions: {Permission.objects.filter(content_type=user_ct, codename='test_user').count()}")
++    print(f"Initial proxy permissions: {Permission.objects.filter(content_type=proxy_ct, codename='test_user').count()}")
++    
++    # Test normal migration
++    print("Testing normal migration...")
++    try:
++        from django.apps import apps
++        
++        # Create a mock model that looks like a proxy
++        class MockProxyModel:
++            class _meta:
++                proxy = True
++                model_name = 'user'
++                default_permissions = ('test',)
++                permissions = []
++        
++        # Mock apps.get_models to return our test case
++        original_get_models = apps.get_models
++        def mock_get_models():
++            return [MockProxyModel]
++        
++        apps.get_models = mock_get_models
++        
++        # Mock ContentType.objects.get_for_model
++        original_get_for_model = ContentType.objects.get_for_model
++        def mock_get_for_model(model, for_concrete_model=True):
++            if for_concrete_model:
++                return user_ct
++            else:
++                return proxy_ct
++        
++        ContentType.objects.get_for_model = mock_get_for_model
++        
++        # Run the migration function
++        update_proxy_model_permissions_fixed(apps, None, reverse=False)
++        
++        # Restore original methods
++        apps.get_models = original_get_models
++        ContentType.objects.get_for_model = original_get_for_model
++        
++        print("SUCCESS: Normal migration completed without IntegrityError")
++        
++        # Check the results
++        concrete_perms = Permission.objects.filter(content_type=user_ct, codename='test_user')
++        proxy_perms = Permission.objects.filter(content_type=proxy_ct, codename='test_user')
++        
++        print(f"Final concrete permissions: {concrete_perms.count()}")
++        print(f"Final proxy permissions: {proxy_perms.count()}")
++        
++        if concrete_perms.count() == 0 and proxy_perms.count() == 1:
++            print("SUCCESS: Permission was properly moved from concrete to proxy")
++            return True
++        else:
++            print("ERROR: Unexpected permission counts")
++            return False
++        
++    except Exception as e:
++        print(f"ERROR: Normal migration failed: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == '__main__':
++    test_normal_case()
+diff --git a/test_proxy_permissions.py b/test_proxy_permissions.py
+new file mode 100644
+index 0000000000..394baab39c
+--- /dev/null
++++ b/test_proxy_permissions.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the proxy permissions migration issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import Permission
++from django.contrib.contenttypes.models import ContentType
++from django.db import IntegrityError
++
++def test_proxy_permissions_issue():
++    """Test the proxy permissions migration issue."""
++    print("Testing proxy permissions migration issue...")
++    
++    # Create tables
++    from django.core.management import execute_from_command_line
++    execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++    
++    # Get the User model (concrete) 
++    from django.contrib.auth.models import User
++    user_ct = ContentType.objects.get_for_model(User)
++    
++    # Create a fake proxy content type 
++    proxy_ct, created = ContentType.objects.get_or_create(
++        app_label='auth',
++        model='userproxy'
++    )
++    
++    # Create permissions for the concrete model
++    concrete_perm, created = Permission.objects.get_or_create(
++        content_type=user_ct,
++        codename='add_user',
++        defaults={'name': 'Can add user'}
++    )
++    
++    # Create permissions for the proxy model 
++    proxy_perm, created = Permission.objects.get_or_create(
++        content_type=proxy_ct,
++        codename='add_user',
++        defaults={'name': 'Can add user proxy'}
++    )
++    print("Created permissions for both concrete and proxy models")
++    
++    # Now simulate what the migration does - try to update concrete permissions to proxy
++    print("Simulating migration update...")
++    try:
++        Permission.objects.filter(
++            content_type=user_ct,
++            codename='add_user'
++        ).update(content_type=proxy_ct)
++        print("ERROR: Migration should have failed but didn't!")
++        return False
++    except IntegrityError as e:
++        print(f"SUCCESS: Expected IntegrityError occurred: {e}")
++        return True
++
++if __name__ == '__main__':
++    test_proxy_permissions_issue()
+diff --git a/test_reverse_migration.py b/test_reverse_migration.py
+new file mode 100644
+index 0000000000..8b8e733ced
+--- /dev/null
++++ b/test_reverse_migration.py
+@@ -0,0 +1,172 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fixed proxy permissions migration works in reverse too.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import Permission
++from django.contrib.contenttypes.models import ContentType
++from django.db import IntegrityError
++from django.db.models import Q
++
++def update_proxy_model_permissions_fixed(apps, schema_editor, reverse=False):
++    """
++    Fixed version of update_proxy_model_permissions that handles duplicates.
++    """
++    Permission = apps.get_model('auth', 'Permission')
++    ContentType = apps.get_model('contenttypes', 'ContentType')
++    for Model in apps.get_models():
++        opts = Model._meta
++        if not opts.proxy:
++            continue
++        proxy_default_permissions_codenames = [
++            '%s_%s' % (action, opts.model_name)
++            for action in opts.default_permissions
++        ]
++        permissions_query = Q(codename__in=proxy_default_permissions_codenames)
++        for codename, name in opts.permissions:
++            permissions_query = permissions_query | Q(codename=codename, name=name)
++        concrete_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=True)
++        proxy_content_type = ContentType.objects.get_for_model(Model, for_concrete_model=False)
++        old_content_type = proxy_content_type if reverse else concrete_content_type
++        new_content_type = concrete_content_type if reverse else proxy_content_type
++        
++        # Get permissions that need to be updated
++        permissions_to_update = Permission.objects.filter(
++            permissions_query,
++            content_type=old_content_type,
++        )
++        
++        # Check for existing permissions with the same codename and new content_type
++        # to avoid IntegrityError due to unique constraint violation
++        for permission in permissions_to_update:
++            existing_permission = Permission.objects.filter(
++                content_type=new_content_type,
++                codename=permission.codename,
++            ).first()
++            
++            if existing_permission:
++                # If a permission with the same codename already exists for the new content_type,
++                # delete the old permission instead of updating it to avoid constraint violation
++                permission.delete()
++            else:
++                # Safe to update since no conflict exists
++                permission.content_type = new_content_type
++                permission.save()
++
++def test_reverse_migration():
++    """Test the reverse migration (proxy -> concrete)."""
++    print("Testing reverse proxy permissions migration...")
++    
++    # Create tables
++    from django.core.management import execute_from_command_line
++    execute_from_command_line(['manage.py', 'migrate', 'contenttypes'])
++    execute_from_command_line(['manage.py', 'migrate', 'auth', '0010'])
++    
++    # Get existing content types
++    user_ct = ContentType.objects.get(app_label='auth', model='user')
++    
++    # Create a proxy content type
++    proxy_ct = ContentType.objects.create(app_label='auth', model='userproxy')
++    
++    # Create permissions for the proxy model (starting state after forward migration)
++    proxy_perm = Permission.objects.create(
++        content_type=proxy_ct,
++        codename='test_user',
++        name='Can test user proxy'
++    )
++    
++    # Create permissions for the concrete model (simulating the duplicate scenario for reverse)
++    concrete_perm = Permission.objects.create(
++        content_type=user_ct,
++        codename='test_user',
++        name='Can test user'
++    )
++    
++    print("Created permissions for both proxy and concrete models")
++    print(f"Initial proxy permissions: {Permission.objects.filter(content_type=proxy_ct, codename='test_user').count()}")
++    print(f"Initial concrete permissions: {Permission.objects.filter(content_type=user_ct, codename='test_user').count()}")
++    
++    # Test reverse migration
++    print("Testing reverse migration...")
++    try:
++        from django.apps import apps
++        
++        # Create a mock model that looks like a proxy
++        class MockProxyModel:
++            class _meta:
++                proxy = True
++                model_name = 'user'
++                default_permissions = ('test',)
++                permissions = []
++        
++        # Mock apps.get_models to return our test case
++        original_get_models = apps.get_models
++        def mock_get_models():
++            return [MockProxyModel]
++        
++        apps.get_models = mock_get_models
++        
++        # Mock ContentType.objects.get_for_model
++        original_get_for_model = ContentType.objects.get_for_model
++        def mock_get_for_model(model, for_concrete_model=True):
++            if for_concrete_model:
++                return user_ct
++            else:
++                return proxy_ct
++        
++        ContentType.objects.get_for_model = mock_get_for_model
++        
++        # Run the reverse migration function
++        update_proxy_model_permissions_fixed(apps, None, reverse=True)
++        
++        # Restore original methods
++        apps.get_models = original_get_models
++        ContentType.objects.get_for_model = original_get_for_model
++        
++        print("SUCCESS: Reverse migration completed without IntegrityError")
++        
++        # Check the results
++        proxy_perms = Permission.objects.filter(content_type=proxy_ct, codename='test_user')
++        concrete_perms = Permission.objects.filter(content_type=user_ct, codename='test_user')
++        
++        print(f"Final proxy permissions: {proxy_perms.count()}")
++        print(f"Final concrete permissions: {concrete_perms.count()}")
++        
++        if proxy_perms.count() == 0 and concrete_perms.count() == 1:
++            print("SUCCESS: Reverse migration properly handled duplicates")
++            return True
++        else:
++            print("ERROR: Unexpected permission counts")
++            return False
++        
++    except Exception as e:
++        print(f"ERROR: Reverse migration failed: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == '__main__':
++    test_reverse_migration()

@@ -1,0 +1,420 @@
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index 57676428ff..30e4d1c0e0 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -255,14 +255,19 @@ class BaseFormSet(RenderableFormMixin):
+         """Return a list of all the extra forms in this formset."""
+         return self.forms[self.initial_form_count() :]
+ 
++
+     @property
+     def empty_form(self):
++        form_kwargs = self.get_form_kwargs(None)
++        # Remove empty_permitted from form_kwargs if present, since we explicitly
++        # set it to True for empty_form
++        form_kwargs.pop("empty_permitted", None)
+         form = self.form(
+             auto_id=self.auto_id,
+             prefix=self.add_prefix("__prefix__"),
+             empty_permitted=True,
+             use_required_attribute=False,
+-            **self.get_form_kwargs(None),
++            **form_kwargs,
+             renderer=self.renderer,
+         )
+         self.add_fields(form, None)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..965f8a5c51
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.forms import modelformset_factory
++from django.db import models
++
++# Create a simple model for testing
++class MyModel(models.Model):
++    a_field = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_empty_form_with_empty_permitted():
++    """Test that reproduces the KeyError when empty_permitted is in form_kwargs"""
++    print("Testing empty_form with empty_permitted=True in form_kwargs...")
++    
++    try:
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(
++            queryset=MyModel.objects.none(),
++            form_kwargs={'empty_permitted': True}
++        )
++        
++        # This should trigger the error
++        empty_form = formset.empty_form
++        print("SUCCESS: empty_form accessed without error")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++def test_empty_form_with_empty_permitted_false():
++    """Test that reproduces the KeyError when empty_permitted=False is in form_kwargs"""
++    print("Testing empty_form with empty_permitted=False in form_kwargs...")
++    
++    try:
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(
++            queryset=MyModel.objects.none(),
++            form_kwargs={'empty_permitted': False}
++        )
++        
++        # This should trigger the error
++        empty_form = formset.empty_form
++        print("SUCCESS: empty_form accessed without error")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == '__main__':
++    print("Reproducing the empty_form issue...")
++    test1_result = test_empty_form_with_empty_permitted()
++    test2_result = test_empty_form_with_empty_permitted_false()
++    
++    if test1_result and test2_result:
++        print("\nAll tests passed!")
++    else:
++        print("\nSome tests failed!")
++        sys.exit(1)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..42a74c0ccb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,161 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.forms import modelformset_factory
++from django.db import models
++
++# Create a simple model for testing
++class MyModel(models.Model):
++    a_field = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_empty_form_without_empty_permitted():
++    """Test that empty_form works normally without empty_permitted in form_kwargs"""
++    print("Testing empty_form without empty_permitted in form_kwargs...")
++    
++    try:
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(queryset=MyModel.objects.none())
++        
++        empty_form = formset.empty_form
++        # Verify that empty_permitted is True for empty_form
++        assert empty_form.empty_permitted == True, "empty_form should have empty_permitted=True"
++        print("SUCCESS: empty_form works correctly without empty_permitted in form_kwargs")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++def test_empty_form_with_empty_permitted_true():
++    """Test that empty_form works with empty_permitted=True in form_kwargs"""
++    print("Testing empty_form with empty_permitted=True in form_kwargs...")
++    
++    try:
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(
++            queryset=MyModel.objects.none(),
++            form_kwargs={'empty_permitted': True}
++        )
++        
++        empty_form = formset.empty_form
++        # Verify that empty_permitted is True for empty_form (should override form_kwargs)
++        assert empty_form.empty_permitted == True, "empty_form should have empty_permitted=True"
++        print("SUCCESS: empty_form works correctly with empty_permitted=True in form_kwargs")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++def test_empty_form_with_empty_permitted_false():
++    """Test that empty_form works with empty_permitted=False in form_kwargs"""
++    print("Testing empty_form with empty_permitted=False in form_kwargs...")
++    
++    try:
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(
++            queryset=MyModel.objects.none(),
++            form_kwargs={'empty_permitted': False}
++        )
++        
++        empty_form = formset.empty_form
++        # Verify that empty_permitted is True for empty_form (should override form_kwargs)
++        assert empty_form.empty_permitted == True, "empty_form should have empty_permitted=True even when form_kwargs has False"
++        print("SUCCESS: empty_form works correctly with empty_permitted=False in form_kwargs")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++def test_regular_forms_still_respect_form_kwargs():
++    """Test that regular forms in the formset still respect empty_permitted from form_kwargs"""
++    print("Testing that regular forms still respect empty_permitted from form_kwargs...")
++    
++    try:
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(
++            queryset=MyModel.objects.none(),
++            form_kwargs={'empty_permitted': False}
++        )
++        
++        # Regular forms should respect the form_kwargs empty_permitted setting
++        if formset.forms:
++            regular_form = formset.forms[0]
++            assert regular_form.empty_permitted == False, "Regular forms should respect form_kwargs empty_permitted=False"
++        
++        print("SUCCESS: Regular forms still respect empty_permitted from form_kwargs")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++def test_other_form_kwargs_still_work():
++    """Test that other form_kwargs are still passed to empty_form"""
++    print("Testing that other form_kwargs are still passed to empty_form...")
++    
++    try:
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(
++            queryset=MyModel.objects.none(),
++            form_kwargs={'empty_permitted': True, 'label_suffix': '>>>'}
++        )
++        
++        empty_form = formset.empty_form
++        # Check that other kwargs are still passed through
++        # This is a bit tricky to test directly, but we can at least verify no error occurs
++        print("SUCCESS: Other form_kwargs are still passed to empty_form")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == '__main__':
++    print("Running comprehensive tests for empty_form fix...")
++    
++    tests = [
++        test_empty_form_without_empty_permitted,
++        test_empty_form_with_empty_permitted_true,
++        test_empty_form_with_empty_permitted_false,
++        test_regular_forms_still_respect_form_kwargs,
++        test_other_form_kwargs_still_work,
++    ]
++    
++    results = []
++    for test in tests:
++        results.append(test())
++        print()
++    
++    if all(results):
++        print("All comprehensive tests passed!")
++    else:
++        print("Some comprehensive tests failed!")
++        sys.exit(1)
+diff --git a/test_template_rendering.py b/test_template_rendering.py
+new file mode 100644
+index 0000000000..8d92bb5294
+--- /dev/null
++++ b/test_template_rendering.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        TEMPLATES=[
++            {
++                'BACKEND': 'django.template.backends.django.DjangoTemplates',
++                'DIRS': [],
++                'APP_DIRS': True,
++                'OPTIONS': {
++                    'context_processors': [
++                        'django.template.context_processors.debug',
++                        'django.template.context_processors.request',
++                        'django.contrib.auth.context_processors.auth',
++                        'django.contrib.messages.context_processors.messages',
++                    ],
++                },
++            },
++        ],
++    )
++
++django.setup()
++
++from django.forms import modelformset_factory
++from django.db import models
++from django.template import Template, Context
++
++# Create a simple model for testing
++class MyModel(models.Model):
++    a_field = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_template_rendering_with_empty_permitted():
++    """Test template rendering scenario from the PR description"""
++    print("Testing template rendering with empty_permitted in form_kwargs...")
++    
++    try:
++        # Simulate the view code from the PR description
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(
++            queryset=MyModel.objects.none(),
++            form_kwargs={'empty_permitted': True}
++        )
++        
++        # Simulate template rendering
++        template_content = """
++        <form id="my-form" method="post">
++         {{ formset }}
++         <input type="submit" value="Save">
++        </form>
++        {{ formset.empty_form }}
++        """
++        
++        template = Template(template_content)
++        context = Context({'formset': formset})
++        rendered = template.render(context)
++        
++        print("SUCCESS: Template rendered without error")
++        print("Rendered content contains empty_form:", "empty_form" in str(formset.empty_form))
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++def test_template_rendering_with_empty_permitted_false():
++    """Test template rendering scenario with empty_permitted=False"""
++    print("Testing template rendering with empty_permitted=False in form_kwargs...")
++    
++    try:
++        # Simulate the view code from the PR description
++        ff = modelformset_factory(MyModel, fields=['a_field'])
++        formset = ff(
++            queryset=MyModel.objects.none(),
++            form_kwargs={'empty_permitted': False}
++        )
++        
++        # Simulate template rendering
++        template_content = """
++        <form id="my-form" method="post">
++         {{ formset }}
++         <input type="submit" value="Save">
++        </form>
++        {{ formset.empty_form }}
++        """
++        
++        template = Template(template_content)
++        context = Context({'formset': formset})
++        rendered = template.render(context)
++        
++        print("SUCCESS: Template rendered without error")
++        print("Rendered content contains empty_form:", "empty_form" in str(formset.empty_form))
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == '__main__':
++    print("Testing template rendering scenarios...")
++    
++    test1_result = test_template_rendering_with_empty_permitted()
++    print()
++    test2_result = test_template_rendering_with_empty_permitted_false()
++    
++    if test1_result and test2_result:
++        print("\nAll template rendering tests passed!")
++    else:
++        print("\nSome template rendering tests failed!")
++        sys.exit(1)

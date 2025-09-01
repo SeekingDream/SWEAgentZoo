@@ -1,0 +1,269 @@
+diff --git a/sklearn/feature_selection/mutual_info_.py b/sklearn/feature_selection/mutual_info_.py
+index d5d1b7fb5..7a760d175 100644
+--- a/sklearn/feature_selection/mutual_info_.py
++++ b/sklearn/feature_selection/mutual_info_.py
+@@ -247,7 +247,7 @@ def _estimate_mi(X, y, discrete_features='auto', discrete_target=False,
+     X, y = check_X_y(X, y, accept_sparse='csc', y_numeric=not discrete_target)
+     n_samples, n_features = X.shape
+ 
+-    if discrete_features == 'auto':
++    if isinstance(discrete_features, str) and discrete_features == 'auto':
+         discrete_features = issparse(X)
+ 
+     if isinstance(discrete_features, bool):
+diff --git a/test_before_after_fix.py b/test_before_after_fix.py
+new file mode 100644
+index 000000000..df01f9a12
+--- /dev/null
++++ b/test_before_after_fix.py
+@@ -0,0 +1,46 @@
++import numpy as np
++import warnings
++
++print("Demonstrating the fix for the numpy comparison issue:")
++
++# Test cases that were problematic
++test_cases = [
++    ("array of indices", np.array([0, 1, 2])),
++    ("boolean mask", np.array([True, False, True])),
++]
++
++print("\n=== OLD PROBLEMATIC COMPARISON ===")
++for name, discrete_features in test_cases:
++    print(f"\nTesting {name}:")
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        # This is the old problematic comparison
++        result = discrete_features == 'auto'
++        print(f"  Result: {result}")
++        print(f"  Warnings: {len(w)}")
++        if w:
++            print(f"  Warning message: {w[0].message}")
++
++print("\n=== NEW FIXED COMPARISON ===")
++for name, discrete_features in test_cases:
++    print(f"\nTesting {name}:")
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        # This is the new fixed comparison
++        result = isinstance(discrete_features, str) and discrete_features == 'auto'
++        print(f"  Result: {result}")
++        print(f"  Warnings: {len(w)}")
++
++print("\n=== TESTING STRING 'auto' (should work the same) ===")
++discrete_features = 'auto'
++print("Old comparison:")
++result_old = discrete_features == 'auto'
++print(f"  Result: {result_old}")
++
++print("New comparison:")
++result_new = isinstance(discrete_features, str) and discrete_features == 'auto'
++print(f"  Result: {result_new}")
++
++print(f"\nBoth give same result for 'auto': {result_old == result_new}")
+diff --git a/test_comparison_fix.py b/test_comparison_fix.py
+new file mode 100644
+index 000000000..7c011dc16
+--- /dev/null
++++ b/test_comparison_fix.py
+@@ -0,0 +1,48 @@
++import numpy as np
++import warnings
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Test the specific comparison that was problematic
++def test_comparison_fix():
++    print("Testing the fixed comparison logic:")
++    
++    # Test cases that should NOT trigger the 'auto' branch
++    test_cases = [
++        ("array of indices", np.array([0, 1, 2])),
++        ("boolean mask", np.array([True, False, True])),
++        ("boolean value", True),
++        ("boolean value", False),
++    ]
++    
++    for name, discrete_features in test_cases:
++        print(f"\nTesting {name}: {discrete_features}")
++        
++        # Capture warnings
++        with warnings.catch_warnings(record=True) as w:
++            warnings.simplefilter("always")
++            
++            # Test the fixed comparison
++            result = isinstance(discrete_features, str) and discrete_features == 'auto'
++            print(f"  Fixed comparison result: {result}")
++            print(f"  Warnings generated: {len(w)}")
++            
++            if len(w) > 0:
++                for warning in w:
++                    print(f"    Warning: {warning.message}")
++    
++    # Test case that SHOULD trigger the 'auto' branch
++    print(f"\nTesting string 'auto':")
++    discrete_features = 'auto'
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        result = isinstance(discrete_features, str) and discrete_features == 'auto'
++        print(f"  Fixed comparison result: {result}")
++        print(f"  Warnings generated: {len(w)}")
++
++    print("\nComparison fix test completed successfully!")
++
++if __name__ == "__main__":
++    test_comparison_fix()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..a13bec4a4
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,58 @@
++import numpy as np
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sklearn.feature_selection.mutual_info_ import _estimate_mi
++from scipy.sparse import csr_matrix
++
++# Create sample data
++np.random.seed(42)
++X_dense = np.random.randn(100, 5)
++X_sparse = csr_matrix(X_dense)
++y_continuous = np.random.randn(100)
++y_discrete = np.random.randint(0, 3, 100)
++
++print("Testing _estimate_mi with different discrete_features values:")
++
++# Test 1: discrete_features='auto' with dense matrix
++print("\n1. Testing discrete_features='auto' with dense matrix:")
++try:
++    result = _estimate_mi(X_dense, y_continuous, discrete_features='auto')
++    print(f"Success! Result shape: {result.shape}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 2: discrete_features='auto' with sparse matrix
++print("\n2. Testing discrete_features='auto' with sparse matrix:")
++try:
++    result = _estimate_mi(X_sparse, y_discrete, discrete_features='auto', discrete_target=True)
++    print(f"Success! Result shape: {result.shape}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 3: discrete_features as boolean
++print("\n3. Testing discrete_features as boolean:")
++try:
++    result = _estimate_mi(X_dense, y_continuous, discrete_features=True)
++    print(f"Success! Result shape: {result.shape}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 4: discrete_features as array of indices
++print("\n4. Testing discrete_features as array of indices:")
++try:
++    result = _estimate_mi(X_dense, y_continuous, discrete_features=np.array([0, 2, 4]))
++    print(f"Success! Result shape: {result.shape}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test 5: discrete_features as boolean mask
++print("\n5. Testing discrete_features as boolean mask:")
++try:
++    result = _estimate_mi(X_dense, y_continuous, discrete_features=np.array([True, False, True, False, True]))
++    print(f"Success! Result shape: {result.shape}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_integration.py b/test_integration.py
+new file mode 100644
+index 000000000..2cffc59e8
+--- /dev/null
++++ b/test_integration.py
+@@ -0,0 +1,48 @@
++import numpy as np
++import warnings
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sklearn.feature_selection import mutual_info_regression, mutual_info_classif
++
++# Create simple test data
++np.random.seed(42)
++X = np.random.randn(50, 3)
++y_reg = np.random.randn(50)
++y_class = np.random.randint(0, 2, 50)
++
++print("Testing integration with mutual_info functions:")
++
++test_cases = [
++    ("'auto'", 'auto'),
++    ("boolean True", True), 
++    ("boolean False", False),
++    ("array indices", np.array([0, 2])),
++    ("boolean mask", np.array([True, False, True])),
++]
++
++for name, discrete_features in test_cases:
++    print(f"\n=== Testing {name} ===")
++    
++    # Test regression
++    print("mutual_info_regression:")
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        try:
++            result = mutual_info_regression(X, y_reg, discrete_features=discrete_features)
++            print(f"  Success! Shape: {result.shape}, Warnings: {len(w)}")
++        except Exception as e:
++            print(f"  Error: {e}")
++    
++    # Test classification  
++    print("mutual_info_classif:")
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        try:
++            result = mutual_info_classif(X, y_class, discrete_features=discrete_features)
++            print(f"  Success! Shape: {result.shape}, Warnings: {len(w)}")
++        except Exception as e:
++            print(f"  Error: {e}")
++
++print("\nIntegration test completed!")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 000000000..165b9f420
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,26 @@
++import numpy as np
++import warnings
++
++# Simulate the problematic comparison
++discrete_features_array = np.array([0, 1, 2])  # array of indices
++discrete_features_bool = np.array([True, False, True])  # boolean mask
++
++print("Testing comparison with array of indices:")
++try:
++    result = discrete_features_array == 'auto'
++    print(f"Result: {result}")
++    print("No warning/error yet, but this will be problematic in future numpy versions")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting comparison with boolean mask:")
++try:
++    result = discrete_features_bool == 'auto'
++    print(f"Result: {result}")
++    print("No warning/error yet, but this will be problematic in future numpy versions")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting comparison with string:")
++result = 'auto' == 'auto'
++print(f"String comparison result: {result}")

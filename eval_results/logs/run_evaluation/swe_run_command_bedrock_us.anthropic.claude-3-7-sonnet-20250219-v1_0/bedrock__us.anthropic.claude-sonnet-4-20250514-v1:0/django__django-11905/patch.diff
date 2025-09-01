@@ -1,0 +1,343 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..9661d1c96c
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db import connection
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++def comprehensive_test():
++    print("=== COMPREHENSIVE TEST FOR __isnull LOOKUP VALIDATION ===")
++    
++    # Create the table
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(TestModel)
++    
++    # Create some test data
++    TestModel.objects.create(name="test1")
++    TestModel.objects.create(name=None)
++    
++    print("\n1. VALID BOOLEAN VALUES (should work):")
++    valid_tests = [
++        (True, "IS NULL"),
++        (False, "IS NOT NULL"),
++    ]
++    
++    for value, expected_sql in valid_tests:
++        try:
++            qs = TestModel.objects.filter(name__isnull=value)
++            sql = str(qs.query)
++            count = qs.count()
++            if expected_sql in sql:
++                print(f"   SUCCESS {value}: Generated correct SQL, found {count} records")
++            else:
++                print(f"   FAIL {value}: Expected '{expected_sql}' in: {sql}")
++        except Exception as e:
++            print(f"   ERROR {value}: {e}")
++    
++    print("\n2. INVALID NON-BOOLEAN VALUES (should be rejected):")
++    invalid_tests = [
++        1, 0, "true", "false", "True", "False", 
++        [], [1], {}, None, 1.0, 0.0
++    ]
++    
++    for value in invalid_tests:
++        try:
++            TestModel.objects.filter(name__isnull=value)
++            print(f"   FAIL {repr(value)} ({type(value).__name__}): Should have been rejected!")
++        except ValueError as e:
++            if "only accepts boolean values" in str(e):
++                print(f"   SUCCESS {repr(value)} ({type(value).__name__}): Correctly rejected")
++            else:
++                print(f"   PARTIAL {repr(value)} ({type(value).__name__}): Rejected with: {e}")
++        except Exception as e:
++            print(f"   OTHER {repr(value)} ({type(value).__name__}): Other error: {e}")
++    
++    print("\n=== TEST COMPLETE ===")
++    print("Summary: __isnull lookup now only accepts True or False")
++
++if __name__ == '__main__':
++    comprehensive_test()
+diff --git a/django/db/models/lookups.py b/django/db/models/lookups.py
+index 9344979c56..88cfa1c84a 100644
+--- a/django/db/models/lookups.py
++++ b/django/db/models/lookups.py
+@@ -462,6 +462,15 @@ class IsNull(BuiltinLookup):
+     lookup_name = 'isnull'
+     prepare_rhs = False
+ 
++    def __init__(self, lhs, rhs):
++        # Validate that rhs is a boolean value
++        if not isinstance(rhs, bool):
++            raise ValueError(
++                "The __isnull lookup only accepts boolean values (True or False). "
++                f"Got {type(rhs).__name__}: {rhs!r}"
++            )
++        super().__init__(lhs, rhs)
++
+     def as_sql(self, compiler, connection):
+         sql, params = compiler.compile(self.lhs)
+         if self.rhs:
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..1b1bf0aeed
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test edge cases
++def test_edge_cases():
++    print("Testing edge cases:")
++    
++    test_values = []
++    
++    # Test numpy booleans if available
++    try:
++        import numpy as np
++        test_values.extend([
++            np.bool_(True),   # numpy boolean should be rejected (not built-in bool)
++            np.bool_(False),  # numpy boolean should be rejected (not built-in bool)
++        ])
++        print("  Testing with numpy booleans...")
++    except ImportError:
++        print("  Numpy not available, skipping numpy boolean tests")
++    
++    # Test other edge cases
++    test_values.extend([
++        bool(1),      # Should work (actual bool)
++        bool(0),      # Should work (actual bool)
++        bool("yes"),  # Should work (actual bool)
++        bool(""),     # Should work (actual bool)
++    ])
++    
++    for value in test_values:
++        try:
++            queryset = TestModel.objects.filter(name__isnull=value)
++            sql = str(queryset.query)
++            print(f"  {repr(value)} ({type(value).__name__}): ALLOWED - SQL: {sql}")
++        except Exception as e:
++            print(f"  {repr(value)} ({type(value).__name__}): ERROR - {e}")
++
++if __name__ == '__main__':
++    test_edge_cases()
+diff --git a/test_final_validation.py b/test_final_validation.py
+new file mode 100644
+index 0000000000..83ae855023
+--- /dev/null
++++ b/test_final_validation.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db import connection
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_final_validation():
++    print("Final validation tests:")
++    
++    # Create the table
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(TestModel)
++    
++    # Test that valid boolean values work correctly
++    print("\n1. Testing valid boolean values:")
++    try:
++        # Test True
++        qs_null = TestModel.objects.filter(name__isnull=True)
++        print(f"   name__isnull=True: SUCCESS - {qs_null.query}")
++        
++        # Test False  
++        qs_not_null = TestModel.objects.filter(name__isnull=False)
++        print(f"   name__isnull=False: SUCCESS - {qs_not_null.query}")
++        
++        # Test that we can actually execute the queries
++        list(qs_null)  # This should not raise an error
++        list(qs_not_null)  # This should not raise an error
++        print("   Query execution: SUCCESS")
++        
++    except Exception as e:
++        print(f"   ERROR: {e}")
++    
++    # Test that invalid values are properly rejected
++    print("\n2. Testing invalid values are rejected:")
++    invalid_values = [1, 0, "true", "false", [], [1], None, 1.0, 0.0]
++    
++    for value in invalid_values:
++        try:
++            TestModel.objects.filter(name__isnull=value)
++            print(f"   {repr(value)}: UNEXPECTED SUCCESS (should have failed)")
++        except ValueError as e:
++            print(f"   {repr(value)}: CORRECTLY REJECTED - {e}")
++        except Exception as e:
++            print(f"   {repr(value)}: OTHER ERROR - {e}")
++
++if __name__ == '__main__':
++    test_final_validation()
+diff --git a/test_isnull_issue.py b/test_isnull_issue.py
+new file mode 100644
+index 0000000000..d2da263004
+--- /dev/null
++++ b/test_isnull_issue.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the __isnull lookup issue
++# This script will help us understand the current behavior and test our fix
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.exceptions import ValidationError
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test different values with __isnull lookup
++def test_isnull_values():
++    print("Testing __isnull lookup with different values:")
++    
++    test_values = [
++        True,      # Should work
++        False,     # Should work  
++        1,         # Should raise error (truthy non-boolean)
++        0,         # Should raise error (falsy non-boolean)
++        "true",    # Should raise error (truthy non-boolean)
++        "",        # Should raise error (falsy non-boolean)
++        [],        # Should raise error (falsy non-boolean)
++        [1],       # Should raise error (truthy non-boolean)
++        None,      # Should raise error (non-boolean)
++    ]
++    
++    for value in test_values:
++        try:
++            # Try to create the query - this is where validation should happen
++            queryset = TestModel.objects.filter(name__isnull=value)
++            # Try to get the SQL to see if it works
++            sql = str(queryset.query)
++            print(f"  {repr(value)} ({type(value).__name__}): ALLOWED - SQL: {sql}")
++        except Exception as e:
++            print(f"  {repr(value)} ({type(value).__name__}): ERROR - {e}")
++
++if __name__ == '__main__':
++    test_isnull_values()

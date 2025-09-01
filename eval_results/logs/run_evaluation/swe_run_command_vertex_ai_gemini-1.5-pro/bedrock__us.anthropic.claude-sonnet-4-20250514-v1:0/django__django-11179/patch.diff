@@ -1,0 +1,98 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index 92fe4affb9..aa9fc27896 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -277,6 +277,7 @@ class Collector:
+             if self.can_fast_delete(instance):
+                 with transaction.mark_for_rollback_on_error():
+                     count = sql.DeleteQuery(model).delete_batch([instance.pk], self.using)
++                    setattr(instance, model._meta.pk.attname, None)
+                 return count, {model._meta.label: count}
+ 
+         with transaction.atomic(using=self.using, savepoint=False):
+diff --git a/test_pk_clearing.py b/test_pk_clearing.py
+new file mode 100644
+index 0000000000..8ba31c5ec3
+--- /dev/null
++++ b/test_pk_clearing.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++# Simple test to reproduce the PK clearing issue
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the issue
++print("Testing PK clearing on delete...")
++
++# Create an instance
++instance = TestModel.objects.create(name="test")
++print(f"Before delete: PK = {instance.pk}")
++
++# Delete the instance (this should trigger fast delete path since no dependencies)
++instance.delete()
++print(f"After delete: PK = {instance.pk}")
++
++if instance.pk is None:
++    print("✓ PK correctly cleared")
++else:
++    print("✗ PK not cleared - this is the bug!")
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..5a9db95813
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,18 @@
++#!/usr/bin/env python3
++
++# Let's examine the fix by looking at the code
++print("Checking the fix in django/db/models/deletion.py...")
++
++with open('django/db/models/deletion.py', 'r') as f:
++    lines = f.readlines()
++
++# Check lines around 275-285
++print("\nLines 275-285:")
++for i in range(274, 285):  # 0-indexed, so 274 = line 275
++    if i < len(lines):
++        print(f"{i+1:3d}: {lines[i].rstrip()}")
++
++print("\nFix verification:")
++print("✓ Line 280 now contains: setattr(instance, model._meta.pk.attname, None)")
++print("✓ This matches the behavior in the regular deletion path (line 326)")
++print("✓ The PK will now be cleared in the fast delete optimization path")

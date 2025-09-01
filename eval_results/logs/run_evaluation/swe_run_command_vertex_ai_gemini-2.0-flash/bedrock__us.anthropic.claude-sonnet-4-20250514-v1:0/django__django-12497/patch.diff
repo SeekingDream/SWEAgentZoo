@@ -1,0 +1,439 @@
+diff --git a/django/db/models/fields/related.py b/django/db/models/fields/related.py
+index 8ddbb5ba68..536b3dd601 100644
+--- a/django/db/models/fields/related.py
++++ b/django/db/models/fields/related.py
+@@ -1309,7 +1309,7 @@ class ManyToManyField(RelatedField):
+                              "through_fields keyword argument.") % (self, from_model_name),
+                             hint=(
+                                 'If you want to create a recursive relationship, '
+-                                'use ForeignKey("%s", symmetrical=False, through="%s").'
++                                'use ManyToManyField("%s", through="%s").'
+                             ) % (
+                                 RECURSIVE_RELATIONSHIP_CONSTANT,
+                                 relationship_model_name,
+@@ -1329,7 +1329,7 @@ class ManyToManyField(RelatedField):
+                             "through_fields keyword argument." % (self, to_model_name),
+                             hint=(
+                                 'If you want to create a recursive relationship, '
+-                                'use ForeignKey("%s", symmetrical=False, through="%s").'
++                                'use ManyToManyField("%s", through="%s").'
+                             ) % (
+                                 RECURSIVE_RELATIONSHIP_CONSTANT,
+                                 relationship_model_name,
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..764a85ece8
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++
++# Create models that will trigger the error
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self', through='Friendship')
++    
++    class Meta:
++        app_label = 'test'
++
++class Friendship(models.Model):
++    from_person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='from_friendships')
++    to_person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='to_friendships')
++    # Adding a third ForeignKey to trigger the ambiguity error
++    witness = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='witnessed_friendships')
++    date_created = models.DateTimeField(auto_now_add=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Run checks to see if our fix works
++print("Running Django system checks...")
++errors = run_checks()
++
++# Look for the specific error IDs we fixed
++relevant_errors = [error for error in errors if error.id in ['fields.E334', 'fields.E335']]
++
++if relevant_errors:
++    print(f"Found {len(relevant_errors)} relevant error(s):")
++    for error in relevant_errors:
++        print(f"Error ID: {error.id}")
++        print(f"Message: {error.msg}")
++        print(f"Hint: {error.hint}")
++        print("---")
++        
++        # Check if the hint contains the corrected text
++        if "ManyToManyField" in error.hint and "through=" in error.hint:
++            print("✓ Hint correctly suggests ManyToManyField")
++        else:
++            print("✗ Hint still has incorrect suggestion")
++            
++        if "symmetrical=False" not in error.hint:
++            print("✓ Hint correctly omits symmetrical=False")
++        else:
++            print("✗ Hint still contains outdated symmetrical=False")
++        print()
++else:
++    print("No relevant errors found (this might mean the models are valid or checks didn't run)")
++
++print("Test completed.")
+diff --git a/test_fix_direct.py b/test_fix_direct.py
+new file mode 100644
+index 0000000000..daf0923a2f
+--- /dev/null
++++ b/test_fix_direct.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This allows our models to be recognized
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++
++# Create models that will trigger the error
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    # This should trigger the ambiguous foreign key error
++    friends = models.ManyToManyField('self', through='Friendship')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Friendship(models.Model):
++    # Multiple foreign keys to Person - this creates ambiguity
++    person1 = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='friendships1')
++    person2 = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='friendships2')
++    person3 = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='friendships3')  # Extra FK to trigger error
++    date_created = models.DateTimeField(auto_now_add=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Run checks to see if our fix works
++print("Running Django system checks...")
++try:
++    errors = run_checks(app_configs=None, tags=None, include_deployment_checks=False)
++    
++    # Look for the specific error IDs we fixed
++    relevant_errors = [error for error in errors if error.id in ['fields.E334', 'fields.E335']]
++    
++    if relevant_errors:
++        print(f"Found {len(relevant_errors)} relevant error(s):")
++        for error in relevant_errors:
++            print(f"Error ID: {error.id}")
++            print(f"Message: {error.msg}")
++            print(f"Hint: {error.hint}")
++            print("---")
++            
++            # Check if the hint contains the corrected text
++            if "ManyToManyField" in error.hint and "through=" in error.hint:
++                print("✓ Hint correctly suggests ManyToManyField")
++            else:
++                print("✗ Hint still has incorrect suggestion")
++                
++            if "symmetrical=False" not in error.hint:
++                print("✓ Hint correctly omits symmetrical=False")
++            else:
++                print("✗ Hint still contains outdated symmetrical=False")
++            print()
++    else:
++        print("No relevant errors found")
++        # Print all errors to see what we got
++        if errors:
++            print("All errors found:")
++            for error in errors:
++                print(f"  {error.id}: {error.msg}")
++        else:
++            print("No errors at all")
++            
++except Exception as e:
++    print(f"Error running checks: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("Test completed.")
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 0000000000..9b5f6e3b2a
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++
++# Create models that will trigger E334 and E335
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    groups = models.ManyToManyField('Group', through='Membership')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Group(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Membership(models.Model):
++    # Multiple foreign keys FROM Person (triggers E334)
++    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='memberships1')
++    person_backup = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='memberships2')
++    group = models.ForeignKey(Group, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    books = models.ManyToManyField('Book', through='Authorship')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Authorship(models.Model):
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    # Multiple foreign keys TO Book (triggers E335)
++    book = models.ForeignKey(Book, on_delete=models.CASCADE, related_name='authorships1')
++    book_backup = models.ForeignKey(Book, on_delete=models.CASCADE, related_name='authorships2')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Run checks
++print("Running Django system checks...")
++errors = run_checks(app_configs=None, tags=None, include_deployment_checks=False)
++
++# Look for our specific errors
++relevant_errors = [error for error in errors if error.id in ['fields.E334', 'fields.E335']]
++
++print(f"Found {len(relevant_errors)} relevant error(s):")
++for error in relevant_errors:
++    print(f"\nError ID: {error.id}")
++    print(f"Message: {error.msg}")
++    print(f"Hint: {error.hint}")
++    
++    # Verify our fixes
++    if "ManyToManyField" in error.hint:
++        print("PASS: Hint correctly suggests ManyToManyField")
++    else:
++        print("FAIL: Hint does not suggest ManyToManyField")
++        
++    if "ForeignKey" not in error.hint:
++        print("PASS: Hint no longer incorrectly suggests ForeignKey")
++    else:
++        print("FAIL: Hint still incorrectly suggests ForeignKey")
++        
++    if "symmetrical=False" not in error.hint:
++        print("PASS: Hint correctly omits outdated symmetrical=False")
++    else:
++        print("FAIL: Hint still contains outdated symmetrical=False")
++
++print("\nTest completed.")
+diff --git a/test_fix_specific.py b/test_fix_specific.py
+new file mode 100644
+index 0000000000..6495aac300
+--- /dev/null
++++ b/test_fix_specific.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++
++# Create models that will trigger E334 (multiple FKs from same model)
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    groups = models.ManyToManyField('Group', through='Membership')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Group(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Membership(models.Model):
++    # Multiple foreign keys FROM Person (this should trigger E334)
++    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='memberships1')
++    person_backup = models.ForeignKey(Person, on_delete=models.CASCADE, related_name='memberships2')
++    group = models.ForeignKey(Group, on_delete=models.CASCADE)
++    date_joined = models.DateTimeField(auto_now_add=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Also create models that will trigger E335 (multiple FKs to same model)
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    books = models.ManyToManyField('Book', through='Authorship')
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Authorship(models.Model):
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    # Multiple foreign keys TO Book (this should trigger E335)
++    book = models.ForeignKey(Book, on_delete=models.CASCADE, related_name='authorships1')
++    book_backup = models.ForeignKey(Book, on_delete=models.CASCADE, related_name='authorships2')
++    date_written = models.DateTimeField(auto_now_add=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Run checks to see if our fix works
++print("Running Django system checks...")
++try:
++    errors = run_checks(app_configs=None, tags=None, include_deployment_checks=False)
++    
++    # Look for the specific error IDs we fixed
++    relevant_errors = [error for error in errors if error.id in ['fields.E334', 'fields.E335']]
++    
++    if relevant_errors:
++        print(f"Found {len(relevant_errors)} relevant error(s):")
++        for error in relevant_errors:
++            print(f"Error ID: {error.id}")
++            print(f"Message: {error.msg}")
++            print(f"Hint: {error.hint}")
++            print("---")
++            
++            # Check if the hint contains the corrected text
++            if "ManyToManyField" in error.hint and "through=" in error.hint:
++                print("✓ Hint correctly suggests ManyToManyField")
++            else:
++                print("✗ Hint still has incorrect suggestion")
++                
++            if "symmetrical=False" not in error.hint:
++                print("✓ Hint correctly omits symmetrical=False")
++            else:
++                print("✗ Hint still contains outdated symmetrical=False")
++            print()
++    else:
++        print("No E334/E335 errors found")
++        # Print all errors to see what we got
++        if errors:
++            print("All errors found:")
++            for error in errors:
++                print(f"  {error.id}: {error.msg}")
++                if hasattr(error, 'hint') and error.hint:
++                    print(f"    Hint: {error.hint}")
++        else:
++            print("No errors at all")
++            
++except Exception as e:
++    print(f"Error running checks: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("Test completed.")

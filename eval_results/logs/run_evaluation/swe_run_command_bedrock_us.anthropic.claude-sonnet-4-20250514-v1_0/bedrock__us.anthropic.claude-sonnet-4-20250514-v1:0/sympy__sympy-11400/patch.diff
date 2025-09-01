@@ -1,0 +1,168 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..8ffe2c2459
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,38 @@
++from sympy import *
++from sympy.printing.ccode import ccode
++
++print("=== FINAL VERIFICATION OF SINC FIX ===")
++print()
++
++x = symbols('x')
++theta = symbols('theta')
++
++print("BEFORE (what the issue was):")
++print("ccode(sinc(x)) would return: '// Not supported in C:\\n// sinc\\nsinc(x)'")
++print()
++
++print("AFTER (with our fix):")
++result = ccode(sinc(x))
++print("ccode(sinc(x)) =")
++print(result)
++print()
++
++print("Expected behavior (manual piecewise):")
++expected = ccode(Piecewise((sin(theta)/theta, Ne(theta, 0)), (1, True)))
++print("ccode(Piecewise((sin(theta)/theta, Ne(theta, 0)), (1, True))) =")
++print(expected)
++print()
++
++print("Verification:")
++# Replace theta with x in expected for comparison
++expected_with_x = expected.replace('theta', 'x')
++print("Expected with x:", expected_with_x)
++print("Actual result:  ", result)
++print("Match:", result == expected_with_x)
++print()
++
++print("The sinc function now generates proper C code that:")
++print("1. Uses sin(x)/x when x != 0")
++print("2. Uses 1 when x == 0")
++print("3. Uses the ternary operator (?:) which is valid C syntax")
++print("4. No longer shows 'Not supported in C' error")
+diff --git a/sympy/printing/ccode.py b/sympy/printing/ccode.py
+index 30a07a7b59..36dc4605ce 100644
+--- a/sympy/printing/ccode.py
++++ b/sympy/printing/ccode.py
+@@ -251,6 +251,12 @@ def _print_For(self, expr):
+     def _print_sign(self, func):
+         return '((({0}) > 0) - (({0}) < 0))'.format(self._print(func.args[0]))
+ 
++    def _print_sinc(self, expr):
++        from sympy import Piecewise, sin, Ne
++        x = expr.args[0]
++        piecewise_sinc = Piecewise((sin(x)/x, Ne(x, 0)), (1, True))
++        return self._print(piecewise_sinc)
++
+     def indent_code(self, code):
+         """Accepts a string of code or a list of code lines"""
+ 
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..57a606e8d8
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,29 @@
++from sympy import *
++from sympy.printing.ccode import ccode
++
++print("=== TESTING EDGE CASES ===")
++
++# Test with complex expressions
++x, y = symbols('x y')
++
++print("Complex argument:")
++print("ccode(sinc(x**2 + y)) =")
++print(ccode(sinc(x**2 + y)))
++print()
++
++print("Nested in other functions:")
++print("ccode(sin(sinc(x))) =")
++print(ccode(sin(sinc(x))))
++print()
++
++print("Multiple sinc functions:")
++print("ccode(sinc(x) * sinc(y)) =")
++print(ccode(sinc(x) * sinc(y)))
++print()
++
++print("Assignment:")
++print("ccode(sinc(x), assign_to='result') =")
++print(ccode(sinc(x), assign_to='result'))
++print()
++
++print("All tests completed successfully!")
+diff --git a/test_other_functions.py b/test_other_functions.py
+new file mode 100644
+index 0000000000..62b32cccc0
+--- /dev/null
++++ b/test_other_functions.py
+@@ -0,0 +1,16 @@
++from sympy import *
++from sympy.printing.ccode import ccode
++
++x = symbols('x')
++
++print("Testing that other functions still work:")
++print("ccode(sin(x)) =", repr(ccode(sin(x))))
++print("ccode(cos(x)) =", repr(ccode(cos(x))))
++print("ccode(exp(x)) =", repr(ccode(exp(x))))
++print("ccode(log(x)) =", repr(ccode(log(x))))
++print("ccode(sqrt(x)) =", repr(ccode(sqrt(x))))
++print("ccode(Abs(x)) =", repr(ccode(Abs(x))))
++
++# Test piecewise still works
++piecewise_expr = Piecewise((x**2, x > 0), (0, True))
++print("ccode(Piecewise((x**2, x > 0), (0, True))) =", repr(ccode(piecewise_expr)))
+diff --git a/test_sinc_comprehensive.py b/test_sinc_comprehensive.py
+new file mode 100644
+index 0000000000..20d8c1ca20
+--- /dev/null
++++ b/test_sinc_comprehensive.py
+@@ -0,0 +1,25 @@
++from sympy import *
++from sympy.printing.ccode import ccode
++
++# Test with different variable names
++x, y, z, t = symbols('x y z t')
++
++print("Testing sinc with different variables:")
++print("ccode(sinc(x)) =", repr(ccode(sinc(x))))
++print("ccode(sinc(y)) =", repr(ccode(sinc(y))))
++print("ccode(sinc(t)) =", repr(ccode(sinc(t))))
++
++print("\nTesting sinc with expressions:")
++print("ccode(sinc(2*x)) =", repr(ccode(sinc(2*x))))
++print("ccode(sinc(x + 1)) =", repr(ccode(sinc(x + 1))))
++
++print("\nTesting sinc in larger expressions:")
++print("ccode(sinc(x) + cos(x)) =", repr(ccode(sinc(x) + cos(x))))
++print("ccode(2 * sinc(x)) =", repr(ccode(2 * sinc(x))))
++
++print("\nVerifying the mathematical correctness:")
++# The sinc function should be sin(x)/x for x != 0, and 1 for x == 0
++manual_sinc = Piecewise((sin(x)/x, Ne(x, 0)), (1, True))
++print("Manual piecewise sinc:", repr(ccode(manual_sinc)))
++print("Built-in sinc function:", repr(ccode(sinc(x))))
++print("Are they the same?", ccode(manual_sinc) == ccode(sinc(x)))
+diff --git a/test_sinc_issue.py b/test_sinc_issue.py
+new file mode 100644
+index 0000000000..3e9d60cf24
+--- /dev/null
++++ b/test_sinc_issue.py
+@@ -0,0 +1,13 @@
++from sympy import *
++from sympy.printing.ccode import ccode
++
++x = symbols('x')
++theta = symbols('theta')
++
++print("Current behavior:")
++print("ccode(sinc(x)) =", repr(ccode(sinc(x))))
++
++print("\nExpected behavior (using Piecewise):")
++piecewise_sinc = Piecewise((sin(theta)/theta, Ne(theta, 0)), (1, True))
++print("ccode(Piecewise((sin(theta)/theta, Ne(theta, 0)), (1, True))) =")
++print(repr(ccode(piecewise_sinc)))

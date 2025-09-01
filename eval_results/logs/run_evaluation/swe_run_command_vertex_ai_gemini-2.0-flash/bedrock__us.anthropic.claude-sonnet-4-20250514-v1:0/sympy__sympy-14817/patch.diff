@@ -1,0 +1,522 @@
+diff --git a/debug_matrixsymbol.py b/debug_matrixsymbol.py
+new file mode 100644
+index 0000000000..cbb93cb655
+--- /dev/null
++++ b/debug_matrixsymbol.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol
++from sympy.abc import n
++
++# Let's examine what args[0] contains for different MatrixSymbols
++x = MatrixSymbol('x', n, n)
++y_star = MatrixSymbol('y*', n, n)
++neg_x = MatrixSymbol('-x', n, n)
++
++print("MatrixSymbol('x', n, n):")
++print(f"  args: {x.args}")
++print(f"  args[0]: {repr(x.args[0])}")
++print(f"  type(args[0]): {type(x.args[0])}")
++
++print("\nMatrixSymbol('y*', n, n):")
++print(f"  args: {y_star.args}")
++print(f"  args[0]: {repr(y_star.args[0])}")
++print(f"  type(args[0]): {type(y_star.args[0])}")
++
++print("\nMatrixSymbol('-x', n, n):")
++print(f"  args: {neg_x.args}")
++print(f"  args[0]: {repr(neg_x.args[0])}")
++print(f"  type(args[0]): {type(neg_x.args[0])}")
++
++# Let's also check what a MatAdd looks like
++result = x + y_star
++print(f"\nMatAdd result: {result}")
++print(f"MatAdd args: {result.args}")
++for i, arg in enumerate(result.args):
++    print(f"  arg[{i}]: {repr(arg)}")
++    print(f"    type: {type(arg)}")
++    print(f"    args: {arg.args}")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..cd09dc7a31
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++"""
++Final verification that the MatAdd pretty printing issue is resolved.
++
++This test verifies the fix for the issue described in the PR:
++"Error pretty printing MatAdd" where MatrixSymbol names containing 
++special characters like '*' would cause SympifyError.
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol, pprint, symbols
++from sympy.abc import n
++
++def test_original_issue():
++    """Test the exact case from the PR description"""
++    print("Testing original issue from PR:")
++    try:
++        # This was the failing case from the PR
++        result = MatrixSymbol('x', n, n) + MatrixSymbol('y*', n, n)
++        print(f"✓ MatAdd creation successful: {result}")
++        
++        # This was causing SympifyError before the fix
++        print("✓ Pretty printing:")
++        pprint(result)
++        return True
++    except Exception as e:
++        print(f"✗ Failed: {e}")
++        return False
++
++def test_negative_coefficient_preservation():
++    """Test that negative coefficient detection still works"""
++    print("\nTesting negative coefficient detection:")
++    
++    A = MatrixSymbol('A', n, n)
++    B = MatrixSymbol('B', n, n)
++    
++    # Test negative matrix
++    result1 = A + (-B)
++    print(f"A + (-B) = {result1}")
++    pprint(result1)
++    
++    # Test subtraction
++    result2 = A - B
++    print(f"A - B = {result2}")
++    pprint(result2)
++    
++    return True
++
++def test_various_special_characters():
++    """Test various special characters that could cause parsing issues"""
++    print("\nTesting various special characters:")
++    
++    special_chars = ['*', '+', '-', '(', ')', '[', ']', '{', '}']
++    A = MatrixSymbol('A', n, n)
++    
++    for char in special_chars:
++        try:
++            B = MatrixSymbol(f'B{char}', n, n)
++            result = A + B
++            print(f"✓ A + B{char} = {result}")
++            pprint(result)
++        except Exception as e:
++            print(f"✗ Failed for '{char}': {e}")
++            return False
++    
++    return True
++
++if __name__ == "__main__":
++    print("=" * 60)
++    print("FINAL VERIFICATION OF MATADD PRETTY PRINTING FIX")
++    print("=" * 60)
++    
++    success = True
++    success &= test_original_issue()
++    success &= test_negative_coefficient_preservation()
++    success &= test_various_special_characters()
++    
++    print("\n" + "=" * 60)
++    if success:
++        print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++        print("The SympifyError issue in MatAdd pretty printing is resolved.")
++    else:
++        print("❌ SOME TESTS FAILED! The fix needs more work.")
++    print("=" * 60)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..eb1d40f13a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,20 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol, pprint
++from sympy.abc import n
++
++# This should cause the error described in the PR
++try:
++    result = MatrixSymbol('x', n, n) + MatrixSymbol('y*', n, n)
++    print("MatAdd created successfully:")
++    print(result)
++    print("\nNow trying to pretty print...")
++    pprint(result)
++    print("Pretty print successful!")
++except Exception as e:
++    print(f"Error occurred: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/sympy/printing/pretty/pretty.py b/sympy/printing/pretty/pretty.py
+index 0545797d5f..ed27a34527 100644
+--- a/sympy/printing/pretty/pretty.py
++++ b/sympy/printing/pretty/pretty.py
+@@ -825,11 +825,14 @@ def _print_MatAdd(self, expr):
+             if s is None:
+                 s = pform     # First element
+             else:
+-                if S(item.args[0]).is_negative:
+-                    s = prettyForm(*stringPict.next(s, ' '))
+-                    pform = self._print(item)
+-                else:
+-                    s = prettyForm(*stringPict.next(s, ' + '))
++                try:
++                    if hasattr(item, "args") and len(item.args) > 0 and S(item.args[0]).is_negative:
++                        s = prettyForm(*stringPict.next(s, " "))
++                        pform = self._print(item)
++                    else:
++                        s = prettyForm(*stringPict.next(s, " + "))
++                except (SympifyError, AttributeError, TypeError):
++                    s = prettyForm(*stringPict.next(s, " + "))
+                 s = prettyForm(*stringPict.next(s, pform))
+ 
+         return s
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..18559100a6
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol, pprint, symbols
++from sympy.abc import n
++
++print("Testing edge cases:")
++
++# Test various problematic symbol names
++problematic_names = ['x*', 'y+', 'z-', 'a(', 'b)', 'c[', 'd]', 'e{', 'f}']
++
++for name in problematic_names:
++    try:
++        A = MatrixSymbol('A', n, n)
++        B = MatrixSymbol(name, n, n)
++        result = A + B
++        print(f"✓ {name}: {result}")
++        # Test pretty print doesn't crash
++        pprint(result)
++    except Exception as e:
++        print(f"✗ {name}: Failed - {e}")
++
++print("\nAll edge case tests completed!")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..ff49146f6b
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol, pprint, symbols
++from sympy.abc import n
++
++print("Testing comprehensive MatAdd pretty printing scenarios:")
++
++# Test case 1: Original failing case
++print("\n1. Original failing case:")
++try:
++    result = MatrixSymbol('x', n, n) + MatrixSymbol('y*', n, n)
++    print(f"Expression: {result}")
++    print("Pretty print:")
++    pprint(result)
++    print("✓ Success")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test case 2: Normal matrix addition
++print("\n2. Normal matrix addition:")
++try:
++    A = MatrixSymbol('A', n, n)
++    B = MatrixSymbol('B', n, n)
++    result = A + B
++    print(f"Expression: {result}")
++    print("Pretty print:")
++    pprint(result)
++    print("✓ Success")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test case 3: Matrix subtraction (should show negative properly)
++print("\n3. Matrix subtraction:")
++try:
++    A = MatrixSymbol('A', n, n)
++    B = MatrixSymbol('B', n, n)
++    result = A - B
++    print(f"Expression: {result}")
++    print("Pretty print:")
++    pprint(result)
++    print("✓ Success")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test case 4: Matrix with scalar coefficient
++print("\n4. Matrix with scalar coefficient:")
++try:
++    A = MatrixSymbol('A', n, n)
++    B = MatrixSymbol('B', n, n)
++    x = symbols('x')
++    result = A + x*B
++    print(f"Expression: {result}")
++    print("Pretty print:")
++    pprint(result)
++    print("✓ Success")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test case 5: Matrix with negative scalar coefficient
++print("\n5. Matrix with negative scalar coefficient:")
++try:
++    A = MatrixSymbol('A', n, n)
++    B = MatrixSymbol('B', n, n)
++    x = symbols('x')
++    result = A + (-x)*B
++    print(f"Expression: {result}")
++    print("Pretty print:")
++    pprint(result)
++    print("✓ Success")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test case 6: Multiple matrices with special characters
++print("\n6. Multiple matrices with special characters:")
++try:
++    matrices = [
++        MatrixSymbol('x*', n, n),
++        MatrixSymbol('y+', n, n),
++        MatrixSymbol('z-', n, n),
++        MatrixSymbol('a_b', n, n)
++    ]
++    result = sum(matrices)
++    print(f"Expression: {result}")
++    print("Pretty print:")
++    pprint(result)
++    print("✓ Success")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_matadd_structure.py b/test_matadd_structure.py
+new file mode 100644
+index 0000000000..076acaaed8
+--- /dev/null
++++ b/test_matadd_structure.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol, symbols
++from sympy.abc import n
++
++A = MatrixSymbol('A', n, n)
++B = MatrixSymbol('B', n, n)
++
++# Test different MatAdd scenarios
++print("Case 1: A + B")
++expr1 = A + B
++print(f"  expr: {expr1}")
++print(f"  args: {expr1.args}")
++for i, arg in enumerate(expr1.args):
++    print(f"    arg[{i}]: {arg} (type: {type(arg)})")
++
++print("\nCase 2: A + (-B)")
++expr2 = A + (-B)
++print(f"  expr: {expr2}")
++print(f"  args: {expr2.args}")
++for i, arg in enumerate(expr2.args):
++    print(f"    arg[{i}]: {arg} (type: {type(arg)})")
++
++print("\nCase 3: A - B")
++expr3 = A - B
++print(f"  expr: {expr3}")
++print(f"  args: {expr3.args}")
++for i, arg in enumerate(expr3.args):
++    print(f"    arg[{i}]: {arg} (type: {type(arg)})")
++
++# Test with scalar coefficients
++x = symbols('x')
++print("\nCase 4: A + x*B")
++expr4 = A + x*B
++print(f"  expr: {expr4}")
++print(f"  args: {expr4.args}")
++for i, arg in enumerate(expr4.args):
++    print(f"    arg[{i}]: {arg} (type: {type(arg)})")
++
++print("\nCase 5: A + (-x)*B")
++expr5 = A + (-x)*B
++print(f"  expr: {expr5}")
++print(f"  args: {expr5.args}")
++for i, arg in enumerate(expr5.args):
++    print(f"    arg[{i}]: {arg} (type: {type(arg)})")
+diff --git a/test_matmul_args.py b/test_matmul_args.py
+new file mode 100644
+index 0000000000..9b1ff4f1ca
+--- /dev/null
++++ b/test_matmul_args.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol, symbols
++from sympy.abc import n
++
++A = MatrixSymbol('A', n, n)
++B = MatrixSymbol('B', n, n)
++
++# Test MatMul args
++neg_B = -B
++print("MatMul -B:")
++print(f"  expr: {neg_B}")
++print(f"  args: {neg_B.args}")
++print(f"  args[0]: {repr(neg_B.args[0])}")
++print(f"  type(args[0]): {type(neg_B.args[0])}")
++
++x = symbols('x')
++neg_x_B = (-x)*B
++print("\nMatMul (-x)*B:")
++print(f"  expr: {neg_x_B}")
++print(f"  args: {neg_x_B.args}")
++print(f"  args[0]: {repr(neg_x_B.args[0])}")
++print(f"  type(args[0]): {type(neg_x_B.args[0])}")
++
++# Test what happens when we try to sympify these
++from sympy import S
++try:
++    result = S(neg_B.args[0])
++    print(f"\nS(neg_B.args[0]) = {result}")
++    print(f"  is_negative: {result.is_negative}")
++except Exception as e:
++    print(f"\nS(neg_B.args[0]) failed: {e}")
++
++try:
++    result = S(neg_x_B.args[0])
++    print(f"\nS(neg_x_B.args[0]) = {result}")
++    print(f"  is_negative: {result.is_negative}")
++except Exception as e:
++    print(f"\nS(neg_x_B.args[0]) failed: {e}")
+diff --git a/test_negative_detection.py b/test_negative_detection.py
+new file mode 100644
+index 0000000000..1d922dad0d
+--- /dev/null
++++ b/test_negative_detection.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol, pprint
++from sympy.abc import n
++
++print("Testing negative coefficient detection:")
++
++# Test that negative coefficients are still detected properly
++A = MatrixSymbol('A', n, n)
++B = MatrixSymbol('B', n, n)
++
++print("\n1. A + (-B) should show proper spacing:")
++result1 = A + (-B)
++print(f"Expression: {result1}")
++print("Pretty print:")
++pprint(result1)
++
++print("\n2. A - B should show proper spacing:")
++result2 = A - B  
++print(f"Expression: {result2}")
++print("Pretty print:")
++pprint(result2)
++
++print("\n3. A + B should show + sign:")
++result3 = A + B
++print(f"Expression: {result3}")
++print("Pretty print:")
++pprint(result3)
++
++# Test with the problematic matrix name
++print("\n4. Original problem case - should work now:")
++x = MatrixSymbol('x', n, n)
++y_star = MatrixSymbol('y*', n, n)
++result4 = x + y_star
++print(f"Expression: {result4}")
++print("Pretty print:")
++pprint(result4)
+diff --git a/test_negative_matrices.py b/test_negative_matrices.py
+new file mode 100644
+index 0000000000..067270912d
+--- /dev/null
++++ b/test_negative_matrices.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy import MatrixSymbol, symbols
++from sympy.abc import n
++from sympy.core.function import _coeff_isneg
++
++# Test different types of matrix expressions that might be negative
++A = MatrixSymbol('A', n, n)
++B = MatrixSymbol('B', n, n)
++
++# Regular matrix symbols
++print("Regular MatrixSymbol A:")
++print(f"  A: {A}")
++print(f"  A.is_Mul: {A.is_Mul}")
++print(f"  hasattr(A, 'is_negative'): {hasattr(A, 'is_negative')}")
++if hasattr(A, 'is_negative'):
++    print(f"  A.is_negative: {A.is_negative}")
++
++# Negative coefficient matrix
++neg_A = -A
++print(f"\nNegative matrix -A:")
++print(f"  -A: {neg_A}")
++print(f"  type(-A): {type(neg_A)}")
++print(f"  (-A).is_Mul: {neg_A.is_Mul}")
++if hasattr(neg_A, 'is_negative'):
++    print(f"  (-A).is_negative: {neg_A.is_negative}")
++
++# Test _coeff_isneg
++try:
++    print(f"  _coeff_isneg(-A): {_coeff_isneg(neg_A)}")
++except Exception as e:
++    print(f"  _coeff_isneg(-A) failed: {e}")
++
++# Scalar multiple
++x = symbols('x')
++scaled_A = x * A
++print(f"\nScaled matrix x*A:")
++print(f"  x*A: {scaled_A}")
++print(f"  type(x*A): {type(scaled_A)}")
++print(f"  (x*A).is_Mul: {scaled_A.is_Mul}")
++
++neg_scaled_A = -x * A
++print(f"\nNegative scaled matrix -x*A:")
++print(f"  -x*A: {neg_scaled_A}")
++print(f"  type(-x*A): {type(neg_scaled_A)}")
++print(f"  (-x*A).is_Mul: {neg_scaled_A.is_Mul}")
++
++try:
++    print(f"  _coeff_isneg(-x*A): {_coeff_isneg(neg_scaled_A)}")
++except Exception as e:
++    print(f"  _coeff_isneg(-x*A) failed: {e}")

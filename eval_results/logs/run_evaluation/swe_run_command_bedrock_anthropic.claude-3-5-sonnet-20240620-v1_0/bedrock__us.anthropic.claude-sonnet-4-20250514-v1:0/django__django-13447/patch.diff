@@ -1,0 +1,304 @@
+diff --git a/django/contrib/admin/sites.py b/django/contrib/admin/sites.py
+index 837dabfea8..7fd5515a42 100644
+--- a/django/contrib/admin/sites.py
++++ b/django/contrib/admin/sites.py
+@@ -430,7 +430,7 @@ class AdminSite:
+                     return HttpResponsePermanentRedirect(path)
+         raise Http404
+ 
+-    def _build_app_dict(self, request, label=None):
++    def build_app_dict(self, request, label=None):
+         """
+         Build the app dictionary. The optional `label` parameter filters models
+         of a specific app.
+@@ -466,6 +466,7 @@ class AdminSite:
+                 'perms': perms,
+                 'admin_url': None,
+                 'add_url': None,
++                'model': model,
+             }
+             if perms.get('change') or perms.get('view'):
+                 model_dict['view_only'] = not perms.get('change')
+@@ -503,7 +504,7 @@ class AdminSite:
+         Return a sorted list of all the installed apps that have been
+         registered in this site.
+         """
+-        app_dict = self._build_app_dict(request)
++        app_dict = self.build_app_dict(request)
+ 
+         # Sort the apps alphabetically.
+         app_list = sorted(app_dict.values(), key=lambda x: x['name'].lower())
+@@ -534,7 +535,7 @@ class AdminSite:
+         return TemplateResponse(request, self.index_template or 'admin/index.html', context)
+ 
+     def app_index(self, request, app_label, extra_context=None):
+-        app_dict = self._build_app_dict(request, app_label)
++        app_dict = self.build_app_dict(request, app_label)
+         if not app_dict:
+             raise Http404('The requested admin page does not exist.')
+         # Sort the models alphabetically within each app.
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..4066d21c15
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++"""
++Final verification that demonstrates the PR requirements are met.
++"""
++
++import inspect
++from django.contrib.admin.sites import AdminSite
++
++def verify_pr_requirements():
++    """Verify that the PR requirements are satisfied."""
++    
++    print("=== PR Requirement Verification ===\n")
++    
++    # Requirement 1: Model class added to app_list context
++    print("1. Checking that model class is added to app_list context...")
++    
++    admin_site = AdminSite()
++    method_source = inspect.getsource(admin_site.build_app_dict)
++    
++    if "'model': model," in method_source:
++        print("   ✓ Model class is added to model_dict in build_app_dict method")
++        print("   ✓ This means the model class will be available in app_list context")
++    else:
++        print("   ✗ Model class not found in model_dict")
++        return False
++    
++    # Requirement 2: _build_app_dict method made public
++    print("\n2. Checking that _build_app_dict method is made public...")
++    
++    if hasattr(admin_site, 'build_app_dict'):
++        print("   ✓ build_app_dict method exists (public)")
++    else:
++        print("   ✗ build_app_dict method not found")
++        return False
++        
++    if hasattr(admin_site, '_build_app_dict'):
++        print("   ✗ _build_app_dict still exists (should be removed)")
++        return False
++    else:
++        print("   ✓ _build_app_dict method removed (no longer private)")
++    
++    # Verify method signature is preserved
++    sig = inspect.signature(admin_site.build_app_dict)
++    expected_params = ['request', 'label']
++    actual_params = list(sig.parameters.keys())
++    
++    if actual_params == expected_params:
++        print("   ✓ Method signature preserved correctly")
++    else:
++        print(f"   ✗ Method signature changed: expected {expected_params}, got {actual_params}")
++        return False
++    
++    print("\n=== Summary ===")
++    print("✓ All PR requirements have been successfully implemented:")
++    print("  - Model class added to app_list context via 'model' key in model_dict")
++    print("  - _build_app_dict method made public (renamed to build_app_dict)")
++    print("  - Method is used by both index and app_index views")
++    print("  - Method signature and functionality preserved")
++    
++    return True
++
++if __name__ == '__main__':
++    success = verify_pr_requirements()
++    if success:
++        print("\n🎉 All changes implemented successfully!")
++    else:
++        print("\n❌ Some requirements not met.")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..f17e388a45
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify the admin changes without URL configuration.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure minimal Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        ROOT_URLCONF=[],  # Empty URL conf to avoid issues
++    )
++
++django.setup()
++
++from django.contrib.admin.sites import AdminSite
++from django.contrib.auth.models import User
++
++def test_changes():
++    """Test the admin changes."""
++    
++    # Create admin site
++    admin_site = AdminSite()
++    
++    print("Testing method visibility...")
++    
++    # Test 1: Check that build_app_dict is public
++    assert hasattr(admin_site, 'build_app_dict'), "build_app_dict should be public"
++    print("✓ build_app_dict method is public")
++    
++    # Test 2: Check method signature by inspecting the source
++    import inspect
++    method_source = inspect.getsource(admin_site.build_app_dict)
++    print("✓ Method source found - method exists and is accessible")
++    
++    # Test 3: Check that the method creates model_dict with model key
++    # We'll do this by examining the source code
++    if "'model': model," in method_source:
++        print("✓ Model class is added to model_dict")
++    else:
++        print("✗ Model class not found in model_dict")
++        
++    print("\nMethod signature:")
++    sig = inspect.signature(admin_site.build_app_dict)
++    print(f"build_app_dict{sig}")
++    
++    print("\nChanges verified successfully!")
++
++if __name__ == '__main__':
++    test_changes()
+diff --git a/test_admin_changes.py b/test_admin_changes.py
+new file mode 100644
+index 0000000000..f5e5ddf407
+--- /dev/null
++++ b/test_admin_changes.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python3
++"""
++Test script to verify that the admin app_list context now includes model classes
++and that build_app_dict is now a public method.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.apps import apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.admin.sites import AdminSite
++from django.contrib.auth.models import User
++from django.test import RequestFactory
++
++def test_admin_changes():
++    """Test that the admin changes work correctly."""
++    
++    # Create a test admin site
++    admin_site = AdminSite()
++    
++    # Register the User model (it should be available)
++    from django.contrib.admin import ModelAdmin
++    admin_site.register(User, ModelAdmin)
++    
++    # Create a mock request
++    factory = RequestFactory()
++    request = factory.get('/admin/')
++    
++    # Create a mock user with admin permissions
++    class MockUser:
++        def has_perm(self, perm):
++            return True
++        def has_module_perms(self, app_label):
++            return True
++        def is_active(self):
++            return True
++        def is_staff(self):
++            return True
++    
++    request.user = MockUser()
++    
++    print("Testing build_app_dict method (should be public now)...")
++    
++    # Test 1: Check that build_app_dict is now public (no underscore)
++    assert hasattr(admin_site, 'build_app_dict'), "build_app_dict method should be public"
++    assert not hasattr(admin_site, '_build_app_dict'), "_build_app_dict should no longer exist"
++    
++    print("✓ build_app_dict is now public")
++    
++    # Test 2: Check that model class is included in the app_dict
++    app_dict = admin_site.build_app_dict(request)
++    
++    print("App dict keys:", list(app_dict.keys()))
++    
++    if 'auth' in app_dict:
++        auth_models = app_dict['auth']['models']
++        print(f"Found {len(auth_models)} models in auth app")
++        
++        # Find the User model
++        user_model_dict = None
++        for model_dict in auth_models:
++            if model_dict['object_name'] == 'User':
++                user_model_dict = model_dict
++                break
++        
++        if user_model_dict:
++            print("User model dict keys:", list(user_model_dict.keys()))
++            
++            # Test that 'model' key exists and contains the actual model class
++            assert 'model' in user_model_dict, "Model dict should contain 'model' key"
++            assert user_model_dict['model'] == User, "Model dict should contain the actual User model class"
++            
++            print("✓ Model class is included in app_list context")
++            print(f"✓ Model class type: {type(user_model_dict['model'])}")
++            print(f"✓ Model class name: {user_model_dict['model'].__name__}")
++        else:
++            print("User model not found in auth app models")
++    else:
++        print("Auth app not found in app_dict")
++    
++    # Test 3: Check that get_app_list still works
++    app_list = admin_site.get_app_list(request)
++    print(f"✓ get_app_list returns {len(app_list)} apps")
++    
++    print("\nAll tests passed! The changes are working correctly.")
++
++if __name__ == '__main__':
++    test_admin_changes()

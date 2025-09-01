@@ -1,0 +1,491 @@
+diff --git a/django/urls/resolvers.py b/django/urls/resolvers.py
+index 2154a46320..1de2cb4dbc 100644
+--- a/django/urls/resolvers.py
++++ b/django/urls/resolvers.py
+@@ -17,6 +17,7 @@ from django.conf import settings
+ from django.core.checks import Error, Warning
+ from django.core.checks.urls import check_resolver
+ from django.core.exceptions import ImproperlyConfigured, ViewDoesNotExist
++from django.http import Http404
+ from django.utils.datastructures import MultiValueDict
+ from django.utils.functional import cached_property
+ from django.utils.http import RFC3986_SUBDELIMS, escape_leading_slashes
+@@ -260,6 +261,9 @@ class RoutePattern(CheckURLMixin):
+                     kwargs[key] = converter.to_python(value)
+                 except ValueError:
+                     return None
++                except Http404:
++                    # Re-raise Http404 to stop pattern matching and return 404
++                    raise
+             return path[match.end():], (), kwargs
+         return None
+ 
+diff --git a/django/views/debug.py b/django/views/debug.py
+index cb3e8c7ec1..d1853894d5 100644
+--- a/django/views/debug.py
++++ b/django/views/debug.py
+@@ -5,7 +5,7 @@ import types
+ from pathlib import Path
+ 
+ from django.conf import settings
+-from django.http import HttpResponse, HttpResponseNotFound
++from django.http import Http404, HttpResponse, HttpResponseNotFound
+ from django.template import Context, Engine, TemplateDoesNotExist
+ from django.template.defaultfilters import pprint
+ from django.urls import Resolver404, resolve
+@@ -483,7 +483,7 @@ def technical_404_response(request, exception):
+     caller = ''
+     try:
+         resolver_match = resolve(request.path)
+-    except Resolver404:
++    except (Resolver404, Http404):
+         pass
+     else:
+         obj = resolver_match.func
+diff --git a/test_behavior.py b/test_behavior.py
+new file mode 100644
+index 0000000000..ce709a23ef
+--- /dev/null
++++ b/test_behavior.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404, HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter
++from django.test import Client
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_behavior',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that raises Http404 for certain values."""
++    
++    def to_python(self, value):
++        if value == 'invalid':
++            raise Http404("This value is not allowed")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++def fallback_view(request):
++    return HttpResponse("Fallback view")
++
++# URL patterns - add a fallback pattern to see if it gets tried
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test'),
++    path('test/fallback/', fallback_view, name='fallback'),
++]
++
++if __name__ == '__main__':
++    client = Client()
++    
++    print("Testing /test/invalid/ (should raise Http404 in converter):")
++    response = client.get('/test/invalid/')
++    print(f"Status: {response.status_code}")
++    
++    print("\nTesting /test/fallback/ (should work):")
++    response = client.get('/test/fallback/')
++    print(f"Status: {response.status_code}")
++    print(f"Content: {response.content.decode()}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..3b3a54c5db
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404, HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter
++from django.test import Client
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_comprehensive',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++    )
++
++django.setup()
++
++class Http404Converter(StringConverter):
++    """A converter that raises Http404 for 'invalid'."""
++    
++    def to_python(self, value):
++        if value == 'invalid':
++            raise Http404("This value is not allowed")
++        return value
++
++class ValueErrorConverter(StringConverter):
++    """A converter that raises ValueError for 'invalid'."""
++    
++    def to_python(self, value):
++        if value == 'invalid':
++            raise ValueError("This value is not allowed")
++        return value
++
++# Register the converters
++from django.urls.converters import register_converter
++register_converter(Http404Converter, 'http404conv')
++register_converter(ValueErrorConverter, 'valueconv')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++def catch_all_view(request, path):
++    return HttpResponse(f"Catch-all: {path}")
++
++# URL patterns
++urlpatterns = [
++    path('http404/<http404conv:param>/', test_view, name='http404_test'),
++    path('valueerror/<valueconv:param>/', test_view, name='valueerror_test'),
++    path('<path:path>', catch_all_view, name='catch_all'),  # This should catch anything not matched above
++]
++
++if __name__ == '__main__':
++    client = Client()
++    
++    print("Testing Http404 converter with 'invalid':")
++    response = client.get('/http404/invalid/')
++    print(f"Status: {response.status_code}")
++    if response.status_code == 200:
++        print(f"Content: {response.content.decode()}")
++    
++    print("\nTesting ValueError converter with 'invalid':")
++    response = client.get('/valueerror/invalid/')
++    print(f"Status: {response.status_code}")
++    if response.status_code == 200:
++        print(f"Content: {response.content.decode()}")
++    
++    print("\nTesting Http404 converter with 'valid':")
++    response = client.get('/http404/valid/')
++    print(f"Status: {response.status_code}")
++    if response.status_code == 200:
++        print(f"Content: {response.content.decode()}")
+diff --git a/test_debug_content.py b/test_debug_content.py
+new file mode 100644
+index 0000000000..fb555a9e32
+--- /dev/null
++++ b/test_debug_content.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404, HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter
++from django.test import Client
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_debug_content',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that raises Http404 for certain values."""
++    
++    def to_python(self, value):
++        if value == 'invalid':
++            raise Http404("Custom error: This specific value is not allowed in the converter")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++# URL patterns
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test'),
++]
++
++if __name__ == '__main__':
++    client = Client()
++    
++    print("Testing Http404 from converter with DEBUG=True:")
++    response = client.get('/test/invalid/')
++    print(f"Status: {response.status_code}")
++    
++    content = response.content.decode()
++    
++    # Check for technical response indicators
++    if "Custom error: This specific value is not allowed in the converter" in content:
++        print("[OK] Custom Http404 message is preserved in technical response")
++    else:
++        print("[FAIL] Custom Http404 message is NOT preserved")
++    
++    if "technical" in content.lower() or "debug" in content.lower():
++        print("[OK] Contains technical/debug information")
++    else:
++        print("[FAIL] Does NOT contain technical/debug information")
++    
++    if "A server error occurred. Please contact the administrator." in content:
++        print("[FAIL] Shows generic server error (BAD)")
++    else:
++        print("[OK] Does NOT show generic server error (GOOD)")
++    
++    # Check for Django's technical 404 page elements
++    if "Page not found" in content and "404" in content:
++        print("[OK] Shows proper 404 page")
++    else:
++        print("[FAIL] Does NOT show proper 404 page")
+diff --git a/test_full_request.py b/test_full_request.py
+new file mode 100644
+index 0000000000..e2162424a2
+--- /dev/null
++++ b/test_full_request.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404, HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter
++from django.test import RequestFactory, Client
++from django.core.wsgi import get_wsgi_application
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_full_request',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that raises Http404 for certain values."""
++    
++    def to_python(self, value):
++        if value == 'invalid':
++            raise Http404("This value is not allowed")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++# URL patterns
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test'),
++]
++
++if __name__ == '__main__':
++    # Test with Django test client
++    client = Client()
++    
++    print("Testing valid path:")
++    response = client.get('/test/valid/')
++    print(f"Status: {response.status_code}")
++    print(f"Content: {response.content.decode()}")
++    
++    print("\nTesting invalid path (should raise Http404 in converter):")
++    response = client.get('/test/invalid/')
++    print(f"Status: {response.status_code}")
++    content = response.content.decode()
++    print(f"Content length: {len(content)}")
++    if "technical" in content.lower() or "debug" in content.lower():
++        print("Contains technical/debug info - GOOD")
++    else:
++        print("Does NOT contain technical/debug info - BAD")
++    
++    # Check if it's the generic error message mentioned in the PR
++    if "A server error occurred. Please contact the administrator." in content:
++        print("Shows generic server error message - CONFIRMS THE BUG")
++    else:
++        print("Does not show generic server error message")
+diff --git a/test_http404_converter.py b/test_http404_converter.py
+new file mode 100644
+index 0000000000..b533bded4b
+--- /dev/null
++++ b/test_http404_converter.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import Http404
++from django.urls import path
++from django.urls.converters import StringConverter
++from django.test import RequestFactory
++# from django.core.urlresolvers import resolve
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_http404_converter',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++class TestConverter(StringConverter):
++    """A converter that raises Http404 for certain values."""
++    
++    def to_python(self, value):
++        if value == 'invalid':
++            raise Http404("This value is not allowed")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(TestConverter, 'test')
++
++def test_view(request, param):
++    from django.http import HttpResponse
++    return HttpResponse(f"Success: {param}")
++
++# URL patterns
++urlpatterns = [
++    path('test/<test:param>/', test_view, name='test'),
++]
++
++if __name__ == '__main__':
++    # Test the converter
++    try:
++        from django.urls import resolve
++        # This should work
++        match = resolve('/test/valid/')
++        print("Valid path resolved successfully:", match)
++        
++        # This should raise Http404 but currently causes a server error
++        try:
++            match = resolve('/test/invalid/')
++            print("Invalid path resolved (unexpected):", match)
++        except Exception as e:
++            print("Exception when resolving invalid path:", type(e).__name__, str(e))
++            
++    except Exception as e:
++        print("Error:", type(e).__name__, str(e))
++        import traceback
++        traceback.print_exc()
+diff --git a/test_valueerror_still_works.py b/test_valueerror_still_works.py
+new file mode 100644
+index 0000000000..9f13c1051f
+--- /dev/null
++++ b/test_valueerror_still_works.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++from django.urls import path
++from django.urls.converters import StringConverter
++from django.test import Client
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_valueerror_still_works',
++        USE_TZ=True,
++        ALLOWED_HOSTS=['testserver', 'localhost'],
++        MIDDLEWARE=[
++            'django.middleware.common.CommonMiddleware',
++        ],
++    )
++
++django.setup()
++
++class ValueErrorConverter(StringConverter):
++    """A converter that raises ValueError for certain values."""
++    
++    def to_python(self, value):
++        if value == 'invalid':
++            raise ValueError("This value is not allowed")
++        return value
++
++# Register the converter
++from django.urls.converters import register_converter
++register_converter(ValueErrorConverter, 'valueerror')
++
++def test_view(request, param):
++    return HttpResponse(f"Success: {param}")
++
++def catch_all_view(request, path):
++    return HttpResponse(f"Catch-all matched: {path}")
++
++# URL patterns
++urlpatterns = [
++    path('test/<valueerror:param>/', test_view, name='test'),
++    path('<path:path>', catch_all_view, name='catch_all'),
++]
++
++if __name__ == '__main__':
++    client = Client()
++    
++    print("Testing ValueError converter behavior:")
++    print("1. Valid value should work:")
++    response = client.get('/test/valid/')
++    print(f"   Status: {response.status_code}, Content: {response.content.decode()}")
++    
++    print("2. Invalid value should continue to next pattern:")
++    response = client.get('/test/invalid/')
++    print(f"   Status: {response.status_code}, Content: {response.content.decode()}")
++    
++    if "Catch-all matched: test/invalid/" in response.content.decode():
++        print("   [OK] ValueError correctly allows pattern matching to continue")
++    else:
++        print("   [FAIL] ValueError behavior is broken")

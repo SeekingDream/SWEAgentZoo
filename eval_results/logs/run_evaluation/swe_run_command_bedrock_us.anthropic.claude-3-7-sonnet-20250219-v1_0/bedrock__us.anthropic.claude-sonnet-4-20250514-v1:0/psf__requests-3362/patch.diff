@@ -1,0 +1,329 @@
+diff --git a/requests/utils.py b/requests/utils.py
+index 8d17b6b2..538bfb27 100644
+--- a/requests/utils.py
++++ b/requests/utils.py
+@@ -360,11 +360,15 @@ def stream_decode_response_unicode(iterator, r):
+     """Stream decodes a iterator."""
+ 
+     if r.encoding is None:
+-        for item in iterator:
+-            yield item
+-        return
++        encoding = r.apparent_encoding
++        if encoding is None:
++            for item in iterator:
++                yield item
++            return
++    else:
++        encoding = r.encoding
+ 
+-    decoder = codecs.getincrementaldecoder(r.encoding)(errors='replace')
++    decoder = codecs.getincrementaldecoder(encoding)(errors='replace')
+     for chunk in iterator:
+         rv = decoder.decode(chunk)
+         if rv:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..dcb472bb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++
++import requests
++import json
++from unittest.mock import Mock
++
++# Create a mock response to simulate the issue
++class MockResponse:
++    def __init__(self, content, encoding=None):
++        self._content = content
++        self.encoding = encoding
++        self._content_consumed = False
++        
++    @property
++    def content(self):
++        return self._content
++        
++    @property
++    def apparent_encoding(self):
++        # Simulate chardet detection
++        return 'utf-8'
++        
++    def iter_content(self, chunk_size=1, decode_unicode=False):
++        # Simplified version of the actual method
++        from requests.utils import stream_decode_response_unicode
++        
++        chunks = [self._content[i:i+chunk_size] for i in range(0, len(self._content), chunk_size)]
++        
++        if decode_unicode:
++            chunks = stream_decode_response_unicode(iter(chunks), self)
++            
++        return iter(chunks)
++        
++    @property
++    def text(self):
++        # Simplified version of the actual text property
++        if not self.content:
++            return str('')
++            
++        encoding = self.encoding
++        if self.encoding is None:
++            encoding = self.apparent_encoding
++            
++        try:
++            content = str(self.content, encoding, errors='replace')
++        except (LookupError, TypeError):
++            content = str(self.content, errors='replace')
++            
++        return content
++
++# Test cases
++json_content = b'{"key": "value"}'
++
++print("=== Test 1: encoding=None (original issue) ===")
++response1 = MockResponse(json_content, encoding=None)
++print(f"r.text type: {type(response1.text)}")
++iter_result1 = next(response1.iter_content(16*1024, decode_unicode=True))
++print(f"iter_content(decode_unicode=True) type: {type(iter_result1)}")
++print(f"Both are unicode: {isinstance(response1.text, str) and isinstance(iter_result1, str)}")
++
++print("\n=== Test 2: encoding='utf-8' (should still work) ===")
++response2 = MockResponse(json_content, encoding='utf-8')
++print(f"r.text type: {type(response2.text)}")
++iter_result2 = next(response2.iter_content(16*1024, decode_unicode=True))
++print(f"iter_content(decode_unicode=True) type: {type(iter_result2)}")
++print(f"Both are unicode: {isinstance(response2.text, str) and isinstance(iter_result2, str)}")
++
++print("\n=== Test 3: decode_unicode=False (should return bytes) ===")
++response3 = MockResponse(json_content, encoding=None)
++iter_result3 = next(response3.iter_content(16*1024, decode_unicode=False))
++print(f"iter_content(decode_unicode=False) type: {type(iter_result3)}")
++print(f"Returns bytes as expected: {isinstance(iter_result3, bytes)}")
++
++print("\n=== Test 4: Multiple chunks ===")
++response4 = MockResponse(json_content, encoding=None)
++chunks = list(response4.iter_content(chunk_size=5, decode_unicode=True))
++print(f"Number of chunks: {len(chunks)}")
++print(f"All chunks are unicode: {all(isinstance(chunk, str) for chunk in chunks)}")
++print(f"Reconstructed content: {''.join(chunks)}")
+diff --git a/test_edge_case.py b/test_edge_case.py
+new file mode 100644
+index 00000000..1c34f2c4
+--- /dev/null
++++ b/test_edge_case.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++# Test edge case where both encoding and apparent_encoding are None
++class MockResponse:
++    def __init__(self, content):
++        self._content = content
++        self.encoding = None
++        self._content_consumed = False
++        
++    @property
++    def content(self):
++        return self._content
++        
++    @property
++    def apparent_encoding(self):
++        # Simulate case where chardet can't detect encoding
++        return None
++        
++    def iter_content(self, chunk_size=1, decode_unicode=False):
++        from requests.utils import stream_decode_response_unicode
++        
++        chunks = [self._content[i:i+chunk_size] for i in range(0, len(self._content), chunk_size)]
++        
++        if decode_unicode:
++            chunks = stream_decode_response_unicode(iter(chunks), self)
++            
++        return iter(chunks)
++
++# Test with both encoding and apparent_encoding as None
++binary_content = b'\x80\x81\x82'  # Non-UTF8 bytes
++response = MockResponse(binary_content)
++
++print("=== Edge case: both encoding and apparent_encoding are None ===")
++iter_result = next(response.iter_content(16*1024, decode_unicode=True))
++print(f"iter_content(decode_unicode=True) type: {type(iter_result)}")
++print(f"iter_content(decode_unicode=True) value: {iter_result}")
++print("Should return bytes when no encoding can be determined")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 00000000..9a37b777
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++
++import requests
++import json
++from unittest.mock import Mock
++
++# Create a mock response to simulate the issue
++class MockResponse:
++    def __init__(self, content, encoding=None):
++        self._content = content
++        self.encoding = encoding
++        self._content_consumed = False
++        
++    @property
++    def content(self):
++        return self._content
++        
++    @property
++    def apparent_encoding(self):
++        # Simulate chardet detection
++        return 'utf-8'
++        
++    def iter_content(self, chunk_size=1, decode_unicode=False):
++        # Simplified version of the actual method
++        from requests.utils import stream_decode_response_unicode
++        
++        chunks = [self._content[i:i+chunk_size] for i in range(0, len(self._content), chunk_size)]
++        
++        if decode_unicode:
++            chunks = stream_decode_response_unicode(iter(chunks), self)
++            
++        return chunks
++        
++    @property
++    def text(self):
++        # Simplified version of the actual text property
++        if not self.content:
++            return str('')
++            
++        encoding = self.encoding
++        if self.encoding is None:
++            encoding = self.apparent_encoding
++            
++        try:
++            content = str(self.content, encoding, errors='replace')
++        except (LookupError, TypeError):
++            content = str(self.content, errors='replace')
++            
++        return content
++
++# Test the issue
++json_content = b'{"key": "value"}'
++response = MockResponse(json_content, encoding=None)  # No encoding set
++
++print("Testing with encoding=None:")
++print(f"r.text type: {type(response.text)}")
++print(f"r.text value: {response.text}")
++
++iter_content_result = next(response.iter_content(16*1024, decode_unicode=True))
++print(f"iter_content(decode_unicode=True) type: {type(iter_content_result)}")
++print(f"iter_content(decode_unicode=True) value: {iter_content_result}")
++
++print("\nExpected: both should be unicode/str")
++print(f"Both are unicode: {isinstance(response.text, str) and isinstance(iter_content_result, str)}")
+diff --git a/test_real_requests.py b/test_real_requests.py
+new file mode 100644
+index 00000000..509ddbf8
+--- /dev/null
++++ b/test_real_requests.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import requests
++from requests.models import Response
++from requests.utils import stream_decode_response_unicode
++import io
++
++# Create a real Response object for testing
++def create_test_response(content_bytes, encoding=None):
++    response = Response()
++    response._content = content_bytes
++    response.encoding = encoding
++    response._content_consumed = True
++    
++    # Mock the apparent_encoding property
++    def apparent_encoding_mock():
++        return 'utf-8'
++    
++    response.apparent_encoding = apparent_encoding_mock()
++    return response
++
++# Test with JSON content
++json_bytes = b'{"test": "data"}'
++
++print("=== Testing with real Response object ===")
++response = create_test_response(json_bytes, encoding=None)
++
++print(f"response.encoding: {response.encoding}")
++print(f"response.apparent_encoding: {response.apparent_encoding}")
++
++# Test the text property
++print(f"response.text type: {type(response.text)}")
++print(f"response.text: {response.text}")
++
++# Test iter_content with decode_unicode=True
++chunks = list(response.iter_content(chunk_size=1024, decode_unicode=True))
++if chunks:
++    first_chunk = chunks[0]
++    print(f"iter_content(decode_unicode=True) type: {type(first_chunk)}")
++    print(f"iter_content(decode_unicode=True): {first_chunk}")
++    print(f"Both return unicode: {isinstance(response.text, str) and isinstance(first_chunk, str)}")
++else:
++    print("No chunks returned")
+diff --git a/test_simple_real.py b/test_simple_real.py
+new file mode 100644
+index 00000000..7e9c8e07
+--- /dev/null
++++ b/test_simple_real.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import requests
++from requests.models import Response
++import io
++
++# Create a simple test to verify the fix works
++def test_stream_decode_function():
++    from requests.utils import stream_decode_response_unicode
++    
++    # Mock response object with the necessary attributes
++    class MockResp:
++        def __init__(self, encoding=None):
++            self.encoding = encoding
++            
++        @property
++        def apparent_encoding(self):
++            return 'utf-8'
++    
++    # Test data
++    test_bytes = [b'{"key":', b' "value"}']
++    
++    print("=== Testing stream_decode_response_unicode function directly ===")
++    
++    # Test 1: encoding=None (should use apparent_encoding)
++    resp1 = MockResp(encoding=None)
++    result1 = list(stream_decode_response_unicode(iter(test_bytes), resp1))
++    print(f"encoding=None result: {result1}")
++    print(f"All chunks are strings: {all(isinstance(chunk, str) for chunk in result1)}")
++    
++    # Test 2: encoding='utf-8' (should work as before)
++    resp2 = MockResp(encoding='utf-8')
++    result2 = list(stream_decode_response_unicode(iter(test_bytes), resp2))
++    print(f"encoding='utf-8' result: {result2}")
++    print(f"All chunks are strings: {all(isinstance(chunk, str) for chunk in result2)}")
++    
++    # Test 3: both encoding and apparent_encoding are None
++    class MockRespNoEncoding:
++        def __init__(self):
++            self.encoding = None
++            
++        @property
++        def apparent_encoding(self):
++            return None
++    
++    resp3 = MockRespNoEncoding()
++    result3 = list(stream_decode_response_unicode(iter(test_bytes), resp3))
++    print(f"No encoding available result: {result3}")
++    print(f"All chunks are bytes: {all(isinstance(chunk, bytes) for chunk in result3)}")
++
++if __name__ == "__main__":
++    test_stream_decode_function()

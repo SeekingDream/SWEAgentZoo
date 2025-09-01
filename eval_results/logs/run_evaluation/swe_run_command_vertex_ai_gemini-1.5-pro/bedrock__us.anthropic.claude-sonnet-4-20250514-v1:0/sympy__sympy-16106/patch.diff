@@ -1,0 +1,339 @@
+diff --git a/add_indexed_methods.py b/add_indexed_methods.py
+new file mode 100644
+index 0000000000..e9f4f18161
+--- /dev/null
++++ b/add_indexed_methods.py
+@@ -0,0 +1,114 @@
++#!/usr/bin/env python3
++
++# Read the current mathml.py file
++with open('./sympy/printing/mathml.py', 'r') as f:
++    content = f.read()
++
++# Find the location to add the _print_Indexed method for MathMLContentPrinter
++# Look for the end of MathMLContentPrinter class
++content_printer_end = content.find('class MathMLPresentationPrinter')
++if content_printer_end == -1:
++    print("Could not find MathMLPresentationPrinter class")
++    exit(1)
++
++# Find the last method in MathMLContentPrinter
++lines = content[:content_printer_end].split('\n')
++last_method_line = -1
++for i in range(len(lines) - 1, -1, -1):
++    if lines[i].strip().startswith('def ') and not lines[i].strip().startswith('def __'):
++        last_method_line = i
++        break
++
++if last_method_line == -1:
++    print("Could not find last method in MathMLContentPrinter")
++    exit(1)
++
++# Find the end of the last method
++method_end_line = last_method_line
++indent_level = len(lines[last_method_line]) - len(lines[last_method_line].lstrip())
++for i in range(last_method_line + 1, len(lines)):
++    line = lines[i]
++    if line.strip() == '':
++        continue
++    current_indent = len(line) - len(line.lstrip())
++    if current_indent <= indent_level and line.strip():
++        method_end_line = i - 1
++        break
++else:
++    method_end_line = len(lines) - 1
++
++# Add the _print_Indexed method for content printer
++indexed_method_content = '''
++    def _print_Indexed(self, e):
++        x = self.dom.createElement('indexed')
++        x.appendChild(self._print(e.base))
++        for index in e.indices:
++            x.appendChild(self._print(index))
++        return x'''
++
++lines.insert(method_end_line + 1, indexed_method_content)
++
++# Now find the location to add the _print_Indexed method for MathMLPresentationPrinter
++content = '\n'.join(lines)
++presentation_printer_start = content.find('class MathMLPresentationPrinter')
++presentation_section = content[presentation_printer_start:]
++
++# Find the last method in MathMLPresentationPrinter
++presentation_lines = presentation_section.split('\n')
++last_method_line_pres = -1
++for i in range(len(presentation_lines) - 1, -1, -1):
++    if presentation_lines[i].strip().startswith('def ') and not presentation_lines[i].strip().startswith('def __'):
++        last_method_line_pres = i
++        break
++
++if last_method_line_pres == -1:
++    print("Could not find last method in MathMLPresentationPrinter")
++    exit(1)
++
++# Find the end of the last method in presentation printer
++method_end_line_pres = last_method_line_pres
++indent_level = len(presentation_lines[last_method_line_pres]) - len(presentation_lines[last_method_line_pres].lstrip())
++for i in range(last_method_line_pres + 1, len(presentation_lines)):
++    line = presentation_lines[i]
++    if line.strip() == '':
++        continue
++    current_indent = len(line) - len(line.lstrip())
++    if current_indent <= indent_level and line.strip():
++        method_end_line_pres = i - 1
++        break
++else:
++    method_end_line_pres = len(presentation_lines) - 1
++
++# Add the _print_Indexed method for presentation printer
++indexed_method_presentation = '''
++    def _print_Indexed(self, e):
++        mrow = self.dom.createElement('mrow')
++        mrow.appendChild(self._print(e.base))
++        msub = self.dom.createElement('msub')
++        if len(e.indices) == 1:
++            msub.appendChild(self._print(e.base))
++            msub.appendChild(self._print(e.indices[0]))
++            return msub
++        else:
++            msub.appendChild(self._print(e.base))
++            mrow_indices = self.dom.createElement('mrow')
++            for index in e.indices:
++                mrow_indices.appendChild(self._print(index))
++                if index != e.indices[-1]:
++                    mo = self.dom.createElement('mo')
++                    mo.appendChild(self.dom.createTextNode(','))
++                    mrow_indices.appendChild(mo)
++            msub.appendChild(mrow_indices)
++            return msub'''
++
++presentation_lines.insert(method_end_line_pres + 1, indexed_method_presentation)
++
++# Reconstruct the full content
++full_lines = content[:presentation_printer_start].split('\n') + presentation_lines
++final_content = '\n'.join(full_lines)
++
++# Write the modified content back
++with open('./sympy/printing/mathml.py', 'w') as f:
++    f.write(final_content)
++
++print("Added _print_Indexed methods to both MathML printers")
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..0a45dd7530
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test to demonstrate that the IndexedBase MathML printing issue is resolved.
++"""
++
++import sympy
++from sympy.abc import a, b, c, d, x, y, z
++
++def test_case(description, expr, printer='content'):
++    """Test a single case and report results."""
++    print(f"Testing: {description}")
++    try:
++        result = sympy.printing.mathml(expr, printer=printer)
++        print(f"  SUCCESS ({printer}): {result}")
++        return True
++    except Exception as e:
++        print(f"  FAILED ({printer}): {type(e).__name__}: {e}")
++        return False
++
++def main():
++    print("=== COMPREHENSIVE MATHML INDEXED PRINTING TEST ===")
++    print(f"SymPy version: {sympy.__version__}")
++    print()
++    
++    test_cases = [
++        # Original PR case
++        ("Original PR case: IndexedBase(a)[b]", sympy.IndexedBase(a)[b]),
++        
++        # Multiple indices
++        ("Multiple indices: IndexedBase(a)[b, c]", sympy.IndexedBase(a)[b, c]),
++        ("Three indices: IndexedBase(a)[b, c, d]", sympy.IndexedBase(a)[b, c, d]),
++        
++        # Complex expressions with indexed
++        ("Sum with indexed: IndexedBase(a)[b] + c", sympy.IndexedBase(a)[b] + c),
++        ("Product with indexed: IndexedBase(a)[b] * c", sympy.IndexedBase(a)[b] * c),
++        ("Function of indexed: sin(IndexedBase(a)[b])", sympy.sin(sympy.IndexedBase(a)[b])),
++        
++        # Complex bases and indices
++        ("Complex base: IndexedBase(x + y)[a]", sympy.IndexedBase(x + y)[a]),
++        ("Complex index: IndexedBase(a)[b + c]", sympy.IndexedBase(a)[b + c]),
++        ("Both complex: IndexedBase(x*y)[a + b]", sympy.IndexedBase(x*y)[a + b]),
++        
++        # Nested indexed
++        ("Nested indexed: IndexedBase(IndexedBase(a)[b])[c]", sympy.IndexedBase(sympy.IndexedBase(a)[b])[c]),
++        
++        # Mixed expressions
++        ("Complex mixed: IndexedBase(a)[b] + IndexedBase(c)[d]", 
++         sympy.IndexedBase(a)[b] + sympy.IndexedBase(c)[d]),
++    ]
++    
++    success_count = 0
++    total_tests = 0
++    
++    for description, expr in test_cases:
++        print(f"\n--- {description} ---")
++        
++        # Test content MathML
++        if test_case("Content MathML", expr, 'content'):
++            success_count += 1
++        total_tests += 1
++        
++        # Test presentation MathML
++        if test_case("Presentation MathML", expr, 'presentation'):
++            success_count += 1
++        total_tests += 1
++    
++    print(f"\n=== SUMMARY ===")
++    print(f"Passed: {success_count}/{total_tests} tests")
++    print(f"Success rate: {success_count/total_tests*100:.1f}%")
++    
++    if success_count == total_tests:
++        print("🎉 ALL TESTS PASSED! The IndexedBase MathML printing issue has been resolved.")
++    else:
++        print("❌ Some tests failed. Further investigation needed.")
++
++if __name__ == "__main__":
++    main()
+diff --git a/sympy/printing/mathml.py b/sympy/printing/mathml.py
+index 1aa0ee01a2..ae3d251928 100644
+--- a/sympy/printing/mathml.py
++++ b/sympy/printing/mathml.py
+@@ -478,6 +478,18 @@ def _print_int(self, p):
+         return dom_element
+ 
+ 
++
++    def _print_Indexed(self, e):
++        x = self.dom.createElement('indexed')
++        x.appendChild(self._print(e.base))
++        for index in e.indices:
++            x.appendChild(self._print(index))
++        return x
++
++    def _print_IndexedBase(self, e):
++        x = self.dom.createElement('indexedbase')
++        x.appendChild(self._print(e.args[0]))
++        return x
+ class MathMLPresentationPrinter(MathMLPrinterBase):
+     """Prints an expression to the Presentation MathML markup language.
+ 
+@@ -1270,6 +1282,28 @@ def _print_Lambda(self, e):
+         x.appendChild(mrow)
+         return x
+ 
++    def _print_Indexed(self, e):
++        if len(e.indices) == 1:
++            msub = self.dom.createElement('msub')
++            msub.appendChild(self._print(e.base))
++            msub.appendChild(self._print(e.indices[0]))
++            return msub
++        else:
++            msub = self.dom.createElement('msub')
++            msub.appendChild(self._print(e.base))
++            mrow = self.dom.createElement('mrow')
++            for i, index in enumerate(e.indices):
++                mrow.appendChild(self._print(index))
++                if i < len(e.indices) - 1:
++                    mo = self.dom.createElement('mo')
++                    mo.appendChild(self.dom.createTextNode(','))
++                    mrow.appendChild(mo)
++            msub.appendChild(mrow)
++            return msub
++
++
++    def _print_IndexedBase(self, e):
++        return self._print(e.args[0])
+ 
+ def mathml(expr, printer='content', **settings):
+     """Returns the MathML representation of expr. If printer is presentation then
+diff --git a/test_indexed_mathml.py b/test_indexed_mathml.py
+new file mode 100644
+index 0000000000..db407c99fc
+--- /dev/null
++++ b/test_indexed_mathml.py
+@@ -0,0 +1,20 @@
++#!/usr/bin/env python3
++
++import sympy
++from sympy.abc import a, b
++
++print("SymPy version:", sympy.__version__)
++
++# Test the issue described in the PR
++try:
++    indexed_expr = sympy.IndexedBase(a)[b]
++    print("Created indexed expression:", indexed_expr)
++    print("Type:", type(indexed_expr))
++    
++    # Try to convert to MathML
++    result = sympy.printing.mathml(indexed_expr)
++    print("MathML result:", result)
++except Exception as e:
++    print("Error occurred:", type(e).__name__, str(e))
++    import traceback
++    traceback.print_exc()
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..261c063e89
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++"""
++Test script to verify that the IndexedBase MathML printing issue is resolved.
++This reproduces the exact issue described in the PR.
++"""
++
++import sympy
++from sympy.abc import a, b
++
++print("SymPy version:", sympy.__version__)
++print()
++
++# Test the exact case from the PR description
++print("=== Testing the exact case from PR description ===")
++try:
++    result = sympy.printing.mathml(sympy.IndexedBase(a)[b])
++    print("SUCCESS: sympy.printing.mathml(sympy.IndexedBase(a)[b])")
++    print("Result:", result)
++except Exception as e:
++    print("FAILED:", type(e).__name__, str(e))
++    import traceback
++    traceback.print_exc()
++
++print()
++
++# Test more complex expressions as mentioned in the PR
++print("=== Testing complex expressions with Indexed elements ===")
++try:
++    complex_expr = sympy.IndexedBase(a)[b] + sympy.sin(sympy.IndexedBase(a)[b])
++    result = sympy.printing.mathml(complex_expr)
++    print("SUCCESS: Complex expression with Indexed elements")
++    print("Result:", result)
++except Exception as e:
++    print("FAILED:", type(e).__name__, str(e))
++    import traceback
++    traceback.print_exc()
++
++print()
++
++# Test presentation MathML as well
++print("=== Testing presentation MathML ===")
++try:
++    result = sympy.printing.mathml(sympy.IndexedBase(a)[b], printer='presentation')
++    print("SUCCESS: Presentation MathML for IndexedBase")
++    print("Result:", result)
++except Exception as e:
++    print("FAILED:", type(e).__name__, str(e))
++    import traceback
++    traceback.print_exc()
++
++print()
++print("All tests completed!")

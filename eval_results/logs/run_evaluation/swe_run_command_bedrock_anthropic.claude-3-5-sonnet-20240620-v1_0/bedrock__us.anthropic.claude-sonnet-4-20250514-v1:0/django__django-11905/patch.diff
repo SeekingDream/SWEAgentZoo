@@ -1,0 +1,319 @@
+diff --git a/django/db/models/lookups.py b/django/db/models/lookups.py
+index 9344979c56..3a33bc9f31 100644
+--- a/django/db/models/lookups.py
++++ b/django/db/models/lookups.py
+@@ -462,6 +462,13 @@ class IsNull(BuiltinLookup):
+     lookup_name = 'isnull'
+     prepare_rhs = False
+ 
++    def __init__(self, lhs, rhs):
++        if not isinstance(rhs, bool):
++            raise ValueError(
++                "The __isnull lookup only accepts boolean values (True or False)."
++            )
++        super().__init__(lhs, rhs)
++
+     def as_sql(self, compiler, connection):
+         sql, params = compiler.compile(self.lhs)
+         if self.rhs:
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..47a8005274
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python3
++
++# Comprehensive test to verify the __isnull lookup fix
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++def run_comprehensive_test():
++    print("=== Comprehensive __isnull Lookup Test ===")
++    
++    # Valid cases (should work)
++    valid_cases = [
++        (True, "IS NULL"),
++        (False, "IS NOT NULL")
++    ]
++    
++    print("\n1. Testing valid boolean values:")
++    for value, expected_sql in valid_cases:
++        try:
++            qs = TestModel.objects.filter(name__isnull=value)
++            sql, params = qs.query.sql_with_params()
++            if expected_sql in sql:
++                print(f"   OK name__isnull={value} -> {expected_sql}")
++            else:
++                print(f"   FAIL name__isnull={value} -> unexpected SQL: {sql}")
++        except Exception as e:
++            print(f"   FAIL name__isnull={value} failed: {e}")
++    
++    # Invalid cases (should raise ValueError)
++    invalid_cases = [
++        1, 0, "true", "false", "", "yes", "no", None, [], {}, 1.0, 0.0
++    ]
++    
++    print("\n2. Testing invalid non-boolean values:")
++    for value in invalid_cases:
++        try:
++            qs = TestModel.objects.filter(name__isnull=value)
++            print(f"   FAIL name__isnull={repr(value)} should have failed but didn't")
++        except ValueError as e:
++            if "boolean values" in str(e):
++                print(f"   OK name__isnull={repr(value)} correctly rejected")
++            else:
++                print(f"   ? name__isnull={repr(value)} failed with unexpected error: {e}")
++        except Exception as e:
++            print(f"   ? name__isnull={repr(value)} failed with unexpected error type: {e}")
++    
++    print("\n=== Test Complete ===")
++
++if __name__ == "__main__":
++    run_comprehensive_test()
+diff --git a/test_isnull_edge_cases.py b/test_isnull_edge_cases.py
+new file mode 100644
+index 0000000000..8add1a7a52
+--- /dev/null
++++ b/test_isnull_edge_cases.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++
++# Test script for edge cases of the __isnull lookup fix
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_edge_cases():
++    print("Testing __isnull edge cases:")
++    
++    # Test None value
++    try:
++        qs = TestModel.objects.filter(name__isnull=None)
++        print("FAIL name__isnull=None works (should fail)")
++    except Exception as e:
++        print(f"OK name__isnull=None failed as expected: {e}")
++    
++    # Test list
++    try:
++        qs = TestModel.objects.filter(name__isnull=[])
++        print("FAIL name__isnull=[] works (should fail)")
++    except Exception as e:
++        print(f"OK name__isnull=[] failed as expected: {e}")
++    
++    # Test float
++    try:
++        qs = TestModel.objects.filter(name__isnull=1.0)
++        print("FAIL name__isnull=1.0 works (should fail)")
++    except Exception as e:
++        print(f"OK name__isnull=1.0 failed as expected: {e}")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_isnull_issue.py b/test_isnull_issue.py
+new file mode 100644
+index 0000000000..3eeb20112f
+--- /dev/null
++++ b/test_isnull_issue.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the __isnull lookup issue
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the current behavior with non-boolean values
++def test_isnull_with_non_boolean():
++    print("Testing __isnull with non-boolean values:")
++    
++    # These should work (boolean values)
++    try:
++        qs1 = TestModel.objects.filter(name__isnull=True)
++        print("OK name__isnull=True works")
++    except Exception as e:
++        print(f"FAIL name__isnull=True failed: {e}")
++    
++    try:
++        qs2 = TestModel.objects.filter(name__isnull=False)
++        print("OK name__isnull=False works")
++    except Exception as e:
++        print(f"FAIL name__isnull=False failed: {e}")
++    
++    # These currently work but should raise errors (non-boolean values)
++    try:
++        qs3 = TestModel.objects.filter(name__isnull=1)  # truthy integer
++        print("FAIL name__isnull=1 works (should fail)")
++    except Exception as e:
++        print(f"OK name__isnull=1 failed as expected: {e}")
++    
++    try:
++        qs4 = TestModel.objects.filter(name__isnull=0)  # falsy integer
++        print("FAIL name__isnull=0 works (should fail)")
++    except Exception as e:
++        print(f"OK name__isnull=0 failed as expected: {e}")
++    
++    try:
++        qs5 = TestModel.objects.filter(name__isnull="yes")  # truthy string
++        print("FAIL name__isnull='yes' works (should fail)")
++    except Exception as e:
++        print(f"OK name__isnull='yes' failed as expected: {e}")
++    
++    try:
++        qs6 = TestModel.objects.filter(name__isnull="")  # falsy string
++        print("FAIL name__isnull='' works (should fail)")
++    except Exception as e:
++        print(f"OK name__isnull='' failed as expected: {e}")
++
++if __name__ == "__main__":
++    test_isnull_with_non_boolean()
+diff --git a/test_isnull_sql_generation.py b/test_isnull_sql_generation.py
+new file mode 100644
+index 0000000000..6a5186c64e
+--- /dev/null
++++ b/test_isnull_sql_generation.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++
++# Test script to verify SQL generation still works correctly
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++
++# Define a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_sql_generation():
++    print("Testing SQL generation for valid boolean values:")
++    
++    # Test True value
++    try:
++        qs = TestModel.objects.filter(name__isnull=True)
++        sql, params = qs.query.sql_with_params()
++        print(f"OK name__isnull=True generates SQL: {sql}")
++    except Exception as e:
++        print(f"FAIL name__isnull=True failed: {e}")
++    
++    # Test False value
++    try:
++        qs = TestModel.objects.filter(name__isnull=False)
++        sql, params = qs.query.sql_with_params()
++        print(f"OK name__isnull=False generates SQL: {sql}")
++    except Exception as e:
++        print(f"FAIL name__isnull=False failed: {e}")
++
++if __name__ == "__main__":
++    test_sql_generation()

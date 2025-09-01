@@ -1,0 +1,422 @@
+diff --git a/django/db/migrations/operations/models.py b/django/db/migrations/operations/models.py
+index d17232e4ec..6f9c9f0b16 100644
+--- a/django/db/migrations/operations/models.py
++++ b/django/db/migrations/operations/models.py
+@@ -967,7 +967,31 @@ class RenameIndex(IndexOperation):
+ 
+     def database_backwards(self, app_label, schema_editor, from_state, to_state):
+         if self.old_fields:
+-            # Backward operation with unnamed index is a no-op.
++            # For backward operation with unnamed index, we need to rename back
++            # to the original auto-generated name that would be created from index_together
++            model = to_state.apps.get_model(app_label, self.model_name)
++            if not self.allow_migrate_model(schema_editor.connection.alias, model):
++                return
++            
++            # Find the current index with the new name
++            from_model_state = from_state.models[app_label, self.model_name_lower]
++            current_index = from_model_state.get_index_by_name(self.new_name)
++            
++            # Create what the original auto-generated name should be
++            # This mimics how Django creates index names for index_together
++            columns = [
++                model._meta.get_field(field).column for field in self.old_fields
++            ]
++            original_name = schema_editor._create_index_name(
++                model._meta.db_table, columns, suffix="_idx"
++            )
++            
++            original_index = models.Index(
++                fields=self.old_fields,
++                name=original_name,
++            )
++            
++            schema_editor.rename_index(model, current_index, original_index)
+             return
+ 
+         self.new_name_lower, self.old_name_lower = (
+@@ -983,7 +1007,6 @@ class RenameIndex(IndexOperation):
+             self.new_name_lower,
+         )
+         self.new_name, self.old_name = self.old_name, self.new_name
+-
+     def describe(self):
+         if self.old_name:
+             return (
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..764e51b017
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection, migrations, models
++from django.db.migrations.state import ProjectState, ModelState
++
++def reproduce_issue():
++    print("Reproducing RenameIndex issue...")
++    
++    app_label = "test_app"
++    
++    # Create a model state with index_together
++    model_state = ModelState(
++        app_label,
++        "TestModel",
++        [
++            ("id", models.AutoField(primary_key=True)),
++            ("field1", models.CharField(max_length=100)),
++            ("field2", models.CharField(max_length=100)),
++        ],
++        {"index_together": [("field1", "field2")]},
++    )
++    
++    project_state = ProjectState()
++    project_state.add_model(model_state)
++    
++    # Create the table
++    with connection.schema_editor() as editor:
++        model = project_state.apps.get_model(app_label, 'TestModel')
++        editor.create_model(model)
++    
++    # Create RenameIndex operation for unnamed index
++    operation = migrations.RenameIndex(
++        "TestModel", 
++        new_name="new_test_idx", 
++        old_fields=("field1", "field2")
++    )
++    
++    print("1. Applying forward operation...")
++    new_state = project_state.clone()
++    operation.state_forwards(app_label, new_state)
++    
++    with connection.schema_editor() as editor:
++        operation.database_forwards(app_label, editor, project_state, new_state)
++    print("   Forward operation completed")
++    
++    print("2. Applying backward operation...")
++    with connection.schema_editor() as editor:
++        operation.database_backwards(app_label, editor, new_state, project_state)
++    print("   Backward operation completed")
++    
++    print("3. Re-applying forward operation (this should crash)...")
++    try:
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        print("   ERROR: Forward operation should have failed but didn't!")
++        return False
++    except Exception as e:
++        print(f"   Expected error occurred: {e}")
++        return True
++
++if __name__ == "__main__":
++    success = reproduce_issue()
++    if success:
++        print("\nIssue reproduced successfully!")
++    else:
++        print("\nFailed to reproduce issue")
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 0000000000..fa570e5abb
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++"""
++Test script to demonstrate that the RenameIndex fix resolves the issue
++described in the PR: "RenameIndex() crashes when unnamed index is moving 
++backward and forward."
++
++The PR describes that re-applying RenameIndex() crashes with:
++django.db.utils.ProgrammingError: relation "new_pony_test_idx" already exists
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection, migrations, models
++from django.db.migrations.state import ProjectState, ModelState
++
++def test_pr_scenario():
++    """
++    Test the exact scenario described in the PR:
++    1. Apply RenameIndex forward
++    2. Apply RenameIndex backward  
++    3. Re-apply RenameIndex forward (this should not crash)
++    """
++    print("Testing PR scenario: RenameIndex forward -> backward -> forward")
++    
++    app_label = "test_rninui"  # Same as in the original test
++    
++    # Create a model state with index_together (unnamed index)
++    model_state = ModelState(
++        app_label,
++        "Pony",
++        [
++            ("id", models.AutoField(primary_key=True)),
++            ("weight", models.IntegerField()),
++            ("pink", models.IntegerField()),
++        ],
++        {"index_together": [("weight", "pink")]},
++    )
++    
++    project_state = ProjectState()
++    project_state.add_model(model_state)
++    
++    # Create the table
++    with connection.schema_editor() as editor:
++        model = project_state.apps.get_model(app_label, 'Pony')
++        editor.create_model(model)
++    
++    table_name = f"{app_label}_pony"
++    
++    # Create RenameIndex operation for unnamed index
++    operation = migrations.RenameIndex(
++        "Pony", 
++        new_name="new_pony_test_idx", 
++        old_fields=("weight", "pink")
++    )
++    
++    print("1. Applying forward operation...")
++    new_state = project_state.clone()
++    operation.state_forwards(app_label, new_state)
++    
++    with connection.schema_editor() as editor:
++        operation.database_forwards(app_label, editor, project_state, new_state)
++    print("   ✓ Forward operation completed")
++    
++    print("2. Applying backward operation...")
++    with connection.schema_editor() as editor:
++        operation.database_backwards(app_label, editor, new_state, project_state)
++    print("   ✓ Backward operation completed")
++    
++    print("3. Re-applying forward operation (the critical test)...")
++    try:
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        print("   ✓ Re-apply forward operation completed successfully!")
++        print("   ✓ PR issue is FIXED - no crash occurred!")
++        return True
++    except Exception as e:
++        print(f"   ✗ Re-apply failed with error: {e}")
++        print("   ✗ PR issue is NOT fixed")
++        return False
++
++if __name__ == "__main__":
++    print("=" * 60)
++    print("Testing fix for Django PR: RenameIndex crashes when unnamed")
++    print("index is moving backward and forward")
++    print("=" * 60)
++    
++    success = test_pr_scenario()
++    
++    print("=" * 60)
++    if success:
++        print("RESULT: ✓ PR issue has been successfully FIXED!")
++        print("The RenameIndex operation now properly handles backward")
++        print("operations for unnamed indexes, preventing crashes on re-apply.")
++    else:
++        print("RESULT: ✗ PR issue is NOT fixed")
++    print("=" * 60)
+diff --git a/test_rename_index_fix.py b/test_rename_index_fix.py
+new file mode 100644
+index 0000000000..b603aac0bc
+--- /dev/null
++++ b/test_rename_index_fix.py
+@@ -0,0 +1,151 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection, migrations, models
++from django.db.migrations.state import ProjectState, ModelState
++
++def test_rename_index_fix():
++    print("Testing RenameIndex fix for unnamed indexes...")
++    
++    app_label = "test_app"
++    
++    # Create a model state with index_together
++    model_state = ModelState(
++        app_label,
++        "TestModel",
++        [
++            ("id", models.AutoField(primary_key=True)),
++            ("field1", models.CharField(max_length=100)),
++            ("field2", models.CharField(max_length=100)),
++        ],
++        {"index_together": [("field1", "field2")]},
++    )
++    
++    project_state = ProjectState()
++    project_state.add_model(model_state)
++    
++    # Create the table
++    with connection.schema_editor() as editor:
++        model = project_state.apps.get_model(app_label, 'TestModel')
++        editor.create_model(model)
++    
++    # Get the auto-generated index name
++    with connection.schema_editor() as editor:
++        columns = [
++            model._meta.get_field('field1').column,
++            model._meta.get_field('field2').column,
++        ]
++        matching_index_names = editor._constraint_names(
++            model, column_names=columns, index=True
++        )
++        print(f"Original auto-generated index names: {matching_index_names}")
++        if len(matching_index_names) != 1:
++            print(f"ERROR: Expected 1 index, found {len(matching_index_names)}")
++            return False
++        original_auto_name = matching_index_names[0]
++    
++    # Create RenameIndex operation for unnamed index
++    operation = migrations.RenameIndex(
++        "TestModel", 
++        new_name="new_test_idx", 
++        old_fields=("field1", "field2")
++    )
++    
++    print("1. Applying forward operation...")
++    new_state = project_state.clone()
++    operation.state_forwards(app_label, new_state)
++    
++    with connection.schema_editor() as editor:
++        operation.database_forwards(app_label, editor, project_state, new_state)
++    print("   Forward operation completed")
++    
++    # Verify the index was renamed
++    with connection.schema_editor() as editor:
++        columns = [
++            model._meta.get_field('field1').column,
++            model._meta.get_field('field2').column,
++        ]
++        matching_index_names = editor._constraint_names(
++            model, column_names=columns, index=True
++        )
++        print(f"   Index names after forward: {matching_index_names}")
++        if "new_test_idx" not in matching_index_names:
++            print("   ERROR: new_test_idx not found after forward operation")
++            return False
++    
++    print("2. Applying backward operation...")
++    with connection.schema_editor() as editor:
++        operation.database_backwards(app_label, editor, new_state, project_state)
++    print("   Backward operation completed")
++    
++    # Verify the index was renamed back
++    with connection.schema_editor() as editor:
++        columns = [
++            model._meta.get_field('field1').column,
++            model._meta.get_field('field2').column,
++        ]
++        matching_index_names = editor._constraint_names(
++            model, column_names=columns, index=True
++        )
++        print(f"   Index names after backward: {matching_index_names}")
++        if original_auto_name not in matching_index_names:
++            print(f"   ERROR: Original auto-generated name {original_auto_name} not restored")
++            return False
++        if "new_test_idx" in matching_index_names:
++            print("   ERROR: new_test_idx still exists after backward operation")
++            return False
++    
++    print("3. Re-applying forward operation...")
++    try:
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        print("   Re-apply forward operation completed successfully!")
++        
++        # Verify the index was renamed again
++        with connection.schema_editor() as editor:
++            columns = [
++                model._meta.get_field('field1').column,
++                model._meta.get_field('field2').column,
++            ]
++            matching_index_names = editor._constraint_names(
++                model, column_names=columns, index=True
++            )
++            print(f"   Index names after re-apply: {matching_index_names}")
++            if "new_test_idx" not in matching_index_names:
++                print("   ERROR: new_test_idx not found after re-apply")
++                return False
++        
++        return True
++    except Exception as e:
++        print(f"   ERROR: Re-apply failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_rename_index_fix()
++    if success:
++        print("\nTest PASSED: RenameIndex fix works correctly!")
++    else:
++        print("\nTest FAILED: RenameIndex fix needs more work")

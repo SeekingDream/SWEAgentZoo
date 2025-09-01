@@ -1,0 +1,263 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..aef2962283
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,58 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm, Normalize
++import numpy as np
++
++print("=== Final Comprehensive Test ===")
++
++# Test the original bug scenario
++print("\n1. Original bug scenario:")
++rng = np.random.default_rng(0)
++img = rng.uniform(1, 5, (25, 25))
++
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img)
++cbar = fig.colorbar(plot, ax=ax)
++
++vmin = 1
++vmax = 5
++
++try:
++    plot.norm = LogNorm(vmin, vmax)
++    plot.autoscale()
++    print("✓ SUCCESS: LogNorm with explicit vmin/vmax works")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++plt.close(fig)
++
++# Test LogNorm without explicit vmin/vmax
++print("\n2. LogNorm without explicit vmin/vmax:")
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img)
++cbar = fig.colorbar(plot, ax=ax)
++
++try:
++    plot.norm = LogNorm()
++    plot.autoscale()
++    print("✓ SUCCESS: LogNorm without explicit vmin/vmax works")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++plt.close(fig)
++
++# Test that regular Normalize still works
++print("\n3. Regular Normalize (should still work):")
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img)
++cbar = fig.colorbar(plot, ax=ax)
++
++try:
++    plot.norm = Normalize()
++    plot.autoscale()
++    print("✓ SUCCESS: Regular Normalize still works")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++
++plt.close(fig)
++
++print("\n=== All tests completed ===")
+diff --git a/lib/matplotlib/colorbar.py b/lib/matplotlib/colorbar.py
+index 966eb0760b..c4d446a8e5 100644
+--- a/lib/matplotlib/colorbar.py
++++ b/lib/matplotlib/colorbar.py
+@@ -1102,8 +1102,23 @@ class Colorbar:
+ 
+         # transform from 0-1 to vmin-vmax:
+         if not self.norm.scaled():
+-            self.norm.vmin = 0
+-            self.norm.vmax = 1
++            # For LogNorm and similar norms that cannot handle vmin=0,
++            # use appropriate default values
++            if hasattr(self.norm, "_scale") and hasattr(self.norm._scale, "name") and self.norm._scale.name == "log":
++                # LogNorm cannot have vmin=0, use data range with small positive minimum
++                data = self.mappable.get_array()
++                if data is not None and data.size > 0:
++                    data_min = np.min(data[data > 0]) if np.any(data > 0) else 1e-7
++                    data_max = np.max(data) if np.max(data) > 0 else 1.0
++                    self.norm.vmin = max(data_min, 1e-7)  # Ensure positive
++                    self.norm.vmax = data_max
++                else:
++                    # Fallback if no data available
++                    self.norm.vmin = 1e-7
++                    self.norm.vmax = 1
++            else:
++                self.norm.vmin = 0
++                self.norm.vmax = 1
+         self.norm.vmin, self.norm.vmax = mtransforms.nonsingular(
+             self.norm.vmin, self.norm.vmax, expander=0.1)
+         if (not isinstance(self.norm, colors.BoundaryNorm) and
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..780ef33fb3
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++# create some random data to fill a 2d plot
++rng = np.random.default_rng(0)
++img = rng.uniform(1, 5, (25, 25))
++
++# plot it
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img)
++cbar = fig.colorbar(plot, ax=ax)
++
++vmin = 1
++vmax = 5
++
++print("Before setting LogNorm:")
++print(f"plot.norm: {plot.norm}")
++print(f"plot.norm.vmin: {plot.norm.vmin}")
++print(f"plot.norm.vmax: {plot.norm.vmax}")
++
++try:
++    plot.norm = LogNorm(vmin, vmax)
++    plot.autoscale()
++    print("Success: LogNorm set without error")
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..ede164f196
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,45 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm, Normalize
++import numpy as np
++
++def test_scenario(title, norm_class, vmin, vmax):
++    print(f"\n=== Testing {title} ===")
++    
++    # create some random data to fill a 2d plot
++    rng = np.random.default_rng(0)
++    img = rng.uniform(1, 5, (25, 25))
++
++    # plot it
++    fig, ax = plt.subplots(layout="constrained")
++    plot = ax.pcolormesh(img)
++    cbar = fig.colorbar(plot, ax=ax)
++
++    print(f"Before setting {norm_class.__name__}:")
++    print(f"plot.norm: {plot.norm}")
++    print(f"plot.norm.vmin: {plot.norm.vmin}")
++    print(f"plot.norm.vmax: {plot.norm.vmax}")
++
++    try:
++        plot.norm = norm_class(vmin, vmax)
++        plot.autoscale()
++        print(f"Success: {norm_class.__name__} set without error")
++        print(f"Final norm.vmin: {plot.norm.vmin}")
++        print(f"Final norm.vmax: {plot.norm.vmax}")
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
++    
++    plt.close(fig)
++
++# Test LogNorm with valid values
++test_scenario("LogNorm with valid values", LogNorm, 1, 5)
++
++# Test LogNorm with None values (should trigger our fix)
++test_scenario("LogNorm with None values", LogNorm, None, None)
++
++# Test regular Normalize to ensure we didn't break it
++test_scenario("Regular Normalize", Normalize, None, None)
++
++# Test regular Normalize with valid values
++test_scenario("Regular Normalize with valid values", Normalize, 0, 1)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..4e4759ce44
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,42 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++def test_edge_case(title, data_range):
++    print(f"\n=== Testing {title} ===")
++    
++    # create data with specific range
++    rng = np.random.default_rng(0)
++    if data_range == "with_zeros":
++        img = rng.uniform(0, 5, (25, 25))
++    elif data_range == "with_negatives":
++        img = rng.uniform(-2, 5, (25, 25))
++    elif data_range == "all_positive":
++        img = rng.uniform(0.1, 5, (25, 25))
++    else:  # normal case
++        img = rng.uniform(1, 5, (25, 25))
++
++    print(f"Data range: min={np.min(img):.3f}, max={np.max(img):.3f}")
++    print(f"Positive values: {np.sum(img > 0)}/{img.size}")
++
++    # plot it
++    fig, ax = plt.subplots(layout="constrained")
++    plot = ax.pcolormesh(img)
++    cbar = fig.colorbar(plot, ax=ax)
++
++    try:
++        plot.norm = LogNorm()
++        plot.autoscale()
++        print(f"Success: LogNorm set without error")
++        print(f"Final norm.vmin: {plot.norm.vmin}")
++        print(f"Final norm.vmax: {plot.norm.vmax}")
++    except Exception as e:
++        print(f"Error: {e}")
++    
++    plt.close(fig)
++
++# Test different data scenarios
++test_edge_case("Normal positive data", "normal")
++test_edge_case("Data with zeros", "with_zeros")
++test_edge_case("Data with negatives", "with_negatives")
++test_edge_case("All positive data", "all_positive")
+diff --git a/test_user_values.py b/test_user_values.py
+new file mode 100644
+index 0000000000..494bfd5099
+--- /dev/null
++++ b/test_user_values.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++from matplotlib.colors import LogNorm
++import numpy as np
++
++# create some random data to fill a 2d plot
++rng = np.random.default_rng(0)
++img = rng.uniform(1, 5, (25, 25))
++
++# plot it
++fig, ax = plt.subplots(layout="constrained")
++plot = ax.pcolormesh(img)
++cbar = fig.colorbar(plot, ax=ax)
++
++print("Creating LogNorm with vmin=1, vmax=5")
++lognorm = LogNorm(1, 5)
++print(f"LogNorm.vmin: {lognorm.vmin}")
++print(f"LogNorm.vmax: {lognorm.vmax}")
++print(f"LogNorm.scaled(): {lognorm.scaled()}")
++
++plot.norm = lognorm
++print(f"After assignment, before autoscale:")
++print(f"plot.norm.vmin: {plot.norm.vmin}")
++print(f"plot.norm.vmax: {plot.norm.vmax}")
++print(f"plot.norm.scaled(): {plot.norm.scaled()}")
++
++plot.autoscale()
++print(f"After autoscale:")
++print(f"plot.norm.vmin: {plot.norm.vmin}")
++print(f"plot.norm.vmax: {plot.norm.vmax}")

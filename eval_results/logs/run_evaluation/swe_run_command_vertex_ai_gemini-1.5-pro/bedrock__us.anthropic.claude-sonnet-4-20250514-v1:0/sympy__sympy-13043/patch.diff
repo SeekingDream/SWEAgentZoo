@@ -1,0 +1,205 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..dae966e6ff
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy.abc import x, y
++from sympy.integrals.intpoly import decompose
++
++def test_comprehensive():
++    # Test cases from the original test suite
++    test_cases = [
++        (x, [x]),
++        (x**2, [x**2]),
++        (x*y, [x*y]),
++        (x + y, [x, y]),
++        (x**2 + y, [y, x**2]),
++        (8*x**2 + 4*y + 7, [7, 4*y, 8*x**2]),
++        (x**2 + 3*y*x, [x**2, 3*x*y]),
++        (9*x**2 + y + 4*x + x**3 + y**2*x + 3, [3, y, x**3, 4*x, 9*x**2, x*y**2])
++    ]
++    
++    print("Testing all cases from test suite:")
++    all_passed = True
++    
++    for expr, expected in test_cases:
++        result = decompose(expr, True)
++        passed = result == expected
++        status = "PASS" if passed else "FAIL"
++        print(f"{status}: decompose({expr}, True)")
++        print(f"  Expected: {expected}")
++        print(f"  Got:      {result}")
++        if not passed:
++            all_passed = False
++        print()
++    
++    if all_passed:
++        print("All tests PASSED!")
++    else:
++        print("Some tests FAILED!")
++    
++    # Test consistency across multiple runs
++    print("Testing consistency across multiple runs:")
++    expr = 9*x**2 + y + 4*x + x**3 + y**2*x + 3
++    first_result = decompose(expr, True)
++    consistent = True
++    
++    for i in range(10):
++        result = decompose(expr, True)
++        if result != first_result:
++            consistent = False
++            print(f"INCONSISTENCY detected at run {i+1}")
++            print(f"  First result: {first_result}")
++            print(f"  Current result: {result}")
++            break
++    
++    if consistent:
++        print("All runs produced consistent results!")
++    
++    return all_passed and consistent
++
++if __name__ == "__main__":
++    success = test_comprehensive()
++    sys.exit(0 if success else 1)
+diff --git a/fix_decompose.py b/fix_decompose.py
+new file mode 100644
+index 0000000000..059e0e3411
+--- /dev/null
++++ b/fix_decompose.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy.abc import x, y
++from sympy.integrals.intpoly import decompose
++from sympy.polys.polytools import degree_list
++from sympy import Symbol
++
++def test_different_cases():
++    # Test cases that go through different code paths
++    
++    # Case 1: expr.is_Symbol (should go to poly_dict[1] = expr)
++    print("Testing Symbol case:")
++    result = decompose(x, True)
++    print(f"decompose(x, True) = {result}")
++    
++    # Case 2: expr.is_Add (should return directly from degrees list)
++    print("\nTesting Add case:")
++    result = decompose(x + y, True)
++    print(f"decompose(x + y, True) = {result}")
++    
++    # Case 3: expr.is_Pow (should go to poly_dict[degree] = expr)
++    print("\nTesting Pow case:")
++    result = decompose(x**3, True)
++    print(f"decompose(x**3, True) = {result}")
++    
++    # Case 4: expr.is_Mul (should go to poly_dict[degree] = expr)
++    print("\nTesting Mul case:")
++    result = decompose(x*y, True)
++    print(f"decompose(x*y, True) = {result}")
++    
++    # Case 5: Number (should go to poly_dict[0] = expr)
++    print("\nTesting Number case:")
++    result = decompose(5, True)
++    print(f"decompose(5, True) = {result}")
++
++if __name__ == "__main__":
++    test_different_cases()
+diff --git a/sympy/integrals/intpoly.py b/sympy/integrals/intpoly.py
+index fc72bd206f..378a42b708 100644
+--- a/sympy/integrals/intpoly.py
++++ b/sympy/integrals/intpoly.py
+@@ -593,7 +593,9 @@ def decompose(expr, separate=False):
+         poly_dict[0] = expr
+ 
+     if separate:
+-        return list(poly_dict.values())
++        # Sort by degree first, then by canonical string representation for consistency
++        sorted_items = sorted(poly_dict.items(), key=lambda item: (item[0], str(item[1])))
++        return [term for degree, term in sorted_items]
+     return poly_dict
+ 
+ 
+diff --git a/test_decompose_issue.py b/test_decompose_issue.py
+new file mode 100644
+index 0000000000..898700d981
+--- /dev/null
++++ b/test_decompose_issue.py
+@@ -0,0 +1,19 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy.abc import x, y
++from sympy.integrals.intpoly import decompose
++
++# Test the current behavior
++expr = 9*x**2 + y + 4*x + x**3 + y**2*x + 3
++result = decompose(expr, True)
++print("Current result:", result)
++print("Expected result: [3, y, x**3, 4*x, 9*x**2, x*y**2]")
++
++# Test multiple runs to see if order is consistent
++print("\nTesting consistency across multiple runs:")
++for i in range(5):
++    result = decompose(expr, True)
++    print(f"Run {i+1}: {result}")
+diff --git a/test_separate_false.py b/test_separate_false.py
+new file mode 100644
+index 0000000000..ac7b9789d2
+--- /dev/null
++++ b/test_separate_false.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from sympy.abc import x, y
++from sympy.integrals.intpoly import decompose
++
++def test_separate_false():
++    # Test the default behavior (separate=False)
++    test_cases = [
++        (x**2 + x*y + x + y + x**3*y**2 + y**5, {1: x + y, 2: x**2 + x*y, 5: x**3*y**2 + y**5}),
++        (x, {1: x}),
++        (x**2, {2: x**2}),
++        (x*y, {2: x*y}),
++        (x + y, {1: x + y}),
++        (x**2 + y, {1: y, 2: x**2}),
++        (8*x**2 + 4*y + 7, {0: 7, 1: 4*y, 2: 8*x**2}),
++        (x**2 + 3*y*x, {2: x**2 + 3*x*y}),
++        (9*x**2 + y + 4*x + x**3 + y**2*x + 3, {0: 3, 1: 4*x + y, 2: 9*x**2, 3: x**3 + x*y**2})
++    ]
++    
++    print("Testing separate=False (default behavior):")
++    all_passed = True
++    
++    for expr, expected in test_cases:
++        result = decompose(expr)  # separate=False by default
++        passed = result == expected
++        status = "PASS" if passed else "FAIL"
++        print(f"{status}: decompose({expr})")
++        if not passed:
++            print(f"  Expected: {expected}")
++            print(f"  Got:      {result}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = test_separate_false()
++    if success:
++        print("All separate=False tests PASSED!")
++    else:
++        print("Some separate=False tests FAILED!")
++    sys.exit(0 if success else 1)

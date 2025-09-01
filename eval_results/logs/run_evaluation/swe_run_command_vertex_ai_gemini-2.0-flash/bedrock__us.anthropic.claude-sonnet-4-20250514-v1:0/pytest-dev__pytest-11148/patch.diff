@@ -1,0 +1,469 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..8e2abc7a6
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the module duplication issue with ImportMode.importlib
++"""
++import sys
++import tempfile
++import os
++from pathlib import Path
++
++# Add the src directory to Python path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++from _pytest.pathlib import import_path, ImportMode
++
++def test_module_duplication():
++    """Test that demonstrates the module duplication issue"""
++    
++    # Create a temporary module file
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        module_path = tmpdir_path / "test_module.py"
++        
++        # Write a simple module with a class that has a class variable
++        module_content = '''
++class TestClass:
++    shared_var = None
++    
++def set_shared_var(value):
++    TestClass.shared_var = value
++    
++def get_shared_var():
++    return TestClass.shared_var
++'''
++        module_path.write_text(module_content)
++        
++        # Import the module twice using ImportMode.importlib
++        print("Importing module first time...")
++        mod1 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        module_name = f"test_module"
++        
++        print(f"Module 1: {mod1}")
++        print(f"Module 1 in sys.modules: {sys.modules.get(module_name)}")
++        print(f"Are they the same? {mod1 is sys.modules.get(module_name)}")
++        
++        # Set a value using the first module
++        mod1.set_shared_var("first_value")
++        print(f"Set shared_var to 'first_value' via mod1")
++        print(f"mod1.get_shared_var(): {mod1.get_shared_var()}")
++        
++        # Import the same module again
++        print("\nImporting module second time...")
++        mod2 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        
++        print(f"Module 2: {mod2}")
++        print(f"Module 2 in sys.modules: {sys.modules.get(module_name)}")
++        print(f"Are mod1 and mod2 the same? {mod1 is mod2}")
++        print(f"Are mod2 and sys.modules the same? {mod2 is sys.modules.get(module_name)}")
++        
++        # Check if the shared variable is accessible from mod2
++        print(f"mod2.get_shared_var(): {mod2.get_shared_var()}")
++        
++        # This demonstrates the issue: if modules are different instances,
++        # changes made to one won't be visible in the other
++        if mod1 is not mod2:
++            print("\nISSUE DETECTED: Two different module instances!")
++            print("This can cause initialization effects to not be visible across imports")
++        else:
++            print("\nOK: Same module instance returned")
++
++if __name__ == "__main__":
++    test_module_duplication()
+diff --git a/src/_pytest/pathlib.py b/src/_pytest/pathlib.py
+index e43310ef0..2f75de1cd 100644
+--- a/src/_pytest/pathlib.py
++++ b/src/_pytest/pathlib.py
+@@ -524,6 +524,12 @@ def import_path(
+     if mode is ImportMode.importlib:
+         module_name = module_name_from_path(path, root)
+ 
++        # Check if module is already imported to avoid duplicate instances
++        if module_name in sys.modules:
++            cached_module = sys.modules[module_name]
++            if hasattr(cached_module, "__file__") and Path(cached_module.__file__) == path:
++                return cached_module
++
+         for meta_importer in sys.meta_path:
+             spec = meta_importer.find_spec(module_name, [str(path.parent)])
+             if spec is not None:
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 000000000..fa575267d
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,139 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the ImportMode.importlib fix
++"""
++import sys
++import tempfile
++import os
++from pathlib import Path
++
++# Add the src directory to Python path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++from _pytest.pathlib import import_path, ImportMode
++
++def test_multiple_imports_same_module():
++    """Test that multiple imports of the same module return the same instance"""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        module_path = tmpdir_path / "test_module.py"
++        
++        module_content = '''
++class SharedState:
++    counter = 0
++    
++def increment():
++    SharedState.counter += 1
++    return SharedState.counter
++'''
++        module_path.write_text(module_content)
++        
++        # Import the module multiple times
++        mod1 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        mod2 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        mod3 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        
++        # All should be the same instance
++        assert mod1 is mod2 is mod3, "All imports should return the same module instance"
++        
++        # State should be shared
++        assert mod1.increment() == 1
++        assert mod2.increment() == 2  # Should continue from previous state
++        assert mod3.increment() == 3  # Should continue from previous state
++        
++        print("✓ Multiple imports test passed")
++
++def test_different_modules_different_instances():
++    """Test that different modules get different instances"""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        
++        # Create two different modules
++        module1_path = tmpdir_path / "module1.py"
++        module2_path = tmpdir_path / "module2.py"
++        
++        module1_content = 'value = "module1"'
++        module2_content = 'value = "module2"'
++        
++        module1_path.write_text(module1_content)
++        module2_path.write_text(module2_content)
++        
++        # Import both modules
++        mod1 = import_path(module1_path, mode=ImportMode.importlib, root=tmpdir_path)
++        mod2 = import_path(module2_path, mode=ImportMode.importlib, root=tmpdir_path)
++        
++        # Should be different instances
++        assert mod1 is not mod2, "Different modules should have different instances"
++        assert mod1.value == "module1"
++        assert mod2.value == "module2"
++        
++        print("✓ Different modules test passed")
++
++def test_package_imports():
++    """Test that package imports work correctly"""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        
++        # Create a package structure
++        pkg_dir = tmpdir_path / "testpkg"
++        pkg_dir.mkdir()
++        
++        init_path = pkg_dir / "__init__.py"
++        module_path = pkg_dir / "submodule.py"
++        
++        init_content = 'package_var = "initialized"'
++        module_content = '''
++from . import package_var
++module_var = "submodule"
++'''
++        
++        init_path.write_text(init_content)
++        module_path.write_text(module_content)
++        
++        # Import the package and submodule
++        pkg = import_path(init_path, mode=ImportMode.importlib, root=tmpdir_path)
++        submod = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        
++        # Import again to test caching
++        pkg2 = import_path(init_path, mode=ImportMode.importlib, root=tmpdir_path)
++        submod2 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        
++        assert pkg is pkg2, "Package should be cached"
++        assert submod is submod2, "Submodule should be cached"
++        
++        print("✓ Package imports test passed")
++
++def test_sys_modules_consistency():
++    """Test that sys.modules is consistent with returned modules"""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        module_path = tmpdir_path / "consistency_test.py"
++        
++        module_content = 'test_value = 42'
++        module_path.write_text(module_content)
++        
++        # Import the module
++        mod = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        module_name = "consistency_test"
++        
++        # Check sys.modules consistency
++        assert module_name in sys.modules, "Module should be in sys.modules"
++        assert sys.modules[module_name] is mod, "sys.modules should contain the same instance"
++        
++        # Import again and check consistency
++        mod2 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        assert sys.modules[module_name] is mod2, "sys.modules should still contain the same instance"
++        assert mod is mod2, "Both imports should return the same instance"
++        
++        print("✓ sys.modules consistency test passed")
++
++if __name__ == "__main__":
++    test_multiple_imports_same_module()
++    test_different_modules_different_instances()
++    test_package_imports()
++    test_sys_modules_consistency()
++    print("\n🎉 All tests passed! The fix is working correctly.")
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 000000000..043337dd2
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++"""
++Simple test for the ImportMode.importlib fix focusing on the core issue
++"""
++import sys
++import tempfile
++import os
++from pathlib import Path
++
++# Add the src directory to Python path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++from _pytest.pathlib import import_path, ImportMode
++
++def test_multiple_imports_same_module():
++    """Test that multiple imports of the same module return the same instance"""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        module_path = tmpdir_path / "test_module.py"
++        
++        module_content = '''
++class SharedState:
++    counter = 0
++    
++def increment():
++    SharedState.counter += 1
++    return SharedState.counter
++'''
++        module_path.write_text(module_content)
++        
++        # Import the module multiple times
++        mod1 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        mod2 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        mod3 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        
++        # All should be the same instance
++        assert mod1 is mod2 is mod3, "All imports should return the same module instance"
++        
++        # State should be shared
++        assert mod1.increment() == 1
++        assert mod2.increment() == 2  # Should continue from previous state
++        assert mod3.increment() == 3  # Should continue from previous state
++        
++        print("✓ Multiple imports test passed")
++
++def test_different_modules_different_instances():
++    """Test that different modules get different instances"""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        
++        # Create two different modules
++        module1_path = tmpdir_path / "module1.py"
++        module2_path = tmpdir_path / "module2.py"
++        
++        module1_content = 'value = "module1"'
++        module2_content = 'value = "module2"'
++        
++        module1_path.write_text(module1_content)
++        module2_path.write_text(module2_content)
++        
++        # Import both modules
++        mod1 = import_path(module1_path, mode=ImportMode.importlib, root=tmpdir_path)
++        mod2 = import_path(module2_path, mode=ImportMode.importlib, root=tmpdir_path)
++        
++        # Should be different instances
++        assert mod1 is not mod2, "Different modules should have different instances"
++        assert mod1.value == "module1"
++        assert mod2.value == "module2"
++        
++        print("✓ Different modules test passed")
++
++def test_sys_modules_consistency():
++    """Test that sys.modules is consistent with returned modules"""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        module_path = tmpdir_path / "consistency_test.py"
++        
++        module_content = 'test_value = 42'
++        module_path.write_text(module_content)
++        
++        # Import the module
++        mod = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        module_name = "consistency_test"
++        
++        # Check sys.modules consistency
++        assert module_name in sys.modules, "Module should be in sys.modules"
++        assert sys.modules[module_name] is mod, "sys.modules should contain the same instance"
++        
++        # Import again and check consistency
++        mod2 = import_path(module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        assert sys.modules[module_name] is mod2, "sys.modules should still contain the same instance"
++        assert mod is mod2, "Both imports should return the same instance"
++        
++        print("✓ sys.modules consistency test passed")
++
++if __name__ == "__main__":
++    test_multiple_imports_same_module()
++    test_different_modules_different_instances()
++    test_sys_modules_consistency()
++    print("\n🎉 All core tests passed! The fix is working correctly.")
+diff --git a/test_pr_issue_fix.py b/test_pr_issue_fix.py
+new file mode 100644
+index 000000000..cf03342f0
+--- /dev/null
++++ b/test_pr_issue_fix.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++"""
++Test that demonstrates the fix for the PR issue:
++"Module imported twice under import-mode=importlib"
++"""
++import sys
++import tempfile
++from pathlib import Path
++
++# Add the src directory to Python path so we can import pytest modules
++sys.path.insert(0, 'src')
++
++from _pytest.pathlib import import_path, ImportMode
++
++def test_pr_issue_fix():
++    """
++    Test that reproduces the exact scenario from the PR description:
++    - A module with a class that has a class variable
++    - An initialization function that sets the class variable
++    - Multiple imports should see the same initialized state
++    """
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        tmpdir_path = Path(tmpdir)
++        
++        # Create a logging module similar to pmxbot.logging
++        logging_module_path = tmpdir_path / "logging.py"
++        logging_content = '''
++class Logger:
++    store = None
++
++def initialize_logger():
++    """Initialize the logger with a store, similar to core.initialize()"""
++    Logger.store = "initialized_store"
++'''
++        logging_module_path.write_text(logging_content)
++        
++        # Create a test module that imports and uses the logging module
++        test_module_path = tmpdir_path / "test_commands.py"
++        test_content = '''
++import sys
++from pathlib import Path
++
++# Import the logging module using import_path (simulating pytest's import mechanism)
++sys.path.insert(0, 'src')
++from _pytest.pathlib import import_path, ImportMode
++
++# This simulates how pytest imports modules during test collection
++logging_module_path = Path(__file__).parent / "logging.py"
++logging = import_path(logging_module_path, mode=ImportMode.importlib, root=Path(__file__).parent)
++
++def setup_class():
++    """This simulates the test setup that was failing in the PR"""
++    # Initialize the logging (similar to core.initialize())
++    logging.initialize_logger()
++    
++    # This should work - the store should be set
++    if logging.Logger.store is None:
++        raise AttributeError("Logger has no attribute 'store' - module duplication issue!")
++    
++    return "setup_successful"
++
++def test_logging_works():
++    """Test that logging works after initialization"""
++    if logging.Logger.store != "initialized_store":
++        raise AssertionError(f"Expected 'initialized_store', got {logging.Logger.store}")
++    return "test_passed"
++'''
++        test_module_path.write_text(test_content)
++        
++        # Import the test module - this will trigger the import_path calls
++        test_module = import_path(test_module_path, mode=ImportMode.importlib, root=tmpdir_path)
++        
++        # Run the setup - this should work without the "AttributeError: type object 'Logger' has no attribute 'store'"
++        try:
++            result = test_module.setup_class()
++            assert result == "setup_successful", f"Setup failed: {result}"
++            print("✅ Setup successful - no module duplication issue")
++        except AttributeError as e:
++            if "has no attribute 'store'" in str(e):
++                print("❌ Module duplication issue detected!")
++                raise
++            else:
++                raise
++        
++        # Run the test - this should also work
++        try:
++            result = test_module.test_logging_works()
++            assert result == "test_passed", f"Test failed: {result}"
++            print("✅ Test passed - initialization effects are visible")
++        except AssertionError as e:
++            print(f"❌ Test failed: {e}")
++            raise
++
++if __name__ == "__main__":
++    test_pr_issue_fix()
++    print("\n🎉 PR issue has been successfully fixed!")
++    print("The module duplication problem with ImportMode.importlib is resolved.")
+diff --git a/testing/test_pathlib.py b/testing/test_pathlib.py
+index c15a81ea1..4e8641096 100644
+--- a/testing/test_pathlib.py
++++ b/testing/test_pathlib.py
+@@ -301,10 +301,10 @@ class TestImportPath:
+     def test_importmode_twice_is_different_module(
+         self, simple_module: Path, tmp_path: Path
+     ) -> None:
+-        """`importlib` mode always returns a new module."""
++        """`importlib` mode returns the same module when imported multiple times."""
+         module1 = import_path(simple_module, mode="importlib", root=tmp_path)
+         module2 = import_path(simple_module, mode="importlib", root=tmp_path)
+-        assert module1 is not module2
++        assert module1 is module2
+ 
+     def test_no_meta_path_found(
+         self, simple_module: Path, monkeypatch: MonkeyPatch, tmp_path: Path

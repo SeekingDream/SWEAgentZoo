@@ -1,0 +1,237 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..598590ffe3
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-secret-key-for-reproduction',
++        SESSION_SERIALIZER='django.contrib.sessions.serializers.JSONSerializer',
++        DEFAULT_HASHING_ALGORITHM='sha256',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sessions.backends.base import SessionBase
++
++class TestSessionStore(SessionBase):
++    def exists(self, session_key):
++        return False
++    def create(self):
++        pass
++    def save(self, must_create=False):
++        pass
++    def delete(self, session_key=None):
++        pass
++    def load(self):
++        return {}
++
++def test_various_invalid_session_data():
++    store = TestSessionStore()
++    
++    test_cases = [
++        ("Invalid base64 padding", "invalid_base64_data_with_bad_padding"),
++        ("Empty string", ""),
++        ("Random string", "random_string_not_base64"),
++        ("Partial base64", "YWJj"),  # Valid base64 but invalid session format
++        ("Invalid characters", "invalid@#$%^&*()"),
++        ("Very long invalid string", "a" * 1000),
++    ]
++    
++    all_passed = True
++    
++    for test_name, invalid_data in test_cases:
++        print(f"Testing {test_name}: '{invalid_data[:50]}{'...' if len(invalid_data) > 50 else ''}'")
++        try:
++            result = store.decode(invalid_data)
++            print(f"  SUCCESS: Decoded result: {result}")
++            if result != {}:
++                print(f"  WARNING: Expected empty dict, got {result}")
++        except Exception as e:
++            print(f"  ERROR: {type(e).__name__}: {e}")
++            all_passed = False
++    
++    # Test that valid session data still works (if we can create some)
++    print("\nTesting valid session data...")
++    try:
++        # Create a valid session
++        test_data = {"user_id": 123, "test": "value"}
++        encoded = store.encode(test_data)
++        decoded = store.decode(encoded)
++        print(f"  SUCCESS: Valid session encode/decode works: {decoded}")
++        if decoded != test_data:
++            print(f"  ERROR: Expected {test_data}, got {decoded}")
++            all_passed = False
++    except Exception as e:
++        print(f"  ERROR with valid data: {type(e).__name__}: {e}")
++        all_passed = False
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = test_various_invalid_session_data()
++    if success:
++        print("\nAll tests passed!")
++    else:
++        print("\nSome tests failed!")
++        sys.exit(1)
+diff --git a/django/contrib/sessions/backends/base.py b/django/contrib/sessions/backends/base.py
+index 187e14b1b7..cbdacd2c16 100644
+--- a/django/contrib/sessions/backends/base.py
++++ b/django/contrib/sessions/backends/base.py
+@@ -132,8 +132,8 @@ class SessionBase:
+ 
+     def _legacy_decode(self, session_data):
+         # RemovedInDjango40Warning: pre-Django 3.1 format will be invalid.
+-        encoded_data = base64.b64decode(session_data.encode('ascii'))
+         try:
++            encoded_data = base64.b64decode(session_data.encode('ascii'))
+             # could produce ValueError if there is no ':'
+             hash, serialized = encoded_data.split(b':', 1)
+             expected_hash = self._hash(serialized)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..f3c11775d0
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-secret-key-for-reproduction',
++        SESSION_SERIALIZER='django.contrib.sessions.serializers.JSONSerializer',
++        DEFAULT_HASHING_ALGORITHM='sha256',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sessions.backends.base import SessionBase
++
++class TestSessionStore(SessionBase):
++    def exists(self, session_key):
++        return False
++    def create(self):
++        pass
++    def save(self, must_create=False):
++        pass
++    def delete(self, session_key=None):
++        pass
++    def load(self):
++        return {}
++
++def test_invalid_session_data():
++    store = TestSessionStore()
++    
++    # Test case 1: Invalid base64 padding (this should crash currently)
++    invalid_session_data = "invalid_base64_data_with_bad_padding"
++    
++    print("Testing invalid session data with bad base64 padding...")
++    try:
++        result = store.decode(invalid_session_data)
++        print(f"SUCCESS: Decoded result: {result}")
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_invalid_session_data()
++    if success:
++        print("All tests passed!")
++    else:
++        print("Test failed!")
++        sys.exit(1)
+diff --git a/test_legacy_format.py b/test_legacy_format.py
+new file mode 100644
+index 0000000000..d7aeeac7c1
+--- /dev/null
++++ b/test_legacy_format.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings for legacy format
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test-secret-key-for-reproduction',
++        SESSION_SERIALIZER='django.contrib.sessions.serializers.JSONSerializer',
++        DEFAULT_HASHING_ALGORITHM='sha1',  # This triggers legacy format
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sessions.backends.base import SessionBase
++
++class TestSessionStore(SessionBase):
++    def exists(self, session_key):
++        return False
++    def create(self):
++        pass
++    def save(self, must_create=False):
++        pass
++    def delete(self, session_key=None):
++        pass
++    def load(self):
++        return {}
++
++def test_legacy_format():
++    store = TestSessionStore()
++    
++    print("Testing legacy format with SHA1...")
++    
++    # Test valid legacy session data
++    test_data = {"user_id": 456, "legacy_test": "value"}
++    encoded = store.encode(test_data)
++    print(f"Encoded legacy data: {encoded[:50]}...")
++    
++    decoded = store.decode(encoded)
++    print(f"Decoded legacy data: {decoded}")
++    
++    if decoded == test_data:
++        print("SUCCESS: Legacy format works correctly")
++    else:
++        print(f"ERROR: Expected {test_data}, got {decoded}")
++        return False
++    
++    # Test invalid legacy data
++    print("\nTesting invalid legacy data...")
++    invalid_legacy_data = "invalid_legacy_session_data"
++    try:
++        result = store.decode(invalid_legacy_data)
++        print(f"SUCCESS: Invalid legacy data handled gracefully: {result}")
++        return result == {}
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_legacy_format()
++    if success:
++        print("\nLegacy format test passed!")
++    else:
++        print("\nLegacy format test failed!")
++        sys.exit(1)

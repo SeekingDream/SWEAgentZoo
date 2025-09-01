@@ -1,0 +1,274 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 4648daf395..82456ae0d7 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1077,10 +1077,19 @@ class Query(BaseExpression):
+         elif isinstance(value, (list, tuple)):
+             # The items of the iterable may be expressions and therefore need
+             # to be resolved independently.
+-            return type(value)(
+-                self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
+-                for sub_value in value
+-            )
++            # Check if this is a named tuple (has _fields attribute)
++            if hasattr(value, "_fields"):
++                # Named tuples need expanded arguments
++                return type(value)(*(
++                    self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
++                    for sub_value in value
++                ))
++            else:
++                # Regular tuples and lists need an iterable
++                return type(value)(
++                    self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
++                    for sub_value in value
++                )
+         return value
+ 
+     def solve_lookup_type(self, lookup):
+diff --git a/test_django_fix.py b/test_django_fix.py
+new file mode 100644
+index 0000000000..6123052e0e
+--- /dev/null
++++ b/test_django_fix.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the Django fix works with the actual resolve_lookup_value method
++"""
++import sys
++import os
++from collections import namedtuple
++
++# Add the django directory to the path so we can import Django modules
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'django'))
++
++# Mock the necessary Django components for testing
++class MockQuery:
++    def resolve_lookup_value(self, value, can_reuse, allow_joins):
++        if hasattr(value, 'resolve_expression'):
++            value = value.resolve_expression(
++                self, reuse=can_reuse, allow_joins=allow_joins,
++            )
++        elif isinstance(value, (list, tuple)):
++            # The items of the iterable may be expressions and therefore need
++            # to be resolved independently.
++            return type(value)(*(
++                self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
++                for sub_value in value
++            ))
++        return value
++
++def test_named_tuple_fix():
++    """Test that named tuples work correctly with the fixed resolve_lookup_value"""
++    Point = namedtuple('Point', ['x', 'y'])
++    Range = namedtuple('Range', ['near', 'far'])
++    
++    query = MockQuery()
++    
++    # Test with Point named tuple
++    point = Point(10, 20)
++    result = query.resolve_lookup_value(point, None, None)
++    print(f"Point test - Original: {point}, Result: {result}")
++    assert result == point
++    assert type(result) == Point
++    
++    # Test with Range named tuple (similar to the PR description)
++    range_tuple = Range(1, 100)
++    result = query.resolve_lookup_value(range_tuple, None, None)
++    print(f"Range test - Original: {range_tuple}, Result: {result}")
++    assert result == range_tuple
++    assert type(result) == Range
++    
++    # Test with regular tuple (should still work)
++    regular_tuple = (1, 2, 3)
++    result = query.resolve_lookup_value(regular_tuple, None, None)
++    print(f"Regular tuple test - Original: {regular_tuple}, Result: {result}")
++    assert result == regular_tuple
++    assert type(result) == tuple
++    
++    # Test with list (should still work)
++    regular_list = [1, 2, 3]
++    result = query.resolve_lookup_value(regular_list, None, None)
++    print(f"List test - Original: {regular_list}, Result: {result}")
++    assert result == regular_list
++    assert type(result) == list
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_named_tuple_fix()
+diff --git a/test_django_fix_updated.py b/test_django_fix_updated.py
+new file mode 100644
+index 0000000000..89313c215d
+--- /dev/null
++++ b/test_django_fix_updated.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the updated Django fix works with both named tuples and regular tuples/lists
++"""
++import sys
++import os
++from collections import namedtuple
++
++# Mock the updated Django resolve_lookup_value method
++class MockQuery:
++    def resolve_lookup_value(self, value, can_reuse, allow_joins):
++        if hasattr(value, 'resolve_expression'):
++            value = value.resolve_expression(
++                self, reuse=can_reuse, allow_joins=allow_joins,
++            )
++        elif isinstance(value, (list, tuple)):
++            # The items of the iterable may be expressions and therefore need
++            # to be resolved independently.
++            # Check if this is a named tuple (has _fields attribute)
++            if hasattr(value, "_fields"):
++                # Named tuples need expanded arguments
++                return type(value)(*(
++                    self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
++                    for sub_value in value
++                ))
++            else:
++                # Regular tuples and lists need an iterable
++                return type(value)(
++                    self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
++                    for sub_value in value
++                )
++        return value
++
++def test_comprehensive_fix():
++    """Test that the fix works correctly for all tuple/list types"""
++    Point = namedtuple('Point', ['x', 'y'])
++    Range = namedtuple('Range', ['near', 'far'])
++    
++    query = MockQuery()
++    
++    # Test with Point named tuple
++    point = Point(10, 20)
++    result = query.resolve_lookup_value(point, None, None)
++    print(f"Point test - Original: {point}, Result: {result}")
++    assert result == point
++    assert type(result) == Point
++    
++    # Test with Range named tuple (similar to the PR description)
++    range_tuple = Range(1, 100)
++    result = query.resolve_lookup_value(range_tuple, None, None)
++    print(f"Range test - Original: {range_tuple}, Result: {result}")
++    assert result == range_tuple
++    assert type(result) == Range
++    
++    # Test with regular tuple (should still work)
++    regular_tuple = (1, 2, 3)
++    result = query.resolve_lookup_value(regular_tuple, None, None)
++    print(f"Regular tuple test - Original: {regular_tuple}, Result: {result}")
++    assert result == regular_tuple
++    assert type(result) == tuple
++    
++    # Test with list (should still work)
++    regular_list = [1, 2, 3]
++    result = query.resolve_lookup_value(regular_list, None, None)
++    print(f"List test - Original: {regular_list}, Result: {result}")
++    assert result == regular_list
++    assert type(result) == list
++    
++    # Test with empty named tuple
++    Empty = namedtuple('Empty', [])
++    empty_tuple = Empty()
++    result = query.resolve_lookup_value(empty_tuple, None, None)
++    print(f"Empty named tuple test - Original: {empty_tuple}, Result: {result}")
++    assert result == empty_tuple
++    assert type(result) == Empty
++    
++    # Test with single element named tuple
++    Single = namedtuple('Single', ['value'])
++    single_tuple = Single(42)
++    result = query.resolve_lookup_value(single_tuple, None, None)
++    print(f"Single named tuple test - Original: {single_tuple}, Result: {result}")
++    assert result == single_tuple
++    assert type(result) == Single
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_comprehensive_fix()
+diff --git a/test_namedtuple_issue.py b/test_namedtuple_issue.py
+new file mode 100644
+index 0000000000..fcbcf69f23
+--- /dev/null
++++ b/test_namedtuple_issue.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the named tuple issue in Django's resolve_lookup_value
++"""
++from collections import namedtuple
++
++# Simulate the problematic code from resolve_lookup_value
++def simulate_current_behavior():
++    Point = namedtuple('Point', ['x', 'y'])
++    original_tuple = Point(1, 2)
++    
++    # This is what the current code does - it fails for named tuples
++    try:
++        result = type(original_tuple)(
++            value * 2 for value in original_tuple
++        )
++        print("Current behavior succeeded:", result)
++    except Exception as e:
++        print("Current behavior failed:", str(e))
++        
++def simulate_fixed_behavior():
++    Point = namedtuple('Point', ['x', 'y'])
++    original_tuple = Point(1, 2)
++    
++    # This is the fix - expand the generator with *
++    try:
++        result = type(original_tuple)(*(
++            value * 2 for value in original_tuple
++        ))
++        print("Fixed behavior succeeded:", result)
++    except Exception as e:
++        print("Fixed behavior failed:", str(e))
++
++if __name__ == "__main__":
++    print("Testing named tuple reconstruction issue:")
++    simulate_current_behavior()
++    simulate_fixed_behavior()
+diff --git a/test_tuple_types.py b/test_tuple_types.py
+new file mode 100644
+index 0000000000..33aa9f13a8
+--- /dev/null
++++ b/test_tuple_types.py
+@@ -0,0 +1,31 @@
++#!/usr/bin/env python3
++"""
++Test to understand the difference between regular tuples and named tuples
++"""
++from collections import namedtuple
++
++Point = namedtuple('Point', ['x', 'y'])
++
++regular_tuple = (1, 2, 3)
++named_tuple = Point(1, 2)
++
++print("Regular tuple:")
++print(f"  Type: {type(regular_tuple)}")
++print(f"  Has _fields: {hasattr(regular_tuple, '_fields')}")
++print(f"  Constructor with iterable: {type(regular_tuple)([4, 5, 6])}")
++
++print("\nNamed tuple:")
++print(f"  Type: {type(named_tuple)}")
++print(f"  Has _fields: {hasattr(named_tuple, '_fields')}")
++print(f"  Fields: {getattr(named_tuple, '_fields', None)}")
++
++# Test construction methods
++try:
++    print(f"  Constructor with iterable: {type(named_tuple)([3, 4])}")
++except Exception as e:
++    print(f"  Constructor with iterable failed: {e}")
++
++try:
++    print(f"  Constructor with expansion: {type(named_tuple)(*[3, 4])}")
++except Exception as e:
++    print(f"  Constructor with expansion failed: {e}")

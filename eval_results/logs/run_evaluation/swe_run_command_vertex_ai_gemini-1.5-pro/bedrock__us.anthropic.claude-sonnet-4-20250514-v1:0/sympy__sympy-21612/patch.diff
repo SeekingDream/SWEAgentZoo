@@ -1,0 +1,139 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..657c10240a
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++
++from sympy.parsing.latex import parse_latex
++import sympy
++
++test_cases = [
++    # Simple fractions
++    ("\\frac{1}{2}", "1/2"),
++    ("\\frac{a}{b}", "a/b"),
++    ("\\frac{x^2}{y}", "x**2/y"),
++    
++    # Nested fractions in numerator
++    ("\\frac{\\frac{a}{b}}{c}", "(a/b)/c"),
++    
++    # Nested fractions in denominator (the main issue)
++    ("\\frac{a}{\\frac{1}{b}}", "a*b"),
++    ("\\frac{x}{\\frac{y}{z}}", "x*z/y"),
++    ("\\frac{\\frac{a^3+b}{c}}{\\frac{1}{c^2}}", "c**2*((a**3 + b)/c)"),
++    
++    # More complex cases
++    ("\\frac{1}{\\frac{1}{x}}", "x"),
++    ("\\frac{2}{\\frac{1}{3}}", "6"),
++]
++
++print("Testing LaTeX fraction parsing:")
++print("=" * 50)
++
++for latex_expr, expected_desc in test_cases:
++    try:
++        result = parse_latex(latex_expr)
++        print(f"LaTeX: {latex_expr}")
++        print(f"Result: {result}")
++        print(f"Expected type: {expected_desc}")
++        print(f"Simplified: {sympy.simplify(result)}")
++        print("-" * 30)
++    except Exception as e:
++        print(f"ERROR with {latex_expr}: {e}")
++        print("-" * 30)
+diff --git a/debug_parsing.py b/debug_parsing.py
+new file mode 100644
+index 0000000000..ba256c9fc1
+--- /dev/null
++++ b/debug_parsing.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++from sympy.parsing.latex import parse_latex
++import sympy
++
++# Test simple fraction
++simple = parse_latex("\\frac{1}{c^2}")
++print(f"Simple fraction: {simple}")
++print(f"Simple type: {type(simple)}")
++
++# Test nested fraction in numerator
++nested_num = parse_latex("\\frac{\\frac{a^3+b}{c}}{d}")
++print(f"Nested numerator: {nested_num}")
++
++# Test nested fraction in denominator  
++nested_den = parse_latex("\\frac{a}{\\frac{1}{c^2}}")
++print(f"Nested denominator: {nested_den}")
++
++# Test the problematic case
++problematic = parse_latex("\\frac{\\frac{a^3+b}{c}}{\\frac{1}{c^2}}")
++print(f"Problematic: {problematic}")
++
++# Let's see what the individual parts look like
++a, b, c = sympy.symbols('a b c')
++manual_num = (a**3 + b)/c
++manual_den = 1/(c**2)
++manual_result = manual_num / manual_den
++print(f"Manual construction: {manual_result}")
++print(f"Manual simplified: {sympy.simplify(manual_result)}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..3ff2b61d1d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++
++from sympy.parsing.latex import parse_latex
++
++# Test the problematic latex expression
++latex_expr = "\\frac{\\frac{a^3+b}{c}}{\\frac{1}{c^2}}"
++print(f"LaTeX expression: {latex_expr}")
++
++result = parse_latex(latex_expr)
++print(f"Parsed result: {result}")
++print(f"Result type: {type(result)}")
++
++# Let's also check what the expected result should look like
++from sympy import symbols, Rational
++a, b, c = symbols('a b c')
++expected = ((a**3 + b)/c)/(Rational(1)/(c**2))
++print(f"Expected result: {expected}")
++
++# Simplify both to see if they're mathematically equivalent
++from sympy import simplify
++print(f"Parsed simplified: {simplify(result)}")
++print(f"Expected simplified: {simplify(expected)}")
++print(f"Are they equal? {simplify(result - expected) == 0}")
+diff --git a/sympy/parsing/latex/_parse_latex_antlr.py b/sympy/parsing/latex/_parse_latex_antlr.py
+index 2e4a45ad20..c40e8ee3e6 100644
+--- a/sympy/parsing/latex/_parse_latex_antlr.py
++++ b/sympy/parsing/latex/_parse_latex_antlr.py
+@@ -382,12 +382,21 @@ def convert_frac(frac):
+ 
+     expr_top = convert_expr(frac.upper)
+     expr_bot = convert_expr(frac.lower)
+-    inverse_denom = sympy.Pow(expr_bot, -1, evaluate=False)
+-    if expr_top == 1:
+-        return inverse_denom
++    expr_top = convert_expr(frac.upper)
++    expr_bot = convert_expr(frac.lower)
++    # Special handling for when denominator is already a fraction (Pow with negative exponent)
++    if isinstance(expr_bot, sympy.Pow) and expr_bot.exp == -1:
++        # expr_bot is 1/x, so we want expr_top/(1/x) = expr_top*x
++        if expr_top == 1:
++            return expr_bot.base
++        else:
++            return sympy.Mul(expr_top, expr_bot.base, evaluate=False)
+     else:
+-        return sympy.Mul(expr_top, inverse_denom, evaluate=False)
+-
++        inverse_denom = sympy.Pow(expr_bot, -1, evaluate=False)
++        if expr_top == 1:
++            return inverse_denom
++        else:
++            return sympy.Mul(expr_top, inverse_denom, evaluate=False)
+ def convert_binom(binom):
+     expr_n = convert_expr(binom.n)
+     expr_k = convert_expr(binom.k)

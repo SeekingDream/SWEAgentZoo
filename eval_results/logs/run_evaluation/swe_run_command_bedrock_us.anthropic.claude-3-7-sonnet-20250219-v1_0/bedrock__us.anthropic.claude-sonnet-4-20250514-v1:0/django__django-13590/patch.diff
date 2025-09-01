@@ -1,0 +1,384 @@
+diff --git a/debug_namedtuple.py b/debug_namedtuple.py
+new file mode 100644
+index 0000000000..2eab4482fa
+--- /dev/null
++++ b/debug_namedtuple.py
+@@ -0,0 +1,43 @@
++from collections import namedtuple
++
++Point = namedtuple('Point', ['x', 'y'])
++
++def is_namedtuple(obj):
++    """Check if an object is a named tuple"""
++    return (
++        isinstance(obj, tuple) and
++        hasattr(type(obj), '_fields') and
++        hasattr(type(obj), '_field_defaults')
++    )
++
++# Test named tuple construction
++named_tuple = Point(1, 2)
++print(f"Original: {named_tuple}")
++print(f"Is namedtuple: {is_namedtuple(named_tuple)}")
++print(f"Type: {type(named_tuple)}")
++print(f"Fields: {type(named_tuple)._fields}")
++
++# Test different ways to construct
++processed_items = (2, 4)
++print(f"Processed items: {processed_items}")
++
++# Try direct construction
++try:
++    result1 = Point(*processed_items)
++    print(f"Direct construction works: {result1}")
++except Exception as e:
++    print(f"Direct construction fails: {e}")
++
++# Try type construction with *
++try:
++    result2 = type(named_tuple)(*processed_items)
++    print(f"Type construction with * works: {result2}")
++except Exception as e:
++    print(f"Type construction with * fails: {e}")
++
++# Try what Django is currently doing
++try:
++    result3 = type(named_tuple)(x * 2 for x in named_tuple)
++    print(f"Current Django approach works: {result3}")
++except Exception as e:
++    print(f"Current Django approach fails: {e}")
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 4648daf395..fab2b6f265 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1077,10 +1077,15 @@ class Query(BaseExpression):
+         elif isinstance(value, (list, tuple)):
+             # The items of the iterable may be expressions and therefore need
+             # to be resolved independently.
+-            return type(value)(
++            resolved_items = [
+                 self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
+                 for sub_value in value
+-            )
++            ]
++            # Handle named tuples specially - they need * expansion
++            if isinstance(value, tuple) and hasattr(type(value), '_fields'):
++                return type(value)(*resolved_items)
++            else:
++                return type(value)(resolved_items)
+         return value
+ 
+     def solve_lookup_type(self, lookup):
+diff --git a/test_django_fix.py b/test_django_fix.py
+new file mode 100644
+index 0000000000..e06a93ad38
+--- /dev/null
++++ b/test_django_fix.py
+@@ -0,0 +1,58 @@
++import sys
++import os
++from collections import namedtuple
++
++# Add django to path
++sys.path.insert(0, '.')
++
++# Import the Django query module to test our fix
++from django.db.models.sql.query import Query
++
++# Create a mock query class to test the resolve_lookup_value method
++class MockQuery(Query):
++    def __init__(self):
++        # We don't need a full Django setup for this test
++        pass
++    
++    def resolve_lookup_value(self, value, can_reuse=None, allow_joins=None):
++        # Copy the fixed implementation
++        if hasattr(value, 'resolve_expression'):
++            value = value.resolve_expression(
++                self, reuse=can_reuse, allow_joins=allow_joins,
++            )
++        elif isinstance(value, (list, tuple)):
++            # The items of the iterable may be expressions and therefore need
++            # to be resolved independently.
++            resolved_items = [
++                self.resolve_lookup_value(sub_value, can_reuse, allow_joins)
++                for sub_value in value
++            ]
++            # Handle named tuples specially - they need * expansion
++            if isinstance(value, tuple) and hasattr(type(value), '_fields'):
++                return type(value)(*resolved_items)
++            else:
++                return type(value)(resolved_items)
++        return value
++
++# Create test data
++Point = namedtuple('Point', ['x', 'y'])
++Range = namedtuple('Range', ['near', 'far'])
++
++# Test cases
++test_cases = [
++    ("Regular tuple", (1, 2)),
++    ("Regular list", [1, 2]),
++    ("Point namedtuple", Point(1, 2)),
++    ("Range namedtuple", Range(10, 20)),
++]
++
++# Create mock query instance
++query = MockQuery()
++
++print("Testing Django fix:")
++for name, test_value in test_cases:
++    try:
++        result = query.resolve_lookup_value(test_value)
++        print("PASS {}: {} -> {}".format(name, test_value, result))
++    except Exception as e:
++        print("FAIL {}: {} -> ERROR: {}".format(name, test_value, e))
+diff --git a/test_namedtuple_final.py b/test_namedtuple_final.py
+new file mode 100644
+index 0000000000..c6e6a28688
+--- /dev/null
++++ b/test_namedtuple_final.py
+@@ -0,0 +1,43 @@
++from collections import namedtuple
++
++Point = namedtuple('Point', ['x', 'y'])
++
++def is_namedtuple(obj):
++    """Check if an object is a named tuple"""
++    return (
++        isinstance(obj, tuple) and
++        hasattr(type(obj), '_fields')
++    )
++
++def simulate_django_fixed(value):
++    """Simulates the fixed Django behavior"""
++    if isinstance(value, (list, tuple)):
++        processed_items = [
++            item * 2  # simulate some processing
++            for item in value
++        ]
++        
++        # If it's a named tuple, use * expansion, otherwise use regular constructor
++        if is_namedtuple(value):
++            return type(value)(*processed_items)
++        else:
++            return type(value)(processed_items)
++    return value
++
++# Test all cases
++regular_tuple = (1, 2)
++regular_list = [1, 2]
++named_tuple = Point(1, 2)
++
++print("Testing regular tuple:")
++result = simulate_django_fixed(regular_tuple)
++print(f"Result: {result}")
++
++print("\nTesting regular list:")
++result = simulate_django_fixed(regular_list)
++print(f"Result: {result}")
++
++print("\nTesting named tuple:")
++print(f"Is namedtuple: {is_namedtuple(named_tuple)}")
++result = simulate_django_fixed(named_tuple)
++print(f"Result: {result}")
+diff --git a/test_namedtuple_issue.py b/test_namedtuple_issue.py
+new file mode 100644
+index 0000000000..94be35411f
+--- /dev/null
++++ b/test_namedtuple_issue.py
+@@ -0,0 +1,60 @@
++from collections import namedtuple
++import sys
++import os
++
++# Add django to path
++sys.path.insert(0, '.')
++
++# Create a named tuple for testing
++Point = namedtuple('Point', ['x', 'y'])
++
++# Simulate the problematic code from resolve_lookup_value
++def simulate_current_behavior(value):
++    """Simulates the current Django behavior that causes the issue"""
++    if isinstance(value, (list, tuple)):
++        # This is the problematic line - it passes a generator to the constructor
++        return type(value)(
++            item * 2  # simulate some processing
++            for item in value
++        )
++    return value
++
++def simulate_fixed_behavior(value):
++    """Simulates the fixed behavior"""
++    if isinstance(value, (list, tuple)):
++        # Fixed version - expand the generator with *
++        return type(value)(*(
++            item * 2  # simulate some processing
++            for item in value
++        ))
++    return value
++
++# Test with regular tuple (should work in both cases)
++regular_tuple = (1, 2)
++print("Testing regular tuple:")
++try:
++    result1 = simulate_current_behavior(regular_tuple)
++    print(f"Current behavior works: {result1}")
++except Exception as e:
++    print(f"Current behavior fails: {e}")
++
++try:
++    result2 = simulate_fixed_behavior(regular_tuple)
++    print(f"Fixed behavior works: {result2}")
++except Exception as e:
++    print(f"Fixed behavior fails: {e}")
++
++# Test with named tuple (should fail with current, work with fixed)
++named_tuple = Point(1, 2)
++print("\nTesting named tuple:")
++try:
++    result1 = simulate_current_behavior(named_tuple)
++    print(f"Current behavior works: {result1}")
++except Exception as e:
++    print(f"Current behavior fails: {e}")
++
++try:
++    result2 = simulate_fixed_behavior(named_tuple)
++    print(f"Fixed behavior works: {result2}")
++except Exception as e:
++    print(f"Fixed behavior fails: {e}")
+diff --git a/test_namedtuple_issue_v2.py b/test_namedtuple_issue_v2.py
+new file mode 100644
+index 0000000000..70fa6791c0
+--- /dev/null
++++ b/test_namedtuple_issue_v2.py
+@@ -0,0 +1,59 @@
++from collections import namedtuple
++import sys
++import os
++
++# Add django to path
++sys.path.insert(0, '.')
++
++# Create a named tuple for testing
++Point = namedtuple('Point', ['x', 'y'])
++
++def is_namedtuple(obj):
++    """Check if an object is a named tuple"""
++    return (
++        isinstance(obj, tuple) and
++        hasattr(type(obj), '_fields') and
++        hasattr(type(obj), '_field_defaults')
++    )
++
++def simulate_fixed_behavior_v2(value):
++    """Simulates the improved fixed behavior"""
++    if isinstance(value, (list, tuple)):
++        processed_items = tuple(
++            item * 2  # simulate some processing
++            for item in value
++        )
++        
++        # If it's a named tuple, use * expansion, otherwise use regular constructor
++        if is_namedtuple(value):
++            return type(value)(*processed_items)
++        else:
++            return type(value)(processed_items)
++    return value
++
++# Test with regular tuple
++regular_tuple = (1, 2)
++print("Testing regular tuple:")
++try:
++    result = simulate_fixed_behavior_v2(regular_tuple)
++    print(f"Fixed behavior v2 works: {result}")
++except Exception as e:
++    print(f"Fixed behavior v2 fails: {e}")
++
++# Test with list
++regular_list = [1, 2]
++print("\nTesting regular list:")
++try:
++    result = simulate_fixed_behavior_v2(regular_list)
++    print(f"Fixed behavior v2 works: {result}")
++except Exception as e:
++    print(f"Fixed behavior v2 fails: {e}")
++
++# Test with named tuple
++named_tuple = Point(1, 2)
++print("\nTesting named tuple:")
++try:
++    result = simulate_fixed_behavior_v2(named_tuple)
++    print(f"Fixed behavior v2 works: {result}")
++except Exception as e:
++    print(f"Fixed behavior v2 fails: {e}")
+diff --git a/test_range_filter_scenario.py b/test_range_filter_scenario.py
+new file mode 100644
+index 0000000000..03b1717c8c
+--- /dev/null
++++ b/test_range_filter_scenario.py
+@@ -0,0 +1,63 @@
++import sys
++from collections import namedtuple
++
++# Add django to path
++sys.path.insert(0, '.')
++
++# Simulate the scenario described in the PR
++Range = namedtuple('Range', ['near', 'far'])
++
++# Create a test that simulates what would happen in Django's resolve_lookup_value
++def old_resolve_lookup_value(value):
++    """Simulates the old Django behavior that caused the issue"""
++    if isinstance(value, (list, tuple)):
++        # This is the problematic line from the old code
++        return type(value)(
++            sub_value  # simulate processing each sub_value
++            for sub_value in value
++        )
++    return value
++
++def new_resolve_lookup_value(value):
++    """Simulates the new fixed Django behavior"""
++    if isinstance(value, (list, tuple)):
++        resolved_items = [
++            sub_value  # simulate processing each sub_value
++            for sub_value in value
++        ]
++        # Handle named tuples specially - they need * expansion
++        if isinstance(value, tuple) and hasattr(type(value), '_fields'):
++            return type(value)(*resolved_items)
++        else:
++            return type(value)(resolved_items)
++    return value
++
++# Test the scenario from the PR description
++range_tuple = Range(near=10, far=100)
++print("Testing range filter scenario:")
++print("Original range tuple: {}".format(range_tuple))
++
++# Test old behavior (should fail)
++print("\nTesting old behavior:")
++try:
++    result = old_resolve_lookup_value(range_tuple)
++    print("Old behavior works: {}".format(result))
++except Exception as e:
++    print("Old behavior fails: {}".format(e))
++
++# Test new behavior (should work)
++print("\nTesting new behavior:")
++try:
++    result = new_resolve_lookup_value(range_tuple)
++    print("New behavior works: {}".format(result))
++except Exception as e:
++    print("New behavior fails: {}".format(e))
++
++# Also test that regular tuples still work
++regular_tuple = (10, 100)
++print("\nTesting regular tuple with new behavior:")
++try:
++    result = new_resolve_lookup_value(regular_tuple)
++    print("Regular tuple works: {}".format(result))
++except Exception as e:
++    print("Regular tuple fails: {}".format(e))

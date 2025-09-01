@@ -1,0 +1,167 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 8837881579..6bafe0dbaf 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -2086,8 +2086,16 @@ class Query(BaseExpression):
+             self.deferred_loading = existing.union(field_names), True
+         else:
+             # Remove names from the set of any existing "immediate load" names.
+-            self.deferred_loading = existing.difference(field_names), False
+-
++            remaining_immediate = existing.difference(field_names)
++            if remaining_immediate:
++                # Still have immediate fields, keep immediate mode
++                self.deferred_loading = remaining_immediate, False
++            else:
++                # No immediate fields left, switch to deferred mode.
++                # Defer all non-primary key fields.
++                opts = self.get_meta()
++                all_field_names = {f.name for f in opts.get_fields() if f.concrete and not f.primary_key}
++                self.deferred_loading = frozenset(all_field_names), True
+     def add_immediate_loading(self, field_names):
+         """
+         Add the given list of model field names to the set of fields to
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..758334c663
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,68 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class Company(models.Model):
++    name = models.CharField(max_length=100)
++    trade_number = models.CharField(max_length=50)
++    country = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Company)
++
++def test_query(description, qs):
++    print(f"{description}:")
++    print(f"  SQL: {qs.query}")
++    print(f"  State: {qs.query.deferred_loading}")
++    print()
++
++# Test various combinations
++test_query("1. only('name').defer('name')", 
++           Company.objects.only("name").defer("name"))
++
++test_query("2. only('name').defer('name').defer('country')", 
++           Company.objects.only("name").defer("name").defer("country"))
++
++test_query("3. only('name', 'country').defer('name')", 
++           Company.objects.only("name", "country").defer("name"))
++
++test_query("4. only('name', 'country').defer('name').defer('country')", 
++           Company.objects.only("name", "country").defer("name").defer("country"))
++
++test_query("5. defer('name')", 
++           Company.objects.defer("name"))
++
++test_query("6. defer('name').only('country')", 
++           Company.objects.defer("name").only("country"))
++
++test_query("7. defer('name').defer('country')", 
++           Company.objects.defer("name").defer("country"))
++
++test_query("8. only('name', 'country', 'trade_number').defer('name').defer('country')", 
++           Company.objects.only("name", "country", "trade_number").defer("name").defer("country"))
+diff --git a/test_defer_only.py b/test_defer_only.py
+new file mode 100644
+index 0000000000..04dc5bc436
+--- /dev/null
++++ b/test_defer_only.py
+@@ -0,0 +1,64 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++class Company(models.Model):
++    name = models.CharField(max_length=100)
++    trade_number = models.CharField(max_length=50)
++    country = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Company)
++
++# Test the issue
++print("Testing QuerySet.defer() with only() chaining...")
++
++# Test case 1: only("name").defer("name") - should only select id
++qs1 = Company.objects.only("name").defer("name")
++print(f"Query 1: {qs1.query}")
++print(f"Expected: SELECT id only")
++print()
++
++# Test case 2: only("name").defer("name").defer("country") - should only select id  
++qs2 = Company.objects.only("name").defer("name").defer("country")
++print(f"Query 2: {qs2.query}")
++print(f"Expected: SELECT id only")
++print()
++
++# Test case 3: only("name", "country").defer("name") - should select id and country
++qs3 = Company.objects.only("name", "country").defer("name")
++print(f"Query 3: {qs3.query}")
++print(f"Expected: SELECT id, country")
++print()
++
++# Let's also check the deferred_loading state
++print("Deferred loading states:")
++print(f"Query 1 deferred_loading: {qs1.query.deferred_loading}")
++print(f"Query 2 deferred_loading: {qs2.query.deferred_loading}")
++print(f"Query 3 deferred_loading: {qs3.query.deferred_loading}")

@@ -1,0 +1,389 @@
+diff --git a/sphinx/ext/autodoc/__init__.py b/sphinx/ext/autodoc/__init__.py
+index 62631f7ff..625127c59 100644
+--- a/sphinx/ext/autodoc/__init__.py
++++ b/sphinx/ext/autodoc/__init__.py
+@@ -110,11 +110,14 @@ def exclude_members_option(arg: Any) -> Union[object, Set[str]]:
+ 
+ 
+ def inherited_members_option(arg: Any) -> Union[object, Set[str]]:
+-    """Used to convert the :members: option to auto directives."""
++    """Used to convert the :inherited-members: option to auto directives."""
+     if arg in (None, True):
+-        return 'object'
++        return {"object"}
++    elif isinstance(arg, str):
++        # Split comma-separated class names and return as a set
++        return {name.strip() for name in arg.split(",") if name.strip()}
+     else:
+-        return arg
++        return {str(arg)}
+ 
+ 
+ def member_order_option(arg: Any) -> Optional[str]:
+@@ -682,7 +685,7 @@ class Documenter:
+         def is_filtered_inherited_member(name: str, obj: Any) -> bool:
+             if inspect.isclass(self.object):
+                 for cls in self.object.__mro__:
+-                    if cls.__name__ == self.options.inherited_members and cls != self.object:
++                    if (isinstance(self.options.inherited_members, set) and cls.__name__ in self.options.inherited_members or isinstance(self.options.inherited_members, str) and cls.__name__ == self.options.inherited_members) and cls != self.object:
+                         # given member is a member of specified *super class*
+                         return True
+                     elif name in cls.__dict__:
+diff --git a/test_autodoc_integration.py b/test_autodoc_integration.py
+new file mode 100644
+index 000000000..0ffdb4942
+--- /dev/null
++++ b/test_autodoc_integration.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++"""
++Integration test for the inherited-members enhancement.
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++# Import the necessary components
++from sphinx.ext.autodoc import inherited_members_option
++from sphinx.ext.autodoc.directive import process_documenter_options
++from sphinx.ext.autodoc import ClassDocumenter
++from sphinx.config import Config
++
++# Test that the option processing works correctly
++print("=== Testing option processing ===")
++
++# Simulate config and options
++class MockConfig:
++    autodoc_default_options = {}
++
++config = MockConfig()
++
++# Test single class (backward compatibility)
++options1 = {'inherited-members': 'BaseA'}
++processed1 = process_documenter_options(ClassDocumenter, config, options1)
++print(f"Single class option: {processed1.inherited_members}")
++print(f"Type: {type(processed1.inherited_members)}")
++
++# Test multiple classes
++options2 = {'inherited-members': 'BaseA,BaseB,list'}
++processed2 = process_documenter_options(ClassDocumenter, config, options2)
++print(f"Multiple classes option: {processed2.inherited_members}")
++print(f"Type: {type(processed2.inherited_members)}")
++
++# Test None/True cases
++options3 = {'inherited-members': None}
++processed3 = process_documenter_options(ClassDocumenter, config, options3)
++print(f"None option: {processed3.inherited_members}")
++print(f"Type: {type(processed3.inherited_members)}")
++
++print("\n=== Testing with actual classes ===")
++
++# Import our test module
++import test_module
++
++# Simulate the filtering logic
++class MockDocumenter:
++    def __init__(self, target_class, inherited_members_option):
++        self.object = target_class
++        self.options = type('Options', (), {'inherited_members': inherited_members_option})()
++
++def test_filtering(documenter, class_name):
++    print(f"\n{class_name} with inherited_members={documenter.options.inherited_members}:")
++    for cls in documenter.object.__mro__:
++        if cls != documenter.object:
++            should_filter = (isinstance(documenter.options.inherited_members, set) and cls.__name__ in documenter.options.inherited_members or isinstance(documenter.options.inherited_members, str) and cls.__name__ == documenter.options.inherited_members)
++            print(f"  {cls.__name__}: {'filtered' if should_filter else 'not filtered'}")
++
++# Test MultipleInheritance class with different options
++doc1 = MockDocumenter(test_module.MultipleInheritance, {"BaseA"})
++test_filtering(doc1, "MultipleInheritance")
++
++doc2 = MockDocumenter(test_module.MultipleInheritance, {"BaseA", "BaseB"})
++test_filtering(doc2, "MultipleInheritance")
++
++# Test ListInheritance class
++doc3 = MockDocumenter(test_module.ListInheritance, {"list"})
++test_filtering(doc3, "ListInheritance")
++
++doc4 = MockDocumenter(test_module.ListInheritance, {"BaseC", "list"})
++test_filtering(doc4, "ListInheritance")
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/test_inherited_members.py b/test_inherited_members.py
+new file mode 100644
+index 000000000..02e6d569c
+--- /dev/null
++++ b/test_inherited_members.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the inherited-members issue.
++"""
++
++# Create some test classes to demonstrate the issue
++class BaseA:
++    def method_a(self):
++        pass
++
++class BaseB:
++    def method_b(self):
++        pass
++
++class BaseC(list):
++    def method_c(self):
++        pass
++
++class MultipleInheritance(BaseA, BaseB):
++    """Class that inherits from multiple bases."""
++    def own_method(self):
++        pass
++
++class ListInheritance(BaseC):
++    """Class that inherits from a list-based class."""
++    def list_method(self):
++        pass
++
++# Test the current inherited_members_option function
++import sys
++sys.path.insert(0, 'sphinx/ext/autodoc')
++
++from sphinx.ext.autodoc import inherited_members_option
++
++print("Testing current inherited_members_option function:")
++print("None:", inherited_members_option(None))
++print("True:", inherited_members_option(True))
++print("'BaseA':", inherited_members_option('BaseA'))
++print("'BaseA,BaseB':", inherited_members_option('BaseA,BaseB'))
++
+diff --git a/test_inherited_members_fix.py b/test_inherited_members_fix.py
+new file mode 100644
+index 000000000..1620c8882
+--- /dev/null
++++ b/test_inherited_members_fix.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the inherited-members fix works correctly.
++"""
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from sphinx.ext.autodoc import inherited_members_option
++
++print("Testing inherited_members_option function:")
++print("None:", inherited_members_option(None))
++print("True:", inherited_members_option(True))
++print("'BaseA':", inherited_members_option('BaseA'))
++print("'BaseA,BaseB':", inherited_members_option('BaseA,BaseB'))
++print("'BaseA, BaseB, BaseC':", inherited_members_option('BaseA, BaseB, BaseC'))
++print("'  BaseA  ,  BaseB  ':", inherited_members_option('  BaseA  ,  BaseB  '))
++
++# Test the filtering logic
++class MockOptions:
++    def __init__(self, inherited_members):
++        self.inherited_members = inherited_members
++
++class MockDocumenter:
++    def __init__(self, inherited_members):
++        self.options = MockOptions(inherited_members)
++        self.object = TestClass
++
++# Test classes
++class BaseA:
++    def method_a(self):
++        pass
++
++class BaseB:
++    def method_b(self):
++        pass
++
++class BaseC(list):
++    def method_c(self):
++        pass
++
++class TestClass(BaseA, BaseB):
++    def own_method(self):
++        pass
++
++# Test the filtering logic
++def test_filtering_logic():
++    print("\nTesting filtering logic:")
++    
++    # Test single class (backward compatibility)
++    doc1 = MockDocumenter("BaseA")
++    print("Single class 'BaseA':")
++    for cls in TestClass.__mro__:
++        if cls != TestClass:
++            should_filter = (isinstance(doc1.options.inherited_members, set) and cls.__name__ in doc1.options.inherited_members or isinstance(doc1.options.inherited_members, str) and cls.__name__ == doc1.options.inherited_members)
++            print(f"  {cls.__name__}: {'filtered' if should_filter else 'not filtered'}")
++    
++    # Test multiple classes
++    doc2 = MockDocumenter({"BaseA", "BaseB"})
++    print("Multiple classes {'BaseA', 'BaseB'}:")
++    for cls in TestClass.__mro__:
++        if cls != TestClass:
++            should_filter = (isinstance(doc2.options.inherited_members, set) and cls.__name__ in doc2.options.inherited_members or isinstance(doc2.options.inherited_members, str) and cls.__name__ == doc2.options.inherited_members)
++            print(f"  {cls.__name__}: {'filtered' if should_filter else 'not filtered'}")
++
++test_filtering_logic()
+diff --git a/test_module.py b/test_module.py
+new file mode 100644
+index 000000000..1caee4dca
+--- /dev/null
++++ b/test_module.py
+@@ -0,0 +1,31 @@
++"""Test module for inherited-members functionality."""
++
++class BaseA:
++    """Base class A."""
++    def method_a(self):
++        """Method from BaseA."""
++        pass
++
++class BaseB:
++    """Base class B."""
++    def method_b(self):
++        """Method from BaseB."""
++        pass
++
++class BaseC(list):
++    """Base class C that inherits from list."""
++    def method_c(self):
++        """Method from BaseC."""
++        pass
++
++class MultipleInheritance(BaseA, BaseB):
++    """Class that inherits from multiple bases."""
++    def own_method(self):
++        """Own method."""
++        pass
++
++class ListInheritance(BaseC):
++    """Class that inherits from a list-based class."""
++    def list_method(self):
++        """Custom list method."""
++        pass
+diff --git a/test_realistic_scenario.py b/test_realistic_scenario.py
+new file mode 100644
+index 000000000..344975066
+--- /dev/null
++++ b/test_realistic_scenario.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++"""
++Test realistic scenarios for the inherited-members enhancement.
++"""
++
++import sys
++sys.path.insert(0, '.')
++
++from sphinx.ext.autodoc import inherited_members_option
++
++# Scenario 1: Multiple inheritance with selective documentation
++print("=== Scenario 1: Multiple inheritance with selective documentation ===")
++
++class DatabaseMixin:
++    def save(self):
++        """Save to database."""
++        pass
++    
++    def delete(self):
++        """Delete from database."""
++        pass
++
++class ValidationMixin:
++    def validate(self):
++        """Validate data."""
++        pass
++    
++    def is_valid(self):
++        """Check if valid."""
++        pass
++
++class MyModel(DatabaseMixin, ValidationMixin):
++    """A model class that inherits from multiple mixins."""
++    
++    def custom_method(self):
++        """Custom method specific to MyModel."""
++        pass
++
++# Test: Want to document ValidationMixin methods but not DatabaseMixin methods
++option_result = inherited_members_option("DatabaseMixin")
++print(f"Filtering DatabaseMixin: {option_result}")
++print(f"Type: {type(option_result)}")
++
++# Scenario 2: Multiple classes inheriting from built-in types
++print("\n=== Scenario 2: Multiple classes inheriting from built-in types ===")
++
++class MyList(list):
++    def custom_list_method(self):
++        pass
++
++class MyDict(dict):
++    def custom_dict_method(self):
++        pass
++
++class MySet(set):
++    def custom_set_method(self):
++        pass
++
++# Test: Want to ignore list, dict, and set methods
++option_result = inherited_members_option("list,dict,set")
++print(f"Filtering built-in types: {option_result}")
++print(f"Type: {type(option_result)}")
++
++# Test the filtering logic for built-in types
++class MockOptions:
++    def __init__(self, inherited_members):
++        self.inherited_members = inherited_members
++
++def test_builtin_filtering():
++    print("\nTesting built-in type filtering:")
++    
++    # Test filtering multiple built-in types
++    options = MockOptions({"list", "dict", "set"})
++    
++    for test_class, class_name in [(MyList, "MyList"), (MyDict, "MyDict"), (MySet, "MySet")]:
++        print(f"\n{class_name} MRO:")
++        for cls in test_class.__mro__:
++            if cls != test_class:
++                should_filter = (isinstance(options.inherited_members, set) and cls.__name__ in options.inherited_members or isinstance(options.inherited_members, str) and cls.__name__ == options.inherited_members)
++                print(f"  {cls.__name__}: {'filtered' if should_filter else 'not filtered'}")
++
++test_builtin_filtering()
++
++print("\n=== Testing edge cases ===")
++
++# Edge case: empty string
++try:
++    result = inherited_members_option("")
++    print(f"Empty string: {result}")
++except Exception as e:
++    print(f"Empty string error: {e}")
++
++# Edge case: string with only commas and spaces
++try:
++    result = inherited_members_option("  ,  ,  ")
++    print(f"Only commas and spaces: {result}")
++except Exception as e:
++    print(f"Only commas and spaces error: {e}")
++
++# Edge case: single class with trailing comma
++result = inherited_members_option("BaseClass,")
++print(f"Trailing comma: {result}")
++
+diff --git a/tox.ini b/tox.ini
+index f0afd779b..30ca90275 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:du-latest]
+ commands =

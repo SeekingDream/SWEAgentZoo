@@ -1,0 +1,541 @@
+diff --git a/django/db/migrations/recorder.py b/django/db/migrations/recorder.py
+index 1a37c6b7d0..e2a08140eb 100644
+--- a/django/db/migrations/recorder.py
++++ b/django/db/migrations/recorder.py
+@@ -1,4 +1,5 @@
+ from django.apps.registry import Apps
++from django.db import router
+ from django.db import DatabaseError, models
+ from django.utils.functional import classproperty
+ from django.utils.timezone import now
+@@ -58,6 +59,9 @@ class MigrationRecorder:
+ 
+     def ensure_schema(self):
+         """Ensure the table exists and has the correct schema."""
++        # Check if migrations are allowed on this database
++        if not router.allow_migrate_model(self.connection.alias, self.Migration):
++            return
+         # If the table's there, that's fine - we've never changed its schema
+         # in the codebase.
+         if self.has_table():
+@@ -74,6 +78,9 @@ class MigrationRecorder:
+         Return a dict mapping (app_name, migration_name) to Migration instances
+         for all applied migrations.
+         """
++        # Check if migrations are allowed on this database
++        if not router.allow_migrate_model(self.connection.alias, self.Migration):
++            return {}
+         if self.has_table():
+             return {(migration.app, migration.name): migration for migration in self.migration_qs}
+         else:
+@@ -93,4 +100,7 @@ class MigrationRecorder:
+ 
+     def flush(self):
+         """Delete all migration records. Useful for testing migrations."""
++        # Check if migrations are allowed on this database
++        if not router.allow_migrate_model(self.connection.alias, self.Migration):
++            return
+         self.migration_qs.all().delete()
+diff --git a/django/db/migrations/recorder.py.backup b/django/db/migrations/recorder.py.backup
+new file mode 100644
+index 0000000000..1a37c6b7d0
+--- /dev/null
++++ b/django/db/migrations/recorder.py.backup
+@@ -0,0 +1,96 @@
++from django.apps.registry import Apps
++from django.db import DatabaseError, models
++from django.utils.functional import classproperty
++from django.utils.timezone import now
++
++from .exceptions import MigrationSchemaMissing
++
++
++class MigrationRecorder:
++    """
++    Deal with storing migration records in the database.
++
++    Because this table is actually itself used for dealing with model
++    creation, it's the one thing we can't do normally via migrations.
++    We manually handle table creation/schema updating (using schema backend)
++    and then have a floating model to do queries with.
++
++    If a migration is unapplied its row is removed from the table. Having
++    a row in the table always means a migration is applied.
++    """
++    _migration_class = None
++
++    @classproperty
++    def Migration(cls):
++        """
++        Lazy load to avoid AppRegistryNotReady if installed apps import
++        MigrationRecorder.
++        """
++        if cls._migration_class is None:
++            class Migration(models.Model):
++                app = models.CharField(max_length=255)
++                name = models.CharField(max_length=255)
++                applied = models.DateTimeField(default=now)
++
++                class Meta:
++                    apps = Apps()
++                    app_label = 'migrations'
++                    db_table = 'django_migrations'
++
++                def __str__(self):
++                    return 'Migration %s for %s' % (self.name, self.app)
++
++            cls._migration_class = Migration
++        return cls._migration_class
++
++    def __init__(self, connection):
++        self.connection = connection
++
++    @property
++    def migration_qs(self):
++        return self.Migration.objects.using(self.connection.alias)
++
++    def has_table(self):
++        """Return True if the django_migrations table exists."""
++        with self.connection.cursor() as cursor:
++            tables = self.connection.introspection.table_names(cursor)
++        return self.Migration._meta.db_table in tables
++
++    def ensure_schema(self):
++        """Ensure the table exists and has the correct schema."""
++        # If the table's there, that's fine - we've never changed its schema
++        # in the codebase.
++        if self.has_table():
++            return
++        # Make the table
++        try:
++            with self.connection.schema_editor() as editor:
++                editor.create_model(self.Migration)
++        except DatabaseError as exc:
++            raise MigrationSchemaMissing("Unable to create the django_migrations table (%s)" % exc)
++
++    def applied_migrations(self):
++        """
++        Return a dict mapping (app_name, migration_name) to Migration instances
++        for all applied migrations.
++        """
++        if self.has_table():
++            return {(migration.app, migration.name): migration for migration in self.migration_qs}
++        else:
++            # If the django_migrations table doesn't exist, then no migrations
++            # are applied.
++            return {}
++
++    def record_applied(self, app, name):
++        """Record that a migration was applied."""
++        self.ensure_schema()
++        self.migration_qs.create(app=app, name=name)
++
++    def record_unapplied(self, app, name):
++        """Record that a migration was unapplied."""
++        self.ensure_schema()
++        self.migration_qs.filter(app=app, name=name).delete()
++
++    def flush(self):
++        """Delete all migration records. Useful for testing migrations."""
++        self.migration_qs.all().delete()
+diff --git a/test_allow_all.py b/test_allow_all.py
+new file mode 100644
+index 0000000000..e0bc6e50e8
+--- /dev/null
++++ b/test_allow_all.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""
++Test MigrationRecorder with a router that allows all migrations (default behavior).
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with no router (should allow all)
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        # No DATABASE_ROUTERS - should default to allowing all
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connections
++from django.db.migrations.recorder import MigrationRecorder
++
++def test_default_behavior():
++    """Test that default behavior (no router) still works."""
++    print("Testing default behavior (no router - should allow all migrations):")
++    
++    for db_name in ['default', 'other']:
++        print(f"\n  Testing '{db_name}' database:")
++        connection = connections[db_name]
++        recorder = MigrationRecorder(connection)
++        
++        recorder.ensure_schema()
++        has_table = recorder.has_table()
++        print(f"    - Table created: {has_table}")
++        
++        applied = recorder.applied_migrations()
++        print(f"    - Applied migrations: {len(applied)}")
++        
++        if has_table:
++            print("    ✓ SUCCESS: Migration table created as expected")
++        else:
++            print("    ✗ FAILURE: Migration table should have been created")
++            return False
++    
++    print("\n🎉 SUCCESS: Default behavior preserved!")
++    return True
++
++if __name__ == '__main__':
++    success = test_default_behavior()
++    sys.exit(0 if success else 1)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..334afeeef3
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for MigrationRecorder router compliance.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DATABASE_ROUTERS=['test_comprehensive.TestRouter'],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connections
++from django.db.migrations.recorder import MigrationRecorder
++
++class TestRouter:
++    """Router that only allows migrations on 'default' database."""
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if db == 'default':
++            return True
++        return False
++
++def test_comprehensive():
++    """Comprehensive test of MigrationRecorder router compliance."""
++    print("=== Comprehensive MigrationRecorder Router Test ===\n")
++    
++    # Test on 'default' database (should be allowed)
++    print("1. Testing 'default' database (should allow migrations):")
++    default_connection = connections['default']
++    default_recorder = MigrationRecorder(default_connection)
++    
++    # Test ensure_schema
++    default_recorder.ensure_schema()
++    has_table_default = default_recorder.has_table()
++    print(f"   - Migration table created: {has_table_default}")
++    
++    # Test applied_migrations
++    applied_default = default_recorder.applied_migrations()
++    print(f"   - Applied migrations returned: {type(applied_default)} with {len(applied_default)} items")
++    
++    # Test record_applied (should work)
++    try:
++        default_recorder.record_applied('test_app', 'test_migration')
++        print("   - record_applied: SUCCESS")
++    except Exception as e:
++        print(f"   - record_applied: ERROR - {e}")
++    
++    print()
++    
++    # Test on 'other' database (should NOT be allowed)
++    print("2. Testing 'other' database (should NOT allow migrations):")
++    other_connection = connections['other']
++    other_recorder = MigrationRecorder(other_connection)
++    
++    # Test ensure_schema
++    other_recorder.ensure_schema()
++    has_table_other = other_recorder.has_table()
++    print(f"   - Migration table created: {has_table_other}")
++    
++    # Test applied_migrations
++    applied_other = other_recorder.applied_migrations()
++    print(f"   - Applied migrations returned: {type(applied_other)} with {len(applied_other)} items")
++    
++    # Test record_applied (should not create table)
++    try:
++        other_recorder.record_applied('test_app', 'test_migration')
++        has_table_after_record = other_recorder.has_table()
++        print(f"   - record_applied: Table created after record_applied: {has_table_after_record}")
++    except Exception as e:
++        print(f"   - record_applied: ERROR - {e}")
++    
++    print()
++    
++    # Summary
++    print("=== SUMMARY ===")
++    if has_table_default and not has_table_other and len(applied_other) == 0:
++        print("✅ SUCCESS: MigrationRecorder properly respects database router rules!")
++    else:
++        print("❌ FAILURE: MigrationRecorder does not properly respect database router rules!")
++        print(f"   - Default DB table: {has_table_default} (should be True)")
++        print(f"   - Other DB table: {has_table_other} (should be False)")
++        print(f"   - Other DB applied migrations: {len(applied_other)} (should be 0)")
++
++if __name__ == '__main__':
++    test_comprehensive()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..591e90b40a
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,126 @@
++#!/usr/bin/env python3
++"""
++Final comprehensive test for MigrationRecorder router compliance.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DATABASE_ROUTERS=['test_final.TestRouter'],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connections
++from django.db.migrations.recorder import MigrationRecorder
++
++class TestRouter:
++    """Router that only allows migrations on 'default' database."""
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if db == 'default':
++            return True
++        return False
++
++def test_all_methods():
++    """Test all MigrationRecorder methods with router compliance."""
++    print("=== Final Comprehensive MigrationRecorder Test ===\n")
++    
++    # Test 'default' database
++    print("1. Testing 'default' database (migrations allowed):")
++    default_connection = connections['default']
++    default_recorder = MigrationRecorder(default_connection)
++    
++    # Test all methods
++    default_recorder.ensure_schema()
++    print(f"   ✓ ensure_schema: Table created = {default_recorder.has_table()}")
++    
++    applied = default_recorder.applied_migrations()
++    print(f"   ✓ applied_migrations: Returned {len(applied)} migrations")
++    
++    default_recorder.record_applied('test_app', 'test_migration')
++    applied_after = default_recorder.applied_migrations()
++    print(f"   ✓ record_applied: Now {len(applied_after)} migrations")
++    
++    default_recorder.record_unapplied('test_app', 'test_migration')
++    applied_after_unapplied = default_recorder.applied_migrations()
++    print(f"   ✓ record_unapplied: Now {len(applied_after_unapplied)} migrations")
++    
++    # Add a migration back for flush test
++    default_recorder.record_applied('test_app', 'test_migration')
++    default_recorder.flush()
++    applied_after_flush = default_recorder.applied_migrations()
++    print(f"   ✓ flush: Now {len(applied_after_flush)} migrations")
++    
++    print()
++    
++    # Test 'other' database
++    print("2. Testing 'other' database (migrations NOT allowed):")
++    other_connection = connections['other']
++    other_recorder = MigrationRecorder(other_connection)
++    
++    # Test all methods - they should all respect router rules
++    other_recorder.ensure_schema()
++    print(f"   ✓ ensure_schema: Table created = {other_recorder.has_table()}")
++    
++    applied_other = other_recorder.applied_migrations()
++    print(f"   ✓ applied_migrations: Returned {len(applied_other)} migrations")
++    
++    # These should not create the table since router disallows it
++    try:
++        other_recorder.record_applied('test_app', 'test_migration')
++        print("   ✗ record_applied: Should have failed but didn't")
++    except Exception:
++        print("   ✓ record_applied: Correctly failed (no table)")
++    
++    try:
++        other_recorder.record_unapplied('test_app', 'test_migration')
++        print("   ✗ record_unapplied: Should have failed but didn't")
++    except Exception:
++        print("   ✓ record_unapplied: Correctly failed (no table)")
++    
++    # flush should not fail even if no table exists
++    other_recorder.flush()
++    print("   ✓ flush: Completed without error")
++    
++    print()
++    
++    # Final verification
++    print("=== FINAL VERIFICATION ===")
++    default_has_table = default_recorder.has_table()
++    other_has_table = other_recorder.has_table()
++    other_applied_count = len(other_recorder.applied_migrations())
++    
++    if default_has_table and not other_has_table and other_applied_count == 0:
++        print("🎉 SUCCESS: All MigrationRecorder methods respect database router rules!")
++        return True
++    else:
++        print("❌ FAILURE: Some methods don't respect database router rules!")
++        print(f"   Default DB has table: {default_has_table} (should be True)")
++        print(f"   Other DB has table: {other_has_table} (should be False)")
++        print(f"   Other DB applied migrations: {other_applied_count} (should be 0)")
++        return False
++
++if __name__ == '__main__':
++    success = test_all_methods()
++    sys.exit(0 if success else 1)
+diff --git a/test_migration_recorder.py b/test_migration_recorder.py
+new file mode 100644
+index 0000000000..0b2985cc82
+--- /dev/null
++++ b/test_migration_recorder.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the MigrationRecorder issue with db_router allow_migrate rules.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DATABASE_ROUTERS=['test_migration_recorder.TestRouter'],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connections
++from django.db.migrations.recorder import MigrationRecorder
++
++class TestRouter:
++    """Router that only allows migrations on 'default' database."""
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if db == 'default':
++            return True
++        return False
++
++def test_migration_recorder_respects_router():
++    """Test that MigrationRecorder respects db_router allow_migrate rules."""
++    print("Testing MigrationRecorder with database router...")
++    
++    # Test on 'default' database (should be allowed)
++    default_connection = connections['default']
++    default_recorder = MigrationRecorder(default_connection)
++    
++    print(f"Testing on 'default' database...")
++    try:
++        default_recorder.ensure_schema()
++        has_table_default = default_recorder.has_table()
++        print(f"  - Migration table created on 'default': {has_table_default}")
++    except Exception as e:
++        print(f"  - Error on 'default': {e}")
++    
++    # Test on 'other' database (should NOT be allowed)
++    other_connection = connections['other']
++    other_recorder = MigrationRecorder(other_connection)
++    
++    print(f"Testing on 'other' database...")
++    try:
++        other_recorder.ensure_schema()
++        has_table_other = other_recorder.has_table()
++        print(f"  - Migration table created on 'other': {has_table_other}")
++        if has_table_other:
++            print("  - ERROR: Migration table should NOT have been created on 'other' database!")
++        else:
++            print("  - GOOD: Migration table was not created on 'other' database")
++    except Exception as e:
++        print(f"  - Error on 'other': {e}")
++
++if __name__ == '__main__':
++    test_migration_recorder_respects_router()

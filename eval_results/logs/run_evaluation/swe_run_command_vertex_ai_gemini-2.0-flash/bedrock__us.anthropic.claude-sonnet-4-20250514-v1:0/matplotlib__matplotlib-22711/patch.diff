@@ -1,0 +1,213 @@
+diff --git a/lib/matplotlib/widgets.py b/lib/matplotlib/widgets.py
+index da5b40a5ef..3c9a45b0ee 100644
+--- a/lib/matplotlib/widgets.py
++++ b/lib/matplotlib/widgets.py
+@@ -903,13 +903,13 @@ class RangeSlider(SliderBase):
+             xy[1] = .25, val[1]
+             xy[2] = .75, val[1]
+             xy[3] = .75, val[0]
+-            xy[4] = .25, val[0]
++            #             xy[4] = .25, val[0]
+         else:
+             xy[0] = val[0], .25
+             xy[1] = val[0], .75
+             xy[2] = val[1], .75
+             xy[3] = val[1], .25
+-            xy[4] = val[0], .25
++            #             xy[4] = val[0], .25
+         self.poly.xy = xy
+         self.valtext.set_text(self._format(val))
+         if self.drawon:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c628fc0957
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,25 @@
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.widgets import RangeSlider
++
++# generate a fake image
++np.random.seed(19680801)
++N = 128
++img = np.random.randn(N, N)
++
++fig, axs = plt.subplots(1, 2, figsize=(10, 5))
++fig.subplots_adjust(bottom=0.25)
++
++im = axs[0].imshow(img)
++axs[1].hist(img.flatten(), bins='auto')
++axs[1].set_title('Histogram of pixel intensities')
++
++# Create the RangeSlider
++slider_ax = fig.add_axes([0.20, 0.1, 0.60, 0.03])
++try:
++    slider = RangeSlider(slider_ax, "Threshold", img.min(), img.max(), valinit=[0.0, 0.0])
++    print("SUCCESS: RangeSlider created with valinit=[0.0, 0.0]")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++plt.close()
+diff --git a/test_original_case.py b/test_original_case.py
+new file mode 100644
+index 0000000000..318d6d8248
+--- /dev/null
++++ b/test_original_case.py
+@@ -0,0 +1,46 @@
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.widgets import RangeSlider
++
++# generate a fake image
++np.random.seed(19680801)
++N = 128
++img = np.random.randn(N, N)
++
++fig, axs = plt.subplots(1, 2, figsize=(10, 5))
++fig.subplots_adjust(bottom=0.25)
++
++im = axs[0].imshow(img)
++axs[1].hist(img.flatten(), bins='auto')
++axs[1].set_title('Histogram of pixel intensities')
++
++# Create the RangeSlider - this was failing before
++slider_ax = fig.add_axes([0.20, 0.1, 0.60, 0.03])
++slider = RangeSlider(slider_ax, "Threshold", img.min(), img.max(), valinit=[0.0, 0.0])
++
++# Create the Vertical lines on the histogram
++lower_limit_line = axs[1].axvline(slider.val[0], color='k')
++upper_limit_line = axs[1].axvline(slider.val[1], color='k')
++
++def update(val):
++    # The val passed to a callback by the RangeSlider will
++    # be a tuple of (min, max)
++
++    # Update the image's colormap
++    im.norm.vmin = val[0]
++    im.norm.vmax = val[1]
++
++    # Update the position of the vertical lines
++    lower_limit_line.set_xdata([val[0], val[0]])
++    upper_limit_line.set_xdata([val[1], val[1]])
++
++    # Redraw the figure to ensure it updates
++    fig.canvas.draw_idle()
++
++slider.on_changed(update)
++
++print("SUCCESS: Original reproduction case works!")
++print(f"Slider initial values: {slider.val}")
++print(f"Image min/max: {img.min():.3f}/{img.max():.3f}")
++
++plt.close()
+diff --git a/test_rangeslider_fix.py b/test_rangeslider_fix.py
+new file mode 100644
+index 0000000000..78d5c36301
+--- /dev/null
++++ b/test_rangeslider_fix.py
+@@ -0,0 +1,48 @@
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.widgets import RangeSlider
++
++def test_rangeslider_initialization():
++    """Test RangeSlider with various initialization values and orientations."""
++    
++    # Test cases
++    test_cases = [
++        {"valinit": [0.0, 0.0], "orientation": "horizontal"},
++        {"valinit": [0.2, 0.8], "orientation": "horizontal"},
++        {"valinit": [-1.0, 1.0], "orientation": "horizontal"},
++        {"valinit": [0.0, 0.0], "orientation": "vertical"},
++        {"valinit": [0.2, 0.8], "orientation": "vertical"},
++        {"valinit": [-1.0, 1.0], "orientation": "vertical"},
++    ]
++    
++    for i, test_case in enumerate(test_cases):
++        try:
++            fig, ax = plt.subplots(figsize=(6, 4))
++            
++            if test_case["orientation"] == "horizontal":
++                slider_ax = fig.add_axes([0.20, 0.1, 0.60, 0.03])
++            else:
++                slider_ax = fig.add_axes([0.1, 0.20, 0.03, 0.60])
++            
++            slider = RangeSlider(
++                slider_ax, 
++                f"Test {i+1}", 
++                -2.0, 
++                2.0, 
++                valinit=test_case["valinit"],
++                orientation=test_case["orientation"]
++            )
++            
++            print(f"SUCCESS: Test {i+1} - valinit={test_case['valinit']}, orientation={test_case['orientation']}")
++            print(f"  Slider values: {slider.val}")
++            
++            plt.close(fig)
++            
++        except Exception as e:
++            print(f"ERROR: Test {i+1} - {e}")
++            plt.close('all')
++    
++    print("\nAll tests completed!")
++
++if __name__ == "__main__":
++    test_rangeslider_initialization()
+diff --git a/test_set_val_method.py b/test_set_val_method.py
+new file mode 100644
+index 0000000000..366b15abb9
+--- /dev/null
++++ b/test_set_val_method.py
+@@ -0,0 +1,50 @@
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.widgets import RangeSlider
++
++def test_set_val_method():
++    """Test the set_val method directly to ensure it works correctly."""
++    
++    fig, ax = plt.subplots(figsize=(6, 4))
++    slider_ax = fig.add_axes([0.20, 0.1, 0.60, 0.03])
++    
++    # Create slider with initial values
++    slider = RangeSlider(slider_ax, "Test", 0.0, 10.0, valinit=[2.0, 8.0])
++    print(f"Initial values: {slider.val}")
++    
++    # Test set_val with different values
++    test_values = [
++        [1.0, 9.0],
++        [0.0, 10.0],
++        [5.0, 5.0],  # Same values
++        [3.5, 7.2],  # Float values
++    ]
++    
++    for i, val in enumerate(test_values):
++        try:
++            slider.set_val(val)
++            print(f"Test {i+1}: set_val({val}) -> {slider.val}")
++        except Exception as e:
++            print(f"ERROR in test {i+1}: {e}")
++    
++    plt.close()
++    
++    # Test vertical orientation
++    fig, ax = plt.subplots(figsize=(4, 6))
++    slider_ax = fig.add_axes([0.1, 0.20, 0.03, 0.60])
++    
++    slider_v = RangeSlider(slider_ax, "Vertical", 0.0, 10.0, valinit=[2.0, 8.0], orientation="vertical")
++    print(f"\nVertical slider initial values: {slider_v.val}")
++    
++    for i, val in enumerate(test_values):
++        try:
++            slider_v.set_val(val)
++            print(f"Vertical test {i+1}: set_val({val}) -> {slider_v.val}")
++        except Exception as e:
++            print(f"ERROR in vertical test {i+1}: {e}")
++    
++    plt.close()
++    print("\nset_val method tests completed!")
++
++if __name__ == "__main__":
++    test_set_val_method()

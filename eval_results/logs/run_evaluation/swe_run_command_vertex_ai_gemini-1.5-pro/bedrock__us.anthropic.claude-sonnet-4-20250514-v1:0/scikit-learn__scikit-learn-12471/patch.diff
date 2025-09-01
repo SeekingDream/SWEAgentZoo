@@ -1,0 +1,321 @@
+diff --git a/debug_error_handling.py b/debug_error_handling.py
+new file mode 100644
+index 000000000..b3df87dd8
+--- /dev/null
++++ b/debug_error_handling.py
+@@ -0,0 +1,22 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++print("=== Debug: Error handling ===")
++train = np.array(['22','333','4444','11111111']).reshape((-1,1))
++test = np.array(['55555', '22']).reshape((-1,1))
++
++ohe = OneHotEncoder(dtype=bool, handle_unknown='error')
++ohe.fit(train)
++
++print("Categories:", ohe.categories_)
++print("Test data:", test.flatten())
++
++try:
++    result = ohe.transform(test)
++    print("Transform succeeded (unexpected!)")
++    print("Result shape:", result.shape)
++    print("Result:\n", result.toarray())
++except ValueError as e:
++    print("Correctly raised ValueError:", str(e))
++except Exception as e:
++    print("Other exception:", type(e).__name__, str(e))
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 000000000..3abb1f8c8
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,57 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++def test_case(name, train_data, test_data, handle_unknown='ignore'):
++    print(f"\n=== {name} ===")
++    train = np.array(train_data).reshape((-1,1))
++    test = np.array(test_data).reshape((-1,1))
++    
++    ohe = OneHotEncoder(dtype=bool, handle_unknown=handle_unknown)
++    ohe.fit(train)
++    
++    print(f"Categories: {ohe.categories_[0]}")
++    print(f"Train dtype: {train.dtype}, Test dtype: {test.dtype}")
++    
++    try:
++        result = ohe.transform(test)
++        print(f"SUCCESS: Shape {result.shape}")
++        print(f"Result:\n{result.toarray()}")
++        return True
++    except Exception as e:
++        if handle_unknown == 'error' and 'unknown categories' in str(e):
++            print(f"SUCCESS: Correctly raised error - {e}")
++            return True
++        else:
++            print(f"ERROR: {type(e).__name__}: {e}")
++            return False
++
++# Test cases
++success_count = 0
++total_count = 0
++
++# Original issue from PR
++total_count += 1
++if test_case("Original PR issue", ['22','333','4444','11111111'], ['55555', '22']):
++    success_count += 1
++
++# Long first category
++total_count += 1  
++if test_case("Long first category", ['averylongname','b','c'], ['unknown', 'b']):
++    success_count += 1
++
++# Normal case
++total_count += 1
++if test_case("Normal case", ['cat','dog','bird'], ['unknown', 'cat']):
++    success_count += 1
++
++# Error handling
++total_count += 1
++if test_case("Error handling", ['cat','dog','bird'], ['unknown', 'cat'], 'error'):
++    success_count += 1
++
++print(f"\n=== SUMMARY ===")
++print(f"Passed: {success_count}/{total_count} tests")
++if success_count == total_count:
++    print("ALL TESTS PASSED! 🎉")
++else:
++    print("Some tests failed! ❌")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..cc9a0e7c5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++# It needs to be numpy arrays, the error does not appear 
++# is you have lists of lists because it gets treated like an array of objects.
++train  = np.array([ '22','333','4444','11111111' ]).reshape((-1,1))
++test   = np.array([ '55555',  '22' ]).reshape((-1,1))
++
++ohe = OneHotEncoder(dtype=bool,handle_unknown='ignore')
++
++ohe.fit( train )
++print("Categories:", ohe.categories_)
++print("Train array dtype:", train.dtype)
++print("Test array dtype:", test.dtype)
++
++try:
++    enc_test = ohe.transform( test )
++    print("Transform successful!")
++    print("Result shape:", enc_test.shape)
++    print("Result:\n", enc_test.toarray())
++except Exception as e:
++    print("Error occurred:", str(e))
++    print("Error type:", type(e).__name__)
+diff --git a/sklearn/preprocessing/_encoders.py b/sklearn/preprocessing/_encoders.py
+index 1e05aba59..bbede02ec 100644
+--- a/sklearn/preprocessing/_encoders.py
++++ b/sklearn/preprocessing/_encoders.py
+@@ -111,6 +111,12 @@ class _BaseEncoder(BaseEstimator, TransformerMixin):
+                     # removed later.
+                     X_mask[:, i] = valid_mask
+                     Xi = Xi.copy()
++                    # Check if we need to convert to object dtype to avoid truncation
++                    if (hasattr(Xi, "dtype") and 
++                        np.issubdtype(Xi.dtype, np.unicode_) and 
++                        len(str(self.categories_[i][0])) > Xi.dtype.itemsize // 4):
++                        # Convert to object dtype to avoid unicode truncation
++                        Xi = Xi.astype(object)
+                     Xi[~valid_mask] = self.categories_[i][0]
+             _, encoded = _encode(Xi, self.categories_[i], encode=True)
+             X_int[:, i] = encoded
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..351718b83
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,36 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++print("=== Test Case 1: Original issue ===")
++train1 = np.array(['22','333','4444','11111111']).reshape((-1,1))
++test1 = np.array(['55555', '22']).reshape((-1,1))
++ohe1 = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe1.fit(train1)
++result1 = ohe1.transform(test1)
++print("Success! Shape:", result1.shape)
++
++print("\n=== Test Case 2: Very long replacement string ===")
++train2 = np.array(['a','b','verylongstringhere']).reshape((-1,1))
++test2 = np.array(['x', 'a']).reshape((-1,1))  # 'x' is unknown
++ohe2 = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe2.fit(train2)
++result2 = ohe2.transform(test2)
++print("Success! Shape:", result2.shape)
++
++print("\n=== Test Case 3: Normal case (no truncation issue) ===")
++train3 = np.array(['aa','bb','cc']).reshape((-1,1))
++test3 = np.array(['xx', 'aa']).reshape((-1,1))
++ohe3 = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe3.fit(train3)
++result3 = ohe3.transform(test3)
++print("Success! Shape:", result3.shape)
++
++print("\n=== Test Case 4: Mixed with numbers ===")
++train4 = np.array(['1','22','333','4444444']).reshape((-1,1))
++test4 = np.array(['999', '22']).reshape((-1,1))
++ohe4 = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe4.fit(train4)
++result4 = ohe4.transform(test4)
++print("Success! Shape:", result4.shape)
++
++print("\nAll test cases passed!")
+diff --git a/test_error_handling.py b/test_error_handling.py
+new file mode 100644
+index 000000000..cab9b3886
+--- /dev/null
++++ b/test_error_handling.py
+@@ -0,0 +1,17 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++print("=== Test: Error handling still works ===")
++train = np.array(['22','333','4444','11111111']).reshape((-1,1))
++test = np.array(['55555', '22']).reshape((-1,1))
++
++ohe = OneHotEncoder(dtype=bool, handle_unknown='error')
++ohe.fit(train)
++
++try:
++    result = ohe.transform(test)
++    print("ERROR: Should have raised ValueError!")
++except ValueError as e:
++    print("SUCCESS: Correctly raised ValueError:", str(e))
++except Exception as e:
++    print("ERROR: Wrong exception type:", type(e).__name__, str(e))
+diff --git a/test_error_handling_fixed.py b/test_error_handling_fixed.py
+new file mode 100644
+index 000000000..56b3ef86e
+--- /dev/null
++++ b/test_error_handling_fixed.py
+@@ -0,0 +1,22 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++print("=== Test: Error handling with clear strings ===")
++train = np.array(['apple','banana','cherry','dragonfruit']).reshape((-1,1))
++test = np.array(['unknown', 'apple']).reshape((-1,1))
++
++ohe = OneHotEncoder(dtype=bool, handle_unknown='error')
++ohe.fit(train)
++
++print("Categories:", ohe.categories_)
++print("Test data:", test.flatten())
++
++try:
++    result = ohe.transform(test)
++    print("ERROR: Should have raised ValueError!")
++    print("Result shape:", result.shape)
++    print("Result:\n", result.toarray())
++except ValueError as e:
++    print("SUCCESS: Correctly raised ValueError:", str(e))
++except Exception as e:
++    print("ERROR: Wrong exception type:", type(e).__name__, str(e))
+diff --git a/test_ignore_handling.py b/test_ignore_handling.py
+new file mode 100644
+index 000000000..dd8bf6c84
+--- /dev/null
++++ b/test_ignore_handling.py
+@@ -0,0 +1,22 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++print("=== Test: Ignore handling with clear strings ===")
++train = np.array(['apple','banana','cherry','dragonfruit']).reshape((-1,1))
++test = np.array(['unknown', 'apple']).reshape((-1,1))
++
++ohe = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe.fit(train)
++
++print("Categories:", ohe.categories_)
++print("Test data:", test.flatten())
++print("Train dtype:", train.dtype)
++print("Test dtype:", test.dtype)
++
++try:
++    result = ohe.transform(test)
++    print("SUCCESS: Transform completed")
++    print("Result shape:", result.shape)
++    print("Result:\n", result.toarray())
++except Exception as e:
++    print("ERROR:", type(e).__name__, str(e))
+diff --git a/test_truncation_fix.py b/test_truncation_fix.py
+new file mode 100644
+index 000000000..84418e69c
+--- /dev/null
++++ b/test_truncation_fix.py
+@@ -0,0 +1,25 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++print("=== Test: Truncation fix with specific case ===")
++# Create a case where the first category is longer than test array can hold
++train = np.array(['verylongcategoryname','b','c']).reshape((-1,1))
++test = np.array(['x', 'b']).reshape((-1,1))  # 'x' is unknown, dtype will be <U1
++
++ohe = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe.fit(train)
++
++print("Categories:", ohe.categories_)
++print("First category length:", len(ohe.categories_[0][0]))
++print("Test data:", test.flatten())
++print("Train dtype:", train.dtype)
++print("Test dtype:", test.dtype)
++print("Test dtype itemsize:", test.dtype.itemsize)
++
++try:
++    result = ohe.transform(test)
++    print("SUCCESS: Transform completed without truncation error")
++    print("Result shape:", result.shape)
++    print("Result:\n", result.toarray())
++except Exception as e:
++    print("ERROR:", type(e).__name__, str(e))
+diff --git a/test_truncation_fix_forced.py b/test_truncation_fix_forced.py
+new file mode 100644
+index 000000000..c4c79584f
+--- /dev/null
++++ b/test_truncation_fix_forced.py
+@@ -0,0 +1,26 @@
++import numpy as np
++from sklearn.preprocessing import OneHotEncoder
++
++print("=== Test: Forced truncation fix ===")
++# Force the long category to be first alphabetically
++train = np.array(['averylongcategoryname','b','c']).reshape((-1,1))
++test = np.array(['x', 'b']).reshape((-1,1))  # 'x' is unknown, dtype will be <U1
++
++ohe = OneHotEncoder(dtype=bool, handle_unknown='ignore')
++ohe.fit(train)
++
++print("Categories:", ohe.categories_)
++print("First category:", repr(ohe.categories_[0][0]))
++print("First category length:", len(ohe.categories_[0][0]))
++print("Test data:", test.flatten())
++print("Train dtype:", train.dtype)
++print("Test dtype:", test.dtype)
++print("Test dtype itemsize:", test.dtype.itemsize)
++
++try:
++    result = ohe.transform(test)
++    print("SUCCESS: Transform completed without truncation error")
++    print("Result shape:", result.shape)
++    print("Result:\n", result.toarray())
++except Exception as e:
++    print("ERROR:", type(e).__name__, str(e))

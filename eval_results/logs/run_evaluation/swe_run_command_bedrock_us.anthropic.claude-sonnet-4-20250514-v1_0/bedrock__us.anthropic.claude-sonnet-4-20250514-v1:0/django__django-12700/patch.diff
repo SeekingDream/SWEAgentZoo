@@ -1,0 +1,421 @@
+diff --git a/django/views/debug.py b/django/views/debug.py
+index e6b7d4d821..40cf572faf 100644
+--- a/django/views/debug.py
++++ b/django/views/debug.py
+@@ -90,6 +90,8 @@ class SafeExceptionReporterFilter:
+                 cleansed = self.cleansed_substitute
+             elif isinstance(value, dict):
+                 cleansed = {k: self.cleanse_setting(k, v) for k, v in value.items()}
++            elif isinstance(value, (list, tuple)):
++                cleansed = type(value)(self.cleanse_setting("", item) for item in value)
+             else:
+                 cleansed = value
+         except TypeError:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..c7676a562b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with more complex test cases
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        # Test various nested structures
++        COMPLEX_SETTING={
++            "simple_secret": "should_be_cleansed",
++            "simple_token": "should_be_cleansed", 
++            "normal_value": "should_remain",
++            "list_with_secrets": [
++                {"secret": "should_be_cleansed"},
++                {"normal": "should_remain"},
++                {"token": "should_be_cleansed"}
++            ],
++            "tuple_with_secrets": (
++                {"secret": "should_be_cleansed"},
++                {"normal": "should_remain"}
++            ),
++            "deeply_nested": [
++                [
++                    [
++                        {"secret": "should_be_cleansed"},
++                        {"token": "should_be_cleansed"}
++                    ]
++                ]
++            ],
++            "mixed_nesting": {
++                "level1": [
++                    {
++                        "level2": {
++                            "secret": "should_be_cleansed",
++                            "list": [
++                                {"token": "should_be_cleansed"}
++                            ]
++                        }
++                    }
++                ]
++            }
++        },
++        # Test string (should not be processed as iterable)
++        STRING_WITH_SECRET_WORD="This string contains secret but should not be processed",
++        # Test empty structures
++        EMPTY_LIST=[],
++        EMPTY_DICT={},
++        # Test non-iterable values
++        NUMBER_SETTING=42,
++        BOOLEAN_SETTING=True
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++def check_cleansed(value, path=""):
++    """Recursively check if all secrets are properly cleansed"""
++    issues = []
++    
++    if isinstance(value, dict):
++        for k, v in value.items():
++            current_path = f"{path}.{k}" if path else k
++            # Check if this key should be cleansed
++            if any(word in k.upper() for word in ['SECRET', 'TOKEN', 'KEY', 'PASS', 'API', 'SIGNATURE']):
++                if v != "********************":
++                    issues.append(f"ISSUE: {current_path} = '{v}' (should be cleansed)")
++            else:
++                issues.extend(check_cleansed(v, current_path))
++    elif isinstance(value, (list, tuple)):
++        for i, item in enumerate(value):
++            current_path = f"{path}[{i}]"
++            issues.extend(check_cleansed(item, current_path))
++    
++    return issues
++
++print("Testing comprehensive SafeExceptionReporterFilter scenarios...")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nCOMPLEX_SETTING after cleansing:")
++pprint.pprint(safe_settings["COMPLEX_SETTING"])
++
++print("\nChecking for any uncleansed secrets:")
++issues = check_cleansed(safe_settings["COMPLEX_SETTING"], "COMPLEX_SETTING")
++
++if issues:
++    for issue in issues:
++        print(issue)
++else:
++    print("✓ All secrets properly cleansed!")
++
++# Test that strings are not processed as iterables
++string_setting = safe_settings["STRING_WITH_SECRET_WORD"]
++if string_setting == "This string contains secret but should not be processed":
++    print("✓ String settings are not processed as iterables")
++else:
++    print(f"ISSUE: String setting was modified: {string_setting}")
++
++# Test empty structures
++if safe_settings["EMPTY_LIST"] == []:
++    print("✓ Empty list handled correctly")
++if safe_settings["EMPTY_DICT"] == {}:
++    print("✓ Empty dict handled correctly")
++
++# Test non-iterable values
++if safe_settings["NUMBER_SETTING"] == 42:
++    print("✓ Number setting handled correctly")
++if safe_settings["BOOLEAN_SETTING"] is True:
++    print("✓ Boolean setting handled correctly")
++
++print("\nTest completed!")
+diff --git a/test_comprehensive_fixed.py b/test_comprehensive_fixed.py
+new file mode 100644
+index 0000000000..267901715e
+--- /dev/null
++++ b/test_comprehensive_fixed.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with more complex test cases
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        # Test various nested structures - avoid "secret" in key names
++        COMPLEX_SETTING={
++            "simple_secret": "should_be_cleansed",
++            "simple_token": "should_be_cleansed", 
++            "normal_value": "should_remain",
++            "list_with_items": [
++                {"secret": "should_be_cleansed"},
++                {"normal": "should_remain"},
++                {"token": "should_be_cleansed"}
++            ],
++            "tuple_with_items": (
++                {"secret": "should_be_cleansed"},
++                {"normal": "should_remain"}
++            ),
++            "deeply_nested": [
++                [
++                    [
++                        {"secret": "should_be_cleansed"},
++                        {"token": "should_be_cleansed"}
++                    ]
++                ]
++            ],
++            "mixed_nesting": {
++                "level1": [
++                    {
++                        "level2": {
++                            "secret": "should_be_cleansed",
++                            "list": [
++                                {"token": "should_be_cleansed"}
++                            ]
++                        }
++                    }
++                ]
++            }
++        },
++        # Test string (should not be processed as iterable)
++        STRING_WITH_SECRET_WORD="This string contains secret but should not be processed",
++        # Test empty structures
++        EMPTY_LIST=[],
++        EMPTY_DICT={},
++        # Test non-iterable values
++        NUMBER_SETTING=42,
++        BOOLEAN_SETTING=True
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++def check_cleansed(value, path=""):
++    """Recursively check if all secrets are properly cleansed"""
++    issues = []
++    
++    if isinstance(value, dict):
++        for k, v in value.items():
++            current_path = f"{path}.{k}" if path else k
++            # Check if this key should be cleansed
++            if any(word in k.upper() for word in ['SECRET', 'TOKEN', 'KEY', 'PASS', 'API', 'SIGNATURE']):
++                if v != "********************":
++                    issues.append(f"ISSUE: {current_path} = '{v}' (should be cleansed)")
++            else:
++                issues.extend(check_cleansed(v, current_path))
++    elif isinstance(value, (list, tuple)):
++        for i, item in enumerate(value):
++            current_path = f"{path}[{i}]"
++            issues.extend(check_cleansed(item, current_path))
++    
++    return issues
++
++print("Testing comprehensive SafeExceptionReporterFilter scenarios...")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nCOMPLEX_SETTING after cleansing:")
++pprint.pprint(safe_settings["COMPLEX_SETTING"])
++
++print("\nChecking for any uncleansed secrets:")
++issues = check_cleansed(safe_settings["COMPLEX_SETTING"], "COMPLEX_SETTING")
++
++if issues:
++    for issue in issues:
++        print(issue)
++else:
++    print("All secrets properly cleansed!")
++
++# Test that strings are not processed as iterables
++string_setting = safe_settings["STRING_WITH_SECRET_WORD"]
++if string_setting == "This string contains secret but should not be processed":
++    print("String settings are not processed as iterables")
++else:
++    print(f"ISSUE: String setting was modified: {string_setting}")
++
++# Test empty structures
++if safe_settings["EMPTY_LIST"] == []:
++    print("Empty list handled correctly")
++if safe_settings["EMPTY_DICT"] == {}:
++    print("Empty dict handled correctly")
++
++# Test non-iterable values
++if safe_settings["NUMBER_SETTING"] == 42:
++    print("Number setting handled correctly")
++if safe_settings["BOOLEAN_SETTING"] is True:
++    print("Boolean setting handled correctly")
++
++print("\nTest completed!")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..ae44fa5873
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        MY_SETTING={
++            "foo": "value",
++            "secret": "value",
++            "token": "value",
++            "something": [
++                {"foo": "value"},
++                {"secret": "value"},
++                {"token": "value"},
++            ],
++            "else": [
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++            ]
++        }
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++print("Testing SafeExceptionReporterFilter.get_safe_settings()...")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nMY_SETTING after cleansing:")
++pprint.pprint(safe_settings["MY_SETTING"])
++
++print("\nLooking for uncleansed secrets in nested structures:")
++my_setting = safe_settings["MY_SETTING"]
++
++# Check if secrets in lists are properly cleansed
++something_list = my_setting.get("something", [])
++for i, item in enumerate(something_list):
++    if isinstance(item, dict) and "secret" in item:
++        secret_value = item["secret"]
++        if secret_value != "********************":
++            print(f"ISSUE: something[{i}]['secret'] = '{secret_value}' (should be cleansed)")
++        else:
++            print(f"OK: something[{i}]['secret'] is properly cleansed")
++
++# Check nested lists
++else_list = my_setting.get("else", [])
++for i, sublist in enumerate(else_list):
++    if isinstance(sublist, list):
++        for j, item in enumerate(sublist):
++            if isinstance(item, dict) and "secret" in item:
++                secret_value = item["secret"]
++                if secret_value != "********************":
++                    print(f"ISSUE: else[{i}][{j}]['secret'] = '{secret_value}' (should be cleansed)")
++                else:
++                    print(f"OK: else[{i}][{j}]['secret'] is properly cleansed")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..034636116a
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings exactly as described in the PR
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        MY_SETTING={
++            "foo": "value",
++            "secret": "value",
++            "token": "value",
++            "something": [
++                {"foo": "value"},
++                {"secret": "value"},
++                {"token": "value"},
++            ],
++            "else": [
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++                [
++                    {"foo": "value"},
++                    {"secret": "value"},
++                    {"token": "value"},
++                ],
++            ]
++        }
++    )
++
++django.setup()
++
++from django.views.debug import SafeExceptionReporterFilter
++import pprint
++
++print("Testing the exact scenario from the PR description...")
++filter_instance = SafeExceptionReporterFilter()
++safe_settings = filter_instance.get_safe_settings()
++
++print("\nMY_SETTING after cleansing:")
++pprint.pprint(safe_settings["MY_SETTING"])
++
++# Verify the fix works as expected
++my_setting = safe_settings["MY_SETTING"]
++
++# Check top-level secrets are cleansed (this was working before)
++assert my_setting["secret"] == "********************", f"Top-level secret not cleansed: {my_setting['secret']}"
++assert my_setting["token"] == "********************", f"Top-level token not cleansed: {my_setting['token']}"
++print("OK: Top-level secrets properly cleansed")
++
++# Check nested list secrets are cleansed (this was the bug)
++something_list = my_setting["something"]
++for i, item in enumerate(something_list):
++    if "secret" in item:
++        assert item["secret"] == "********************", f"something[{i}]['secret'] not cleansed: {item['secret']}"
++    if "token" in item:
++        assert item["token"] == "********************", f"something[{i}]['token'] not cleansed: {item['token']}"
++print("OK: Nested list secrets properly cleansed")
++
++# Check deeply nested list secrets are cleansed (this was the bug)
++else_list = my_setting["else"]
++for i, sublist in enumerate(else_list):
++    for j, item in enumerate(sublist):
++        if "secret" in item:
++            assert item["secret"] == "********************", f"else[{i}][{j}]['secret'] not cleansed: {item['secret']}"
++        if "token" in item:
++            assert item["token"] == "********************", f"else[{i}][{j}]['token'] not cleansed: {item['token']}"
++print("OK: Deeply nested list secrets properly cleansed")
++
++print("\n🎉 All tests passed! The original issue has been fixed.")

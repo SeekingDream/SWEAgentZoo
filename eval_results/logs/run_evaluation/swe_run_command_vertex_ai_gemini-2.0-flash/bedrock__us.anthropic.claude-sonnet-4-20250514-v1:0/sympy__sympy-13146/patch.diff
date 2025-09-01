@@ -1,0 +1,223 @@
+diff --git a/debug_args.py b/debug_args.py
+new file mode 100644
+index 0000000000..8365cbb711
+--- /dev/null
++++ b/debug_args.py
+@@ -0,0 +1,14 @@
++import sympy
++from sympy import *
++
++x = Symbol('x')
++expr1 = x**2.5
++expr2 = x**(S(5)/2)
++
++print("expr1 args:", expr1.args)
++print("expr2 args:", expr2.args)
++print("expr1.args[1]:", expr1.args[1], type(expr1.args[1]))
++print("expr2.args[1]:", expr2.args[1], type(expr2.args[1]))
++print("expr1.args[1] == expr2.args[1]:", expr1.args[1] == expr2.args[1])
++print("hash(expr1.args[1]):", hash(expr1.args[1]))
++print("hash(expr2.args[1]):", hash(expr2.args[1]))
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..e51fe9e9fa
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,25 @@
++import sympy
++from sympy import *
++
++x = Symbol('x')
++expr1 = x**2.5
++expr2 = x**(S(5)/2)
++
++print("expr1:", expr1)
++print("expr2:", expr2)
++print("expr1 == expr2:", expr1 == expr2)
++print("expr1.equals(expr2):", expr1.equals(expr2))
++
++# Let's see what happens when we subtract them
++diff = expr1 - expr2
++print("expr1 - expr2:", diff)
++print("simplify(expr1 - expr2):", simplify(diff))
++
++# Let's check the exponents
++print("expr1 exponent:", expr1.exp)
++print("expr2 exponent:", expr2.exp)
++print("expr1.exp == expr2.exp:", expr1.exp == expr2.exp)
++print("expr1.exp.equals(expr2.exp):", expr1.exp.equals(expr2.exp))
++
++# Let's see if we can convert the float to rational
++print("Float(2.5) as rational:", nsimplify(Float(2.5)))
+diff --git a/debug_terms.py b/debug_terms.py
+new file mode 100644
+index 0000000000..69a3bd1775
+--- /dev/null
++++ b/debug_terms.py
+@@ -0,0 +1,26 @@
++import sympy
++from sympy import *
++
++x = Symbol('x')
++expr1 = x**2.5
++expr2 = x**(S(5)/2)
++
++print("expr1:", expr1)
++print("expr2:", expr2)
++
++# Check how they are decomposed
++c1, s1 = expr1.as_coeff_Mul()
++c2, s2 = expr2.as_coeff_Mul()
++
++print("expr1 as_coeff_Mul:", c1, s1)
++print("expr2 as_coeff_Mul:", c2, s2)
++print("s1 == s2:", s1 == s2)
++print("s1 is s2:", s1 is s2)
++print("hash(s1):", hash(s1))
++print("hash(s2):", hash(s2))
++
++# Let's see what happens in a dictionary
++terms = {}
++terms[s1] = 1
++terms[s2] = -1
++print("terms dict:", terms)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..9e132531ab
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,8 @@
++import sympy
++from sympy import *
++x=Symbol('x')
++expr1 = S(1)/2*x**2.5
++expr2 = S(1)*x**(S(5)/2)/2
++res = expr1-expr2
++res= simplify(res.evalf(5))
++print(res)
+diff --git a/sympy/core/power.py b/sympy/core/power.py
+index 82bc545f33..056fdcf459 100644
+--- a/sympy/core/power.py
++++ b/sympy/core/power.py
+@@ -246,6 +246,32 @@ def exp(self):
+     def class_key(cls):
+         return 3, 2, cls.__name__
+ 
++
++    def _hashable_content(self):
++        """Return a tuple of information about self that can be used to
++        compute the hash. For Pow expressions, we normalize Float exponents
++        to Rational when they can be exactly represented to ensure
++        consistent hashing between equivalent expressions like x**2.5 and x**(5/2).
++        """
++        from sympy.core.numbers import Float, Rational
++        from sympy import nsimplify
++        
++        base, exp = self._args
++        
++        # If the exponent is a Float, try to convert it to a Rational
++        # if it can be exactly represented
++        if isinstance(exp, Float):
++            try:
++                # Use nsimplify to convert Float to Rational if possible
++                rational_exp = nsimplify(exp, rational=True)
++                # Only use the rational form if it exactly equals the float
++                if isinstance(rational_exp, Rational) and rational_exp == exp:
++                    exp = rational_exp
++            except:
++                # If conversion fails, keep the original Float
++                pass
++        
++        return (base, exp)
+     def _eval_refine(self, assumptions):
+         from sympy.assumptions.ask import ask, Q
+         b, e = self.as_base_exp()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..d8990d3275
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,39 @@
++import sympy
++from sympy import *
++
++x = Symbol('x')
++
++# Test case 1: Original issue
++print("Test 1: Original issue")
++expr1 = S(1)/2*x**2.5
++expr2 = S(1)*x**(S(5)/2)/2
++res = expr1-expr2
++res = simplify(res.evalf(5))
++print("Result:", res)
++print("Expected: 0")
++print()
++
++# Test case 2: Different float/rational combinations
++print("Test 2: Different combinations")
++test_cases = [
++    (x**1.5, x**(S(3)/2)),
++    (x**0.5, x**(S(1)/2)),
++    (x**2.25, x**(S(9)/4)),
++    (x**0.25, x**(S(1)/4)),
++]
++
++for expr1, expr2 in test_cases:
++    diff = expr1 - expr2
++    simplified = simplify(diff)
++    print(f"{expr1} - {expr2} = {simplified}")
++
++print()
++
++# Test case 3: Make sure we don't break non-exact floats
++print("Test 3: Non-exact floats (should not be converted)")
++expr1 = x**2.7  # 2.7 cannot be exactly represented as a simple rational
++expr2 = x**2.7
++diff = expr1 - expr2
++simplified = simplify(diff)
++print(f"{expr1} - {expr2} = {simplified}")
++print("Expected: 0")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..662cc5eac9
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,38 @@
++import sympy
++from sympy import *
++
++x = Symbol('x')
++
++# Test edge cases
++print("Edge case tests:")
++
++# Test 1: Integer exponents (should not be affected)
++print("1. Integer exponents:")
++expr1 = x**2
++expr2 = x**2
++print(f"{expr1} - {expr2} = {simplify(expr1 - expr2)}")
++
++# Test 2: Symbolic exponents (should not be affected)
++print("2. Symbolic exponents:")
++y = Symbol('y')
++expr1 = x**y
++expr2 = x**y
++print(f"{expr1} - {expr2} = {simplify(expr1 - expr2)}")
++
++# Test 3: Complex expressions
++print("3. Complex expressions:")
++expr1 = (x + 1)**2.5
++expr2 = (x + 1)**(S(5)/2)
++print(f"{expr1} - {expr2} = {simplify(expr1 - expr2)}")
++
++# Test 4: Negative exponents
++print("4. Negative exponents:")
++expr1 = x**(-0.5)
++expr2 = x**(S(-1)/2)
++print(f"{expr1} - {expr2} = {simplify(expr1 - expr2)}")
++
++# Test 5: Very small floats that should convert to rationals
++print("5. Small floats:")
++expr1 = x**0.125  # 1/8
++expr2 = x**(S(1)/8)
++print(f"{expr1} - {expr2} = {simplify(expr1 - expr2)}")

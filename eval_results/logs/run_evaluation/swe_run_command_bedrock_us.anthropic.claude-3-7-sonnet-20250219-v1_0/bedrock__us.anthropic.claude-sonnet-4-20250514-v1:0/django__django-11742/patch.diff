@@ -1,0 +1,654 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..6f668e0d64
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import checks
++
++# Test case 1: CharField with max_length=5 but choices containing longer values
++class TestModel1(models.Model):
++    status = models.CharField(
++        max_length=5,
++        choices=[
++            ('short', 'Short Choice'),
++            ('very_long_choice', 'Very Long Choice'),  # 16 chars
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 2: CharField with sufficient max_length
++class TestModel2(models.Model):
++    status = models.CharField(
++        max_length=20,
++        choices=[
++            ('short', 'Short Choice'),
++            ('very_long_choice', 'Very Long Choice'),  # 16 chars
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 3: CharField with grouped choices
++class TestModel3(models.Model):
++    category = models.CharField(
++        max_length=5,
++        choices=[
++            ('Group 1', [
++                ('short', 'Short'),
++                ('very_long_choice', 'Very Long'),  # 16 chars
++            ]),
++            ('Group 2', [
++                ('ok', 'OK'),
++            ]),
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 4: CharField without max_length (should not trigger our check)
++class TestModel4(models.Model):
++    description = models.TextField(
++        choices=[
++            ('very_long_choice', 'Very Long Choice'),
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 5: CharField with no choices (should not trigger our check)
++class TestModel5(models.Model):
++    name = models.CharField(max_length=5)
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Test Case 1: max_length=5, longest choice=16 chars ===")
++field1 = TestModel1._meta.get_field('status')
++errors1 = field1.check()
++print(f"Errors: {len(errors1)}")
++for error in errors1:
++    print(f"  {error}")
++
++print("\n=== Test Case 2: max_length=20, longest choice=16 chars ===")
++field2 = TestModel2._meta.get_field('status')
++errors2 = field2.check()
++print(f"Errors: {len(errors2)}")
++for error in errors2:
++    print(f"  {error}")
++
++print("\n=== Test Case 3: Grouped choices, max_length=5, longest choice=16 chars ===")
++field3 = TestModel3._meta.get_field('category')
++errors3 = field3.check()
++print(f"Errors: {len(errors3)}")
++for error in errors3:
++    print(f"  {error}")
++
++print("\n=== Test Case 4: TextField with choices (no max_length) ===")
++field4 = TestModel4._meta.get_field('description')
++errors4 = field4.check()
++print(f"Errors: {len(errors4)}")
++for error in errors4:
++    print(f"  {error}")
++
++print("\n=== Test Case 5: CharField with no choices ===")
++field5 = TestModel5._meta.get_field('name')
++errors5 = field5.check()
++print(f"Errors: {len(errors5)}")
++for error in errors5:
++    print(f"  {error}")
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 9ce46e3f73..cce403f36d 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -257,6 +257,9 @@ class Field(RegisterLookupMixin):
+                 )
+             ]
+ 
++        # Collect all choice values for max_length validation
++        choice_values = []
++        
+         # Expect [group_name, [value, display]]
+         for choices_group in self.choices:
+             try:
+@@ -270,17 +273,36 @@ class Field(RegisterLookupMixin):
+                     for value, human_name in group_choices
+                 ):
+                     break
++                # Collect choice values from grouped choices
++                for value, human_name in group_choices:
++                    choice_values.append(str(value))
+             except (TypeError, ValueError):
+                 # No groups, choices in the form [value, display]
+                 value, human_name = group_name, group_choices
+                 if not is_value(value) or not is_value(human_name):
+                     break
++                # Collect choice value from simple choices
++                choice_values.append(str(value))
+ 
+             # Special case: choices=['ab']
+             if isinstance(choices_group, str):
+                 break
+         else:
+-            return []
++            # Validation passed, now check max_length vs choice values
++            errors = []
++            if hasattr(self, 'max_length') and self.max_length is not None and choice_values:
++                max_choice_length = max(len(choice_value) for choice_value in choice_values)
++                if max_choice_length > self.max_length:
++                    errors.append(
++                        checks.Error(
++                            "'max_length' is too small to fit the longest choice "
++                            "value (%d characters)." % max_choice_length,
++                            hint="Increase 'max_length' to at least %d." % max_choice_length,
++                            obj=self,
++                            id='fields.E009',
++                        )
++                    )
++            return errors
+ 
+         return [
+             checks.Error(
+@@ -291,6 +313,14 @@ class Field(RegisterLookupMixin):
+             )
+         ]
+ 
++        return [
++            checks.Error(
++                "'choices' must be an iterable containing "
++                "(actual value, human readable name) tuples.",
++                obj=self,
++                id='fields.E005',
++            )
++        ]
+     def _check_db_index(self):
+         if self.db_index not in (None, True, False):
+             return [
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..f2fd9bb005
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import checks
++
++# Test case 1: Integer choices (should be converted to string for length check)
++class TestModel1(models.Model):
++    number = models.CharField(
++        max_length=2,
++        choices=[
++            (1, 'One'),
++            (12345, 'Twelve Thousand'),  # 5 digits when converted to string
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 2: Mixed string and integer choices
++class TestModel2(models.Model):
++    mixed = models.CharField(
++        max_length=3,
++        choices=[
++            ('ab', 'AB'),
++            (1234, 'Number'),  # 4 digits
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Test case 3: Empty string choice
++class TestModel3(models.Model):
++    empty_choice = models.CharField(
++        max_length=5,
++        choices=[
++            ('', 'Empty'),
++            ('normal', 'Normal'),
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Test Case 1: Integer choices, max_length=2, longest=12345 (5 chars) ===")
++field1 = TestModel1._meta.get_field('number')
++errors1 = field1.check()
++print(f"Errors: {len(errors1)}")
++for error in errors1:
++    print(f"  {error}")
++
++print("\n=== Test Case 2: Mixed choices, max_length=3, longest=1234 (4 chars) ===")
++field2 = TestModel2._meta.get_field('mixed')
++errors2 = field2.check()
++print(f"Errors: {len(errors2)}")
++for error in errors2:
++    print(f"  {error}")
++
++print("\n=== Test Case 3: Empty string choice, max_length=5 ===")
++field3 = TestModel3._meta.get_field('empty_choice')
++errors3 = field3.check()
++print(f"Errors: {len(errors3)}")
++for error in errors3:
++    print(f"  {error}")
+diff --git a/exact_length_test.py b/exact_length_test.py
+new file mode 100644
+index 0000000000..6ce751c38b
+--- /dev/null
++++ b/exact_length_test.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test case: max_length exactly matches longest choice
++class TestModel(models.Model):
++    status = models.CharField(
++        max_length=6,  # Exactly matches 'choice' length
++        choices=[
++            ('short', 'Short'),
++            ('choice', 'Choice'),  # 6 characters
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Test Case: max_length=6, longest choice=6 chars (exact match) ===")
++field = TestModel._meta.get_field('status')
++errors = field.check()
++print(f"Errors: {len(errors)}")
++for error in errors:
++    print(f"  {error}")
++
++if len(errors) == 0:
++    print("✅ No error when max_length exactly matches longest choice - CORRECT!")
++else:
++    print("❌ Unexpected error when max_length exactly matches longest choice")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..136508734d
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Final comprehensive test
++class FinalTestModel(models.Model):
++    # Should trigger error: max_length=3, longest choice='long_choice' (11 chars)
++    field1 = models.CharField(
++        max_length=3,
++        choices=[('short', 'Short'), ('long_choice', 'Long Choice')]
++    )
++    
++    # Should NOT trigger error: max_length=11, longest choice='long_choice' (11 chars)
++    field2 = models.CharField(
++        max_length=11,
++        choices=[('short', 'Short'), ('long_choice', 'Long Choice')]
++    )
++    
++    # Should trigger error: max_length=2, integer choice 123 (3 chars when stringified)
++    field3 = models.CharField(
++        max_length=2,
++        choices=[(1, 'One'), (123, 'One Twenty Three')]
++    )
++    
++    # Should NOT trigger error: TextField has no max_length
++    field4 = models.TextField(
++        choices=[('very_long_choice_value', 'Very Long Choice')]
++    )
++    
++    # Should NOT trigger error: No choices
++    field5 = models.CharField(max_length=5)
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== Final Comprehensive Test ===")
++
++fields_to_test = [
++    ('field1', 'Should ERROR: max_length=3, longest=11'),
++    ('field2', 'Should PASS: max_length=11, longest=11'),
++    ('field3', 'Should ERROR: max_length=2, integer 123 (3 chars)'),
++    ('field4', 'Should PASS: TextField (no max_length)'),
++    ('field5', 'Should PASS: No choices'),
++]
++
++for field_name, description in fields_to_test:
++    print(f"\n{description}")
++    field = FinalTestModel._meta.get_field(field_name)
++    errors = field.check()
++    print(f"  Errors: {len(errors)}")
++    for error in errors:
++        print(f"    {error}")
++
++print("\n=== Test Summary ===")
++print("If the implementation is correct:")
++print("- field1 should have 1 error (max_length too small)")
++print("- field2 should have 0 errors (max_length sufficient)")
++print("- field3 should have 1 error (integer choice too long)")
++print("- field4 should have 0 errors (TextField)")
++print("- field5 should have 0 errors (no choices)")
+diff --git a/fixed_check_choices_method.py b/fixed_check_choices_method.py
+new file mode 100644
+index 0000000000..a35ab1f648
+--- /dev/null
++++ b/fixed_check_choices_method.py
+@@ -0,0 +1,71 @@
++    def _check_choices(self):
++        if not self.choices:
++            return []
++
++        def is_value(value, accept_promise=True):
++            return isinstance(value, (str, Promise) if accept_promise else str) or not is_iterable(value)
++
++        if is_value(self.choices, accept_promise=False):
++            return [
++                checks.Error(
++                    "'choices' must be an iterable (e.g., a list or tuple).",
++                    obj=self,
++                    id='fields.E004',
++                )
++            ]
++
++        # Collect all choice values for max_length validation
++        choice_values = []
++        
++        # Expect [group_name, [value, display]]
++        for choices_group in self.choices:
++            try:
++                group_name, group_choices = choices_group
++            except (TypeError, ValueError):
++                # Containing non-pairs
++                break
++            try:
++                if not all(
++                    is_value(value) and is_value(human_name)
++                    for value, human_name in group_choices
++                ):
++                    break
++                # Collect choice values from grouped choices
++                for value, human_name in group_choices:
++                    choice_values.append(str(value))
++            except (TypeError, ValueError):
++                # No groups, choices in the form [value, display]
++                value, human_name = group_name, group_choices
++                if not is_value(value) or not is_value(human_name):
++                    break
++                # Collect choice value from simple choices
++                choice_values.append(str(value))
++
++            # Special case: choices=['ab']
++            if isinstance(choices_group, str):
++                break
++        else:
++            # Validation passed, now check max_length vs choice values
++            errors = []
++            if hasattr(self, 'max_length') and self.max_length is not None and choice_values:
++                max_choice_length = max(len(choice_value) for choice_value in choice_values)
++                if max_choice_length > self.max_length:
++                    errors.append(
++                        checks.Error(
++                            "'max_length' is too small to fit the longest choice "
++                            "value (%d characters)." % max_choice_length,
++                            hint="Increase 'max_length' to at least %d." % max_choice_length,
++                            obj=self,
++                            id='fields.E009',
++                        )
++                    )
++            return errors
++
++        return [
++            checks.Error(
++                "'choices' must be an iterable containing "
++                "(actual value, human readable name) tuples.",
++                obj=self,
++                id='fields.E005',
++            )
++        ]
+diff --git a/new_check_choices_method.py b/new_check_choices_method.py
+new file mode 100644
+index 0000000000..c20edf1df2
+--- /dev/null
++++ b/new_check_choices_method.py
+@@ -0,0 +1,73 @@
++    def _check_choices(self):
++        if not self.choices:
++            return []
++
++        def is_value(value, accept_promise=True):
++            return isinstance(value, (str, Promise) if accept_promise else str) or not is_iterable(value)
++
++        if is_value(self.choices, accept_promise=False):
++            return [
++                checks.Error(
++                    "'choices' must be an iterable (e.g., a list or tuple).",
++                    obj=self,
++                    id='fields.E004',
++                )
++            ]
++
++        # Collect all choice values for max_length validation
++        choice_values = []
++        
++        # Expect [group_name, [value, display]]
++        for choices_group in self.choices:
++            try:
++                group_name, group_choices = choices_group
++            except (TypeError, ValueError):
++                # Containing non-pairs
++                break
++            try:
++                if not all(
++                    is_value(value) and is_value(human_name)
++                    for value, human_name in group_choices
++                ):
++                    break
++                # Collect choice values from grouped choices
++                for value, human_name in group_choices:
++                    if isinstance(value, str):
++                        choice_values.append(value)
++            except (TypeError, ValueError):
++                # No groups, choices in the form [value, display]
++                value, human_name = group_name, group_choices
++                if not is_value(value) or not is_value(human_name):
++                    break
++                # Collect choice value from simple choices
++                if isinstance(value, str):
++                    choice_values.append(value)
++
++            # Special case: choices=['ab']
++            if isinstance(choices_group, str):
++                break
++        else:
++            # Validation passed, now check max_length vs choice values
++            errors = []
++            if hasattr(self, 'max_length') and self.max_length is not None and choice_values:
++                max_choice_length = max(len(str(value)) for value in choice_values)
++                if max_choice_length > self.max_length:
++                    errors.append(
++                        checks.Error(
++                            "'max_length' is too small to fit the longest choice "
++                            "value (%d characters)." % max_choice_length,
++                            hint="Increase 'max_length' to at least %d." % max_choice_length,
++                            obj=self,
++                            id='fields.E009',
++                        )
++                    )
++            return errors
++
++        return [
++            checks.Error(
++                "'choices' must be an iterable containing "
++                "(actual value, human readable name) tuples.",
++                obj=self,
++                id='fields.E005',
++            )
++        ]
+diff --git a/test_max_length_choices.py b/test_max_length_choices.py
+new file mode 100644
+index 0000000000..579024ed55
+--- /dev/null
++++ b/test_max_length_choices.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++# Simple test to reproduce the issue
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import checks
++
++# Test case: CharField with max_length=5 but choices containing longer values
++class TestModel(models.Model):
++    # This should trigger an error - max_length=5 but 'very_long_choice' is 16 chars
++    status = models.CharField(
++        max_length=5,
++        choices=[
++            ('short', 'Short Choice'),
++            ('very_long_choice', 'Very Long Choice'),
++        ]
++    )
++    
++    class Meta:
++        app_label = 'test'
++
++# Run system checks
++print("Running system checks...")
++errors = checks.run_checks()
++print(f"Found {len(errors)} errors:")
++for error in errors:
++    print(f"  {error}")
++
++# Test the field directly
++field = TestModel._meta.get_field('status')
++field_errors = field.check()
++print(f"\nField-specific checks found {len(field_errors)} errors:")
++for error in field_errors:
++    print(f"  {error}")

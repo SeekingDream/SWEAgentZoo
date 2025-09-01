@@ -1,0 +1,259 @@
+diff --git a/django/core/checks/translation.py b/django/core/checks/translation.py
+index 138ed07ff8..8e5dd98064 100644
+--- a/django/core/checks/translation.py
++++ b/django/core/checks/translation.py
+@@ -56,6 +56,15 @@ def check_setting_languages_bidi(app_configs, **kwargs):
+ def check_language_settings_consistent(app_configs, **kwargs):
+     """Error if language settings are not consistent with each other."""
+     available_tags = {i for i, _ in settings.LANGUAGES} | {'en-us'}
+-    if settings.LANGUAGE_CODE not in available_tags:
+-        return [E004]
+-    return []
++    
++    # Check if exact language code is available
++    if settings.LANGUAGE_CODE in available_tags:
++        return []
++    
++    # Check if base language is available (fallback behavior)
++    base_language = settings.LANGUAGE_CODE.split('-')[0]
++    if base_language in available_tags:
++        return []
++    
++    # Neither exact match nor base language found
++    return [E004]
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..122fda7478
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python
++"""
++Final verification that the PR issue is resolved.
++This test reproduces the exact scenario described in the PR.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.checks.translation import check_language_settings_consistent
++
++print("=== FINAL VERIFICATION OF PR FIX ===")
++print()
++
++# Test 1: The exact scenario from the PR description
++print("1. Testing the exact PR scenario:")
++print("   LANGUAGE_CODE = 'de-at' with base language 'de' available")
++
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='de-at',  # Austrian German (the exact case from PR)
++    LANGUAGES=[
++        ('de', 'German'),   # Base language available
++        ('en', 'English'),
++        ('fr', 'French'),
++    ],
++    USE_I18N=True,
++)
++
++django.setup()
++
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"   FAIL FAILED: {errors[0].msg} (ID: {errors[0].id})")
++    sys.exit(1)
++else:
++    print("   PASS SUCCESS: No translation.E004 error raised")
++
++# Test 2: Verify es-ar still works (mentioned in PR as working)
++print()
++print("2. Testing es-ar (mentioned in PR as working):")
++settings.LANGUAGE_CODE = 'es-ar'
++settings.LANGUAGES = [('es', 'Spanish'), ('en', 'English')]
++
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"   FAIL FAILED: {errors[0].msg} (ID: {errors[0].id})")
++    sys.exit(1)
++else:
++    print("   PASS SUCCESS: No translation.E004 error raised")
++
++# Test 3: Ensure we still catch real errors
++print()
++print("3. Testing that real errors are still caught:")
++print("   LANGUAGE_CODE = 'xx-yy' with no base language available")
++settings.LANGUAGE_CODE = 'xx-yy'
++settings.LANGUAGES = [('de', 'German'), ('en', 'English')]
++
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"   PASS SUCCESS: Correctly raised {errors[0].id}")
++else:
++    print("   FAIL FAILED: Should have raised translation.E004")
++    sys.exit(1)
++
++print()
++print("=== ALL TESTS PASSED ===")
++print("The PR issue has been successfully resolved!")
++print()
++print("Summary of the fix:")
++print("- Sublanguages (e.g., 'de-at') now fall back to base languages (e.g., 'de')")
++print("- This matches Django's documented behavior for translation fallback")
++print("- Existing error detection for truly missing languages is preserved")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..0da6879ed9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.checks.translation import check_language_settings_consistent
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='de-at',  # Austrian German sublanguage
++    LANGUAGES=[
++        ('de', 'German'),   # Base language available
++        ('en', 'English'),
++    ],
++    USE_I18N=True,
++)
++
++django.setup()
++
++# Test the current behavior
++print("Testing LANGUAGE_CODE='de-at' with base language 'de' available:")
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++else:
++    print("SUCCESS: No errors found")
++
++# Test with exact match (should work)
++print("\nTesting LANGUAGE_CODE='de' with exact match:")
++settings.LANGUAGE_CODE = 'de'
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++else:
++    print("SUCCESS: No errors found")
++
++# Test with no base language available (should fail)
++print("\nTesting LANGUAGE_CODE='fr-ca' with no base language available:")
++settings.LANGUAGE_CODE = 'fr-ca'
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++else:
++    print("SUCCESS: No errors found")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..491ddf3e1e
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.checks.translation import check_language_settings_consistent
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    LANGUAGE_CODE='ca-ES-valencia',  # Multi-part language code
++    LANGUAGES=[
++        ('ca', 'Catalan'),   # Base language available
++        ('en', 'English'),
++    ],
++    USE_I18N=True,
++)
++
++django.setup()
++
++# Test multi-part language code with base available
++print("Testing LANGUAGE_CODE='ca-ES-valencia' with base language 'ca' available:")
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++else:
++    print("SUCCESS: No errors found")
++
++# Test with zh-Hans where base is available
++print("\nTesting LANGUAGE_CODE='zh-Hans' with base language 'zh' available:")
++settings.LANGUAGE_CODE = 'zh-Hans'
++settings.LANGUAGES = [('zh', 'Chinese'), ('en', 'English')]
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++else:
++    print("SUCCESS: No errors found")
++
++# Test with no hyphen (should work as exact match)
++print("\nTesting LANGUAGE_CODE='en' with exact match:")
++settings.LANGUAGE_CODE = 'en'
++settings.LANGUAGES = [('en', 'English'), ('de', 'German')]
++errors = check_language_settings_consistent(None)
++if errors:
++    print(f"ERROR: {errors[0].msg} (ID: {errors[0].id})")
++else:
++    print("SUCCESS: No errors found")
+diff --git a/test_sublanguage_fallback.py b/test_sublanguage_fallback.py
+new file mode 100644
+index 0000000000..d4cf26cc48
+--- /dev/null
++++ b/test_sublanguage_fallback.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.test import SimpleTestCase
++from django.core.checks.translation import check_language_settings_consistent
++
++class SubLanguageFallbackTest(SimpleTestCase):
++    
++    def test_sublanguage_fallback_to_base_language(self):
++        """Test that sublanguages fall back to base language when available."""
++        # Test case from the PR: de-at should fall back to de
++        with self.settings(LANGUAGE_CODE='de-at', LANGUAGES=[('de', 'German'), ('en', 'English')]):
++            errors = check_language_settings_consistent(None)
++            self.assertEqual(errors, [])
++    
++    def test_multilevel_sublanguage_fallback(self):
++        """Test that multi-level sublanguages fall back to base language."""
++        with self.settings(LANGUAGE_CODE='ca-ES-valencia', LANGUAGES=[('ca', 'Catalan'), ('en', 'English')]):
++            errors = check_language_settings_consistent(None)
++            self.assertEqual(errors, [])
++    
++    def test_no_fallback_when_base_unavailable(self):
++        """Test that error is raised when neither exact match nor base language is available."""
++        with self.settings(LANGUAGE_CODE='fr-ca', LANGUAGES=[('de', 'German'), ('en', 'English')]):
++            errors = check_language_settings_consistent(None)
++            self.assertEqual(len(errors), 1)
++            self.assertEqual(errors[0].id, 'translation.E004')
++    
++    def test_exact_match_still_works(self):
++        """Test that exact matches still work as before."""
++        with self.settings(LANGUAGE_CODE='de-at', LANGUAGES=[('de-at', 'Austrian German'), ('en', 'English')]):
++            errors = check_language_settings_consistent(None)
++            self.assertEqual(errors, [])
++
++if __name__ == '__main__':
++    # Configure Django for standalone test
++    from django.conf import settings
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        SECRET_KEY='test-key-for-testing'
++    )
++    django.setup()
++    
++    import unittest
++    unittest.main()

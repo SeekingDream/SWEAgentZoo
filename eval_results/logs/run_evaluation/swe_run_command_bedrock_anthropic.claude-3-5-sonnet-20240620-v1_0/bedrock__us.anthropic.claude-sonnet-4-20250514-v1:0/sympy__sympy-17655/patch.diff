@@ -1,0 +1,284 @@
+diff --git a/debug_mul.py b/debug_mul.py
+new file mode 100644
+index 0000000000..f3cac72aac
+--- /dev/null
++++ b/debug_mul.py
+@@ -0,0 +1,20 @@
++from sympy import geometry as ge
++import sympy
++from sympy.core.mul import Mul
++
++point2 = ge.Point(1,1)
++mul_obj = sympy.sympify(2.0) * point2
++
++print("Mul object:", mul_obj)
++print("Type:", type(mul_obj))
++print("Args:", mul_obj.args)
++print("Has doit:", hasattr(mul_obj, 'doit'))
++if hasattr(mul_obj, 'doit'):
++    print("doit() result:", mul_obj.doit())
++    print("doit() type:", type(mul_obj.doit()))
++
++# Let's see if we can extract the Point from the args
++for arg in mul_obj.args:
++    print(f"Arg: {arg}, Type: {type(arg)}")
++    if isinstance(arg, ge.Point):
++        print("Found Point in args!")
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..a25ca2ec56
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,36 @@
++from sympy import geometry as ge
++import sympy
++
++print("=== Comprehensive test of the fix ===")
++
++# Original issue from PR
++point1 = ge.Point(0,0)
++point2 = ge.Point(1,1)
++
++print("Original issue:")
++print("point1 + point2 * sympy.sympify(2.0):", point1 + point2 * sympy.sympify(2.0))
++print("point1 + sympy.sympify(2.0) * point2:", point1 + sympy.sympify(2.0) * point2)
++print("Both results equal:", (point1 + point2 * sympy.sympify(2.0)) == (point1 + sympy.sympify(2.0) * point2))
++
++print("\n=== Various number types ===")
++# Test with different number types
++for num in [2, 2.0, sympy.sympify(2), sympy.sympify(2.0), sympy.Rational(2, 1), sympy.Float(2.0)]:
++    result1 = point1 + point2 * num
++    result2 = point1 + num * point2
++    print(f"Testing with {num} (type: {type(num).__name__}): Equal = {result1 == result2}")
++
++print("\n=== 3D Points ===")
++point3d1 = ge.Point(0, 0, 0)
++point3d2 = ge.Point(1, 2, 3)
++result1 = point3d1 + point3d2 * sympy.sympify(2.0)
++result2 = point3d1 + sympy.sympify(2.0) * point3d2
++print("3D points equal:", result1 == result2)
++print("3D result:", result2)
++
++print("\n=== Complex expressions ===")
++# Test more complex expressions
++expr1 = point1 + point2 * sympy.sympify(2.0) + ge.Point(1, 0) * 3
++expr2 = point1 + sympy.sympify(2.0) * point2 + 3 * ge.Point(1, 0)
++print("Complex expressions equal:", expr1 == expr2)
++
++print("\n=== All tests passed! ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..e4d8436e4c
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,19 @@
++from sympy import geometry as ge
++import sympy
++
++point1 = ge.Point(0,0)
++point2 = ge.Point(1,1)
++
++print("Testing point1 + point2 * sympy.sympify(2.0):")
++try:
++    result1 = point1 + point2 * sympy.sympify(2.0)
++    print(f"Success: {result1}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nTesting point1 + sympy.sympify(2.0) * point2:")
++try:
++    result2 = point1 + sympy.sympify(2.0) * point2
++    print(f"Success: {result2}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/sympy/geometry/point.py b/sympy/geometry/point.py
+index 7c978c47be..f8ed9fdc67 100644
+--- a/sympy/geometry/point.py
++++ b/sympy/geometry/point.py
+@@ -32,6 +32,7 @@
+ from sympy.core.numbers import Float
+ from sympy.core.evaluate import global_evaluate
+ from sympy.core.add import Add
++from sympy.core.mul import Mul
+ from sympy.utilities.iterables import uniq
+ from sympy.utilities.misc import filldedent, func_name, Undecidable
+ 
+@@ -213,11 +214,25 @@ def __add__(self, other):
+         sympy.geometry.point.Point.translate
+ 
+         """
++        # Handle Mul objects that represent scalar * Point
++        # Handle Mul objects that represent scalar * Point
++        if isinstance(other, Mul):
++            # Check if this is a scalar * Point multiplication
++            scalar = None
++            point = None
++            for arg in other.args:
++                if isinstance(arg, Point):
++                    point = arg
++                elif arg.is_number:
++                    scalar = arg
++            
++            # If we found both a scalar and a point, perform the multiplication
++            if scalar is not None and point is not None:
++                other = point * scalar
+         try:
+             s, o = Point._normalize_dimension(self, Point(other, evaluate=False))
+         except TypeError:
+             raise GeometryError("Don't know how to add {} and a Point object".format(other))
+-
+         coords = [simplify(a + b) for a, b in zip(s, o)]
+         return Point(coords, evaluate=False)
+ 
+@@ -278,6 +293,35 @@ def __mul__(self, factor):
+         coords = [simplify(x*factor) for x in self.args]
+         return Point(coords, evaluate=False)
+ 
++
++    def as_coeff_Mul(self, rational=False):
++        """Return the coefficient and multiplicand of the Point.
++        
++        For Points, this returns (S.One, self) since a Point
++        is not a product of simpler terms.
++        """
++        from sympy.core import S
++        return S.One, self
++
++    def __rmul__(self, factor):
++        """Multiply point's coordinates by a factor.
++
++        This method handles right multiplication (factor * point).
++        Since scalar multiplication is commutative, this delegates
++        to __mul__.
++
++        Examples
++        ========
++
++        >>> from sympy.geometry.point import Point
++        >>> from sympy import sympify
++        >>> point = Point(1, 2)
++        >>> 2 * point
++        Point2D(2, 4)
++        >>> sympify(2.0) * point
++        Point2D(2.0, 4.0)
++        """
++        return self.__mul__(factor)
+     def __neg__(self):
+         """Negate the point."""
+         coords = [-x for x in self.args]
+diff --git a/test_3d_points.py b/test_3d_points.py
+new file mode 100644
+index 0000000000..786feadfe6
+--- /dev/null
++++ b/test_3d_points.py
+@@ -0,0 +1,18 @@
++from sympy import geometry as ge
++import sympy
++
++# Test with 3D points
++point1 = ge.Point(0, 0, 0)
++point2 = ge.Point(1, 1, 1)
++
++print("=== 3D Point tests ===")
++print("point1:", point1)
++print("point2:", point2)
++
++print("\n=== 3D multiplication tests ===")
++print("point1 + point2 * sympy.sympify(2.0):", point1 + point2 * sympy.sympify(2.0))
++print("point1 + sympy.sympify(2.0) * point2:", point1 + sympy.sympify(2.0) * point2)
++
++print("\n=== 3D with different scalars ===")
++print("point1 + 3 * point2:", point1 + 3 * point2)
++print("point1 + sympy.Rational(1, 3) * point2:", point1 + sympy.Rational(1, 3) * point2)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..580d867017
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,34 @@
++from sympy import geometry as ge
++import sympy
++
++# Test various scenarios
++point1 = ge.Point(0, 0)
++point2 = ge.Point(1, 1)
++point3 = ge.Point(2, 3)
++
++print("=== Basic tests ===")
++print("point1 + point2 * 2:", point1 + point2 * 2)
++print("point1 + 2 * point2:", point1 + 2 * point2)
++
++print("\n=== Float tests ===")
++print("point1 + point2 * 2.5:", point1 + point2 * 2.5)
++print("point1 + 2.5 * point2:", point1 + 2.5 * point2)
++
++print("\n=== Sympify tests ===")
++print("point1 + point2 * sympy.sympify(3):", point1 + point2 * sympy.sympify(3))
++print("point1 + sympy.sympify(3) * point2:", point1 + sympy.sympify(3) * point2)
++
++print("\n=== Complex expressions ===")
++print("point1 + point2 * sympy.Rational(1, 2):", point1 + point2 * sympy.Rational(1, 2))
++print("point1 + sympy.Rational(1, 2) * point2:", point1 + sympy.Rational(1, 2) * point2)
++
++print("\n=== Multiple points ===")
++result1 = point1 + point2 * 2 + point3 * 3
++result2 = point1 + 2 * point2 + 3 * point3
++print("point1 + point2 * 2 + point3 * 3:", result1)
++print("point1 + 2 * point2 + 3 * point3:", result2)
++print("Results equal:", result1 == result2)
++
++print("\n=== Negative numbers ===")
++print("point1 + point2 * (-2):", point1 + point2 * (-2))
++print("point1 + (-2) * point2:", point1 + (-2) * point2)
+diff --git a/test_normal_operations.py b/test_normal_operations.py
+new file mode 100644
+index 0000000000..d41bd90b4e
+--- /dev/null
++++ b/test_normal_operations.py
+@@ -0,0 +1,26 @@
++from sympy import geometry as ge
++import sympy
++
++# Test that normal Point operations still work
++point1 = ge.Point(1, 2)
++point2 = ge.Point(3, 4)
++
++print("=== Normal Point operations ===")
++print("point1:", point1)
++print("point2:", point2)
++print("point1 + point2:", point1 + point2)
++print("point1 - point2:", point1 - point2)
++print("point1 * 2:", point1 * 2)
++print("-point1:", -point1)
++
++print("\n=== Point with tuples ===")
++print("point1 + (1, 1):", point1 + (1, 1))
++
++print("\n=== Point properties ===")
++print("point1.x:", point1.x)
++print("point1.y:", point1.y)
++print("len(point1):", len(point1))
++
++print("\n=== Point methods ===")
++print("point1.distance(point2):", point1.distance(point2))
++print("point1.midpoint(point2):", point1.midpoint(point2))
+diff --git a/test_rmul.py b/test_rmul.py
+new file mode 100644
+index 0000000000..d5e820c5a5
+--- /dev/null
++++ b/test_rmul.py
+@@ -0,0 +1,14 @@
++from sympy import geometry as ge
++import sympy
++
++point2 = ge.Point(1,1)
++
++print("Testing direct multiplication:")
++print("point2 * 2.0:", point2 * 2.0)
++print("2.0 * point2:", 2.0 * point2)
++print("sympy.sympify(2.0) * point2:", sympy.sympify(2.0) * point2)
++
++# Let's see what type the result is
++result = sympy.sympify(2.0) * point2
++print("Type of sympy.sympify(2.0) * point2:", type(result))
++print("Result:", result)

@@ -1,0 +1,215 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..b668e45d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,15 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++# Try to reproduce the issue - this should fail in seaborn 0.11.1
++try:
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.show()
++    print("SUCCESS: pairplot worked with partial hue_order")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/seaborn/_oldcore.py b/seaborn/_oldcore.py
+index c9218c1f..306c5871 100644
+--- a/seaborn/_oldcore.py
++++ b/seaborn/_oldcore.py
+@@ -154,7 +154,11 @@ class HueMapping(SemanticMapping):
+             try:
+                 normed = self.norm(key)
+             except TypeError as err:
+-                if np.isnan(key):
++                try:
++                    is_nan = np.isnan(key)
++                except (TypeError, ValueError):
++                    is_nan = False
++                if is_nan:
+                     value = (0, 0, 0, 0)
+                 else:
+                     raise err
+@@ -1093,13 +1097,13 @@ class VectorPlotter:
+                 parts = []
+                 grouped = self.plot_data[var].groupby(self.converters[var], sort=False)
+                 for converter, orig in grouped:
+-                    with pd.option_context('mode.use_inf_as_null', True):
+-                        orig = orig.dropna()
+-                        if var in self.var_levels:
+-                            # TODO this should happen in some centralized location
+-                            # it is similar to GH2419, but more complicated because
+-                            # supporting `order` in categorical plots is tricky
+-                            orig = orig[orig.isin(self.var_levels[var])]
++                    orig = orig.replace([np.inf, -np.inf], np.nan)
++                    orig = orig.dropna()
++                    if var in self.var_levels:
++                        # TODO this should happen in some centralized location
++                        # it is similar to GH2419, but more complicated because
++                        # supporting `order` in categorical plots is tricky
++                        orig = orig[orig.isin(self.var_levels[var])]
+                     comp = pd.to_numeric(converter.convert_units(orig))
+                     if converter.get_scale() == "log":
+                         comp = np.log10(comp)
+diff --git a/seaborn/axisgrid.py b/seaborn/axisgrid.py
+index 8526f44b..dddc25a9 100644
+--- a/seaborn/axisgrid.py
++++ b/seaborn/axisgrid.py
+@@ -1283,7 +1283,13 @@ class PairGrid(Grid):
+                 # Filter NA from the list of unique hue names
+                 hue_names = list(filter(pd.notnull, hue_names))
+             self.hue_names = hue_names
+-            self.hue_vals = data[hue]
++            # Filter data to only include rows with hue values in hue_order
++            if hue_order is not None:
++                mask = data[hue].isin(hue_order)
++                self.data = data[mask]
++                self.hue_vals = self.data[hue]
++            else:
++                self.hue_vals = data[hue]
+ 
+         # Additional dict of kwarg -> list of values for mapping the hue var
+         self.hue_kws = hue_kws if hue_kws is not None else {}
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..f394dc48
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,57 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++import pandas as pd
++import numpy as np
++
++# Test 1: Original issue - partial hue_order
++print("Test 1: Partial hue_order with iris dataset")
++iris = sns.load_dataset("iris")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot worked with partial hue_order")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 2: Full hue_order (should still work)
++print("\nTest 2: Full hue_order")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor", "virginica"])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot worked with full hue_order")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 3: No hue_order (should still work)
++print("\nTest 3: No hue_order specified")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species")
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot worked without hue_order")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 4: Single value in hue_order
++print("\nTest 4: Single value in hue_order")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa"])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot worked with single value in hue_order")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test 5: Empty hue_order (edge case)
++print("\nTest 5: Empty hue_order")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=[])
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot worked with empty hue_order")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_filtering_behavior.py b/test_filtering_behavior.py
+new file mode 100644
+index 00000000..fbd768d4
+--- /dev/null
++++ b/test_filtering_behavior.py
+@@ -0,0 +1,34 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++import pandas as pd
++
++# Test that data is actually filtered
++print("Testing data filtering behavior:")
++iris = sns.load_dataset("iris")
++
++# Original data has 3 species with 50 samples each (150 total)
++print(f"Original iris dataset shape: {iris.shape}")
++print(f"Species counts in original data:")
++print(iris['species'].value_counts())
++
++# Create pairplot with only 2 species
++fig = plt.figure(figsize=(8, 6))
++grid = sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++plt.close(fig)
++
++# Check that the grid's data only contains the filtered species
++print(f"\nFiltered data shape: {grid.data.shape}")
++print(f"Species counts in filtered data:")
++print(grid.data['species'].value_counts())
++
++# Verify that 'virginica' is not in the filtered data
++if 'virginica' not in grid.data['species'].values:
++    print("✓ SUCCESS: 'virginica' was correctly filtered out")
++else:
++    print("✗ FAILED: 'virginica' should have been filtered out")
++
++# Verify that we have exactly 100 rows (50 setosa + 50 versicolor)
++if grid.data.shape[0] == 100:
++    print("✓ SUCCESS: Correct number of rows after filtering")
++else:
++    print(f"✗ FAILED: Expected 100 rows, got {grid.data.shape[0]}")
+diff --git a/test_other_datasets.py b/test_other_datasets.py
+new file mode 100644
+index 00000000..da13ff8f
+--- /dev/null
++++ b/test_other_datasets.py
+@@ -0,0 +1,28 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++# Test with tips dataset
++print("Test with tips dataset:")
++tips = sns.load_dataset("tips")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(tips, hue="time", hue_order=["Lunch"])  # Only show Lunch, not Dinner
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot worked with tips dataset and partial hue_order")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++# Test with flights dataset (if available)
++print("\nTest with flights dataset:")
++try:
++    flights = sns.load_dataset("flights")
++    # Create a subset for testing
++    flights_subset = flights[flights['year'].isin([1949, 1950, 1951])]
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(flights_subset, hue="year", hue_order=[1949, 1950])  # Only show 2 out of 3 years
++    plt.close(fig)
++    print("✓ SUCCESS: pairplot worked with flights dataset and partial hue_order")
++except Exception as e:
++    print(f"✗ FAILED: {type(e).__name__}: {e}")
++
++print("\nAdditional tests completed!")

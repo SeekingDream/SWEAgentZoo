@@ -1,0 +1,219 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..9acd5b07c1
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '.')
++
++class MockConnection:
++    class ops:
++        @staticmethod
++        def check_expression_support(expr):
++            pass
++
++class MockCompiler:
++    pass
++
++class MockQuery:
++    def __init__(self, subquery=False):
++        self.subquery = subquery
++    
++    def as_sql(self, compiler, connection):
++        sql = 'SELECT "test"."id" FROM "test"'
++        if self.subquery:
++            sql = '(%s)' % sql
++        return sql, ()
++
++try:
++    from django.db.models.expressions import Subquery
++    
++    print("Comprehensive testing of Subquery fix:")
++    
++    # Test 1: Normal case (what we fixed)
++    print("\n1. Testing normal case:")
++    mock_query = MockQuery(subquery=False)
++    q1 = Subquery(mock_query)
++    print(f"   query.subquery set to: {q1.query.subquery}")
++    
++    compiler = MockCompiler()
++    connection = MockConnection()
++    result1, _ = q1.as_sql(compiler, connection)
++    print(f"   Result: {result1}")
++    
++    # Test 2: Query that was already a subquery
++    print("\n2. Testing query that was already a subquery:")
++    mock_query2 = MockQuery(subquery=True)
++    q2 = Subquery(mock_query2)
++    print(f"   query.subquery set to: {q2.query.subquery}")
++    result2, _ = q2.as_sql(compiler, connection)
++    print(f"   Result: {result2}")
++    
++    # Test 3: Test with extra parameters
++    print("\n3. Testing with extra parameters:")
++    q3 = Subquery(MockQuery(), extra_param="test")
++    result3, _ = q3.as_sql(compiler, connection)
++    print(f"   Result: {result3}")
++    
++    # Verify all results are properly formatted
++    expected = '(SELECT "test"."id" FROM "test")'
++    all_correct = all(result == expected for result in [result1, result2, result3])
++    
++    if all_correct:
++        print("\n✓ All tests passed! Fix is working correctly.")
++    else:
++        print(f"\n✗ Some tests failed.")
++        print(f"   Expected: {expected}")
++        print(f"   Results: {[result1, result2, result3]}")
++        
++except Exception as e:
++    print(f"Error in comprehensive test: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 6f26dff0e0..9f68f496e5 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -1151,6 +1151,7 @@ class Subquery(BaseExpression, Combinable):
+         # Allow the usage of both QuerySet and sql.Query objects.
+         self.query = getattr(queryset, 'query', queryset)
+         self.extra = extra
++        self.query.subquery = True
+         super().__init__(output_field)
+ 
+     def get_source_expressions(self):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..66f62a1323
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++# Mock the necessary Django components to reproduce the issue
++class MockConnection:
++    class ops:
++        @staticmethod
++        def check_expression_support(expr):
++            pass
++
++class MockCompiler:
++    pass
++
++class MockQuery:
++    def __init__(self):
++        self.subquery = False
++    
++    def as_sql(self, compiler, connection):
++        # Simulate a basic SQL query
++        sql = 'SELECT "apps_app"."id", "apps_app"."name" FROM "apps_app"'
++        if self.subquery:
++            sql = '(%s)' % sql
++        return sql, ()
++
++class Subquery:
++    """Current implementation (with the bug)"""
++    template = '(%(subquery)s)'
++    
++    def __init__(self, queryset, output_field=None, **extra):
++        # Simulate getting query from queryset
++        self.query = MockQuery()
++        self.extra = extra
++    
++    def as_sql(self, compiler, connection, template=None, query=None, **extra_context):
++        connection.ops.check_expression_support(self)
++        template_params = {**self.extra, **extra_context}
++        query = query or self.query
++        subquery_sql, sql_params = query.as_sql(compiler, connection)
++        template_params['subquery'] = subquery_sql[1:-1]  # This is the bug!
++
++        template = template or template_params.get('template', self.template)
++        sql = template % template_params
++        return sql, sql_params
++
++# Test the issue
++print("Testing current implementation (with bug):")
++q = Subquery(None)
++compiler = MockCompiler()
++connection = MockConnection()
++
++print("Query SQL:", q.query.as_sql(compiler, connection)[0])
++print("Subquery as_sql result:", q.as_sql(compiler, connection)[0])
++
++print("\nTesting with subquery=True fix:")
++q.query.subquery = True
++print("Query SQL:", q.query.as_sql(compiler, connection)[0])
++print("Subquery as_sql result:", q.as_sql(compiler, connection)[0])
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..05cb4e457a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++import sys
++import os
++
++# Add the current directory to Python path to import Django modules
++sys.path.insert(0, '.')
++
++# Mock the necessary Django components for testing
++class MockConnection:
++    class ops:
++        @staticmethod
++        def check_expression_support(expr):
++            pass
++
++class MockCompiler:
++    pass
++
++class MockQuerySet:
++    def __init__(self):
++        from django.db.models.sql.query import Query
++        self.query = Query(model=None)
++
++# Test the fix
++try:
++    from django.db.models.expressions import Subquery
++    
++    print("Testing fixed Subquery implementation:")
++    
++    # Create a mock queryset
++    mock_qs = MockQuerySet()
++    
++    # Create Subquery instance
++    q = Subquery(mock_qs)
++    
++    # Check if subquery attribute is set
++    print(f"query.subquery is set to: {q.query.subquery}")
++    
++    # Test as_sql method
++    compiler = MockCompiler()
++    connection = MockConnection()
++    
++    # Mock the query's as_sql method to return a simple SQL
++    original_as_sql = q.query.as_sql
++    def mock_as_sql(compiler, connection):
++        sql = 'SELECT "test"."id" FROM "test"'
++        if q.query.subquery:
++            sql = '(%s)' % sql
++        return sql, ()
++    
++    q.query.as_sql = mock_as_sql
++    
++    result_sql, params = q.as_sql(compiler, connection)
++    print(f"Subquery as_sql result: {result_sql}")
++    
++    # Verify the result is correct (should have proper parentheses)
++    expected = '(SELECT "test"."id" FROM "test")'
++    if result_sql == expected:
++        print("✓ Fix works correctly!")
++    else:
++        print(f"✗ Fix failed. Expected: {expected}, Got: {result_sql}")
++        
++except Exception as e:
++    print(f"Error testing fix: {e}")
++    import traceback
++    traceback.print_exc()

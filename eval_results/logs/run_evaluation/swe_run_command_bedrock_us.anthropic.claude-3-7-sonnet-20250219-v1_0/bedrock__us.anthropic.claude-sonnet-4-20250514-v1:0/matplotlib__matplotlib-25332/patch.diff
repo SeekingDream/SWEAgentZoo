@@ -1,0 +1,202 @@
+diff --git a/lib/matplotlib/cbook.py b/lib/matplotlib/cbook.py
+index c9699b2e21..e6bb2c883e 100644
+--- a/lib/matplotlib/cbook.py
++++ b/lib/matplotlib/cbook.py
+@@ -846,6 +846,27 @@ class Grouper:
+         siblings = self._mapping.get(weakref.ref(a), [weakref.ref(a)])
+         return [x() for x in siblings]
+ 
++    def __getstate__(self):
++        """Return state for pickling, converting weak references to strong references."""
++        self.clean()  # Clean up dead references first
++        # Convert the grouping structure to a list of groups
++        groups = list(self)
++        return {"groups": groups}
++
++    def __setstate__(self, state):
++        """Restore state from pickling, converting strong references back to weak references."""
++        # Initialize empty mapping
++        self._mapping = {}
++        groups = state["groups"]
++        
++        # Rebuild the grouper by joining objects in each group
++        for group in groups:
++            if len(group) > 1:
++                # Join all objects in this group
++                first_obj = group[0]
++                for obj in group[1:]:
++                    self.join(first_obj, obj)
++
+ 
+ class GrouperView:
+     """Immutable view over a `.Grouper`."""
+diff --git a/reproduce_bug.py b/reproduce_bug.py
+new file mode 100644
+index 0000000000..a251030b27
+--- /dev/null
++++ b/reproduce_bug.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++print("Before align_labels - trying to pickle...")
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Pickling works before align_labels")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++fig.align_labels() 
++
++print("After align_labels - trying to pickle...")
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Pickling works after align_labels")
++except Exception as e:
++    print(f"ERROR: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..37024aaefc
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,69 @@
++import matplotlib.pyplot as plt
++import pickle
++
++# Test 1: Basic pickling after align_labels
++print("=== Test 1: Basic pickling ===")
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++fig.align_labels()
++
++try:
++    pickled_data = pickle.dumps(fig)
++    print("SUCCESS: Pickling works after align_labels")
++    
++    # Test unpickling
++    fig_restored = pickle.loads(pickled_data)
++    print("SUCCESS: Unpickling works")
++    
++    # Test that the alignment groups are preserved
++    print(f"Original figure has {len(fig._align_label_groups['x']._mapping)} x-groups, {len(fig._align_label_groups['y']._mapping)} y-groups")
++    print(f"Restored figure has {len(fig_restored._align_label_groups['x']._mapping)} x-groups, {len(fig_restored._align_label_groups['y']._mapping)} y-groups")
++    
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test 2: Test that grouper functionality still works after pickling
++print("\n=== Test 2: Grouper functionality ===")
++from matplotlib.cbook import Grouper
++
++class TestObj:
++    def __init__(self, name):
++        self.name = name
++    def __repr__(self):
++        return f"TestObj({self.name})"
++
++# Create grouper and join some objects
++grp = Grouper()
++a, b, c, d = [TestObj(x) for x in 'abcd']
++grp.join(a, b)
++grp.join(c, d)
++
++print("Before pickling:")
++print(f"Groups: {list(grp)}")
++print(f"a and b joined: {grp.joined(a, b)}")
++print(f"a and c joined: {grp.joined(a, c)}")
++
++# Pickle and unpickle
++try:
++    pickled_grp = pickle.dumps(grp)
++    grp_restored = pickle.loads(pickled_grp)
++    
++    print("After pickling:")
++    print(f"Groups: {list(grp_restored)}")
++    print(f"a and b joined: {grp_restored.joined(a, b)}")
++    print(f"a and c joined: {grp_restored.joined(a, c)}")
++    print("SUCCESS: Grouper pickling works correctly")
++    
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..29ed1366f6
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,54 @@
++import matplotlib.pyplot as plt
++import pickle
++
++print("=== Final Test: Complete workflow ===")
++
++# Create figure with subplots
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++# Align labels
++fig.align_labels()
++print("SUCCESS: align_labels() called")
++
++# Pickle the figure
++try:
++    pickled_data = pickle.dumps(fig)
++    print("SUCCESS: Figure pickled after align_labels()")
++except Exception as e:
++    print(f"ERROR during pickling: {e}")
++    exit(1)
++
++# Unpickle the figure
++try:
++    fig_restored = pickle.loads(pickled_data)
++    print("SUCCESS: Figure unpickled")
++except Exception as e:
++    print(f"ERROR during unpickling: {e}")
++    exit(1)
++
++# Test that we can call align_labels again on the restored figure
++try:
++    fig_restored.align_labels()
++    print("SUCCESS: align_labels() works on restored figure")
++except Exception as e:
++    print(f"ERROR calling align_labels on restored figure: {e}")
++    exit(1)
++
++# Test that we can pickle the restored figure again
++try:
++    pickle.dumps(fig_restored)
++    print("SUCCESS: Restored figure can be pickled again")
++except Exception as e:
++    print(f"ERROR pickling restored figure: {e}")
++    exit(1)
++
++print("=== All tests passed! ===")

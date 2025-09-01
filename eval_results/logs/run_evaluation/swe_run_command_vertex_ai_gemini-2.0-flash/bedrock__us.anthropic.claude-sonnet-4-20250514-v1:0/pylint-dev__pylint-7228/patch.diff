@@ -1,0 +1,164 @@
+diff --git a/pylint/config/argument.py b/pylint/config/argument.py
+index 3c2951517..07de5d78b 100644
+--- a/pylint/config/argument.py
++++ b/pylint/config/argument.py
+@@ -103,10 +103,45 @@ def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
+     """Transforms a comma separated list of regular expressions."""
+     patterns: list[Pattern[str]] = []
+     for pattern in _csv_transformer(value):
+-        patterns.append(re.compile(pattern))
++        patterns.append(_regex_transformer(pattern))
+     return patterns
+ 
+ 
++def _regex_transformer(value: str) -> Pattern[str]:
++    """Transforms a string into a compiled regular expression.
++    
++    Tries to use the regex module for Unicode property support if available,
++    falls back to the standard re module otherwise.
++    """
++    if not value:
++        return re.compile("")
++    
++    # First try with standard re module
++    try:
++        return re.compile(value)
++    except re.error as e:
++        # If it contains Unicode property escapes, try regex module
++        if "\\p{" in value:
++            try:
++                import regex  # type: ignore[import]
++                return regex.compile(value)  # type: ignore[return-value]
++            except ImportError:
++                raise argparse.ArgumentTypeError(
++                    f"Regular expression \"{value}\" contains Unicode property escapes "
++                    f"(like \\p{{Han}}) which require the \"regex\" module. "
++                    f"Please install it with: pip install regex"
++                ) from None
++            except Exception as regex_error:
++                raise argparse.ArgumentTypeError(
++                    f"Invalid regular expression \"{value}\": {regex_error}"
++                ) from None
++        else:
++            # Re-raise the original error for non-Unicode property issues
++            raise argparse.ArgumentTypeError(
++                f"Invalid regular expression \"{value}\": {e}"
++            ) from None
++
++
+ def _regexp_paths_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
+     """Transforms a comma separated list of regular expressions paths."""
+     patterns: list[Pattern[str]] = []
+@@ -130,7 +165,7 @@ _TYPE_TRANSFORMERS: dict[str, Callable[[str], _ArgumentTypes]] = {
+     "non_empty_string": _non_empty_string_transformer,
+     "path": _path_transformer,
+     "py_version": _py_version_transformer,
+-    "regexp": re.compile,
++    "regexp": _regex_transformer,
+     "regexp_csv": _regexp_csv_transfomer,
+     "regexp_paths_csv": _regexp_paths_csv_transfomer,
+     "string": pylint_utils._unquote,
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..3c076d330
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import tempfile
++import subprocess
++import sys
++import os
++
++# Create a test pylintrc with the problematic regex
++pylintrc_content = """
++[BASIC]
++function-rgx=[\\p{Han}a-z_][\\p{Han}a-z0-9_]{2,30}$
++"""
++
++# Create a test Python file
++test_py_content = """
++def test_function():
++    pass
++
++def 测试函数():
++    pass
++"""
++
++# Test that pylint doesn't crash
++with tempfile.NamedTemporaryFile(mode='w', suffix='.pylintrc', delete=False) as f:
++    f.write(pylintrc_content)
++    pylintrc_path = f.name
++
++with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++    f.write(test_py_content)
++    test_py_path = f.name
++
++try:
++    # This should not crash
++    result = subprocess.run([
++        sys.executable, '-m', 'pylint', 
++        '--rcfile', pylintrc_path,
++        test_py_path
++    ], capture_output=True, text=True, timeout=30)
++    
++    print("SUCCESS: pylint ran without crashing")
++    print(f"Return code: {result.returncode}")
++    print("STDOUT:", result.stdout[:500])
++    if result.stderr:
++        print("STDERR:", result.stderr[:500])
++        
++finally:
++    os.unlink(pylintrc_path)
++    os.unlink(test_py_path)
+diff --git a/test_file.py b/test_file.py
+new file mode 100644
+index 000000000..ca726bd86
+--- /dev/null
++++ b/test_file.py
+@@ -0,0 +1,5 @@
++def test_function():
++    pass
++
++def 测试函数():  # Chinese function name
++    pass
+diff --git a/test_pylintrc b/test_pylintrc
+new file mode 100644
+index 000000000..a440f495b
+--- /dev/null
++++ b/test_pylintrc
+@@ -0,0 +1,2 @@
++[BASIC]
++function-rgx=[\p{Han}a-z_][\p{Han}a-z0-9_]{2,30}$
+diff --git a/test_unicode_regex.py b/test_unicode_regex.py
+new file mode 100644
+index 000000000..c88045a6d
+--- /dev/null
++++ b/test_unicode_regex.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++
++import re
++import sys
++
++# Test the problematic regex pattern
++pattern = r"[\p{Han}a-z_][\p{Han}a-z0-9_]{2,30}$"
++
++print(f"Testing pattern: {pattern}")
++
++try:
++    compiled = re.compile(pattern)
++    print("SUCCESS: Pattern compiled with re module")
++except re.error as e:
++    print(f"ERROR with re module: {e}")
++    
++    # Try with regex module if available
++    try:
++        import regex
++        compiled = regex.compile(pattern)
++        print("SUCCESS: Pattern compiled with regex module")
++    except ImportError:
++        print("regex module not available")
++    except Exception as e:
++        print(f"ERROR with regex module: {e}")

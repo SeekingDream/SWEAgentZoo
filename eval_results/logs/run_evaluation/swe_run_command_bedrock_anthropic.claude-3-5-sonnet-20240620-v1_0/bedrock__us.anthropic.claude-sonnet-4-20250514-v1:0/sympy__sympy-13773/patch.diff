@@ -1,0 +1,230 @@
+diff --git a/sympy/matrices/common.py b/sympy/matrices/common.py
+index 379a2917aa..ec55f5403c 100644
+--- a/sympy/matrices/common.py
++++ b/sympy/matrices/common.py
+@@ -1973,6 +1973,10 @@ def __div__(self, other):
+ 
+     @call_highest_priority('__rmatmul__')
+     def __matmul__(self, other):
++        # Matrix multiplication should only work with matrix-like objects
++        if not (getattr(other, 'is_Matrix', False) or 
++                (hasattr(other, 'shape') and len(other.shape) == 2)):
++            raise ValueError("Scalar operands are not allowed, use '*' instead")
+         return self.__mul__(other)
+ 
+     @call_highest_priority('__rmul__')
+@@ -2062,12 +2066,12 @@ def __pow__(self, num):
+         except AttributeError:
+             raise TypeError("Don't know how to raise {} to {}".format(self.__class__, num))
+ 
+-    @call_highest_priority('__add__')
+-    def __radd__(self, other):
+-        return self + other
+-
+     @call_highest_priority('__matmul__')
+     def __rmatmul__(self, other):
++        # Matrix multiplication should only work with matrix-like objects
++        if not (getattr(other, 'is_Matrix', False) or 
++                (hasattr(other, 'shape') and len(other.shape) == 2)):
++            raise ValueError("Scalar operands are not allowed, use '*' instead")
+         return self.__rmul__(other)
+ 
+     @call_highest_priority('__mul__')
+diff --git a/test_matmul_comprehensive.py b/test_matmul_comprehensive.py
+new file mode 100644
+index 0000000000..11c579c9e5
+--- /dev/null
++++ b/test_matmul_comprehensive.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python3
++
++# Comprehensive test script for matmul fix
++import sys
++sys.path.insert(0, '.')
++
++from sympy import Matrix, symbols, I
++
++# Test cases
++A = Matrix([[1, 2], [3, 4]])
++B = Matrix([[2, 3], [1, 2]])
++C = Matrix([[1], [2]])  # Column vector
++D = Matrix([[1, 2]])    # Row vector
++
++print("=== Testing valid matrix multiplications ===")
++
++print("A @ B (2x2 @ 2x2):")
++try:
++    result = A @ B
++    print("✓ Success:", result)
++except Exception as e:
++    print("✗ Error:", e)
++
++print("\nB @ A (2x2 @ 2x2):")
++try:
++    result = B @ A
++    print("✓ Success:", result)
++except Exception as e:
++    print("✗ Error:", e)
++
++print("\nA @ C (2x2 @ 2x1):")
++try:
++    result = A @ C
++    print("✓ Success:", result)
++except Exception as e:
++    print("✗ Error:", e)
++
++print("\nD @ A (1x2 @ 2x2):")
++try:
++    result = D @ A
++    print("✓ Success:", result)
++except Exception as e:
++    print("✗ Error:", e)
++
++print("\n=== Testing invalid scalar operations (should fail) ===")
++
++print("2 @ A:")
++try:
++    result = 2 @ A
++    print("✗ ERROR: This should have failed! Result:", result)
++except Exception as e:
++    print("✓ Good! Got expected error:", e)
++
++print("\nA @ 2:")
++try:
++    result = A @ 2
++    print("✗ ERROR: This should have failed! Result:", result)
++except Exception as e:
++    print("✓ Good! Got expected error:", e)
++
++print("\n3.14 @ B:")
++try:
++    result = 3.14 @ B
++    print("✗ ERROR: This should have failed! Result:", result)
++except Exception as e:
++    print("✓ Good! Got expected error:", e)
++
++print("\nB @ I (complex number):")
++try:
++    result = B @ I
++    print("✗ ERROR: This should have failed! Result:", result)
++except Exception as e:
++    print("✓ Good! Got expected error:", e)
++
++x = symbols('x')
++print("\nB @ x (symbol):")
++try:
++    result = B @ x
++    print("✗ ERROR: This should have failed! Result:", result)
++except Exception as e:
++    print("✓ Good! Got expected error:", e)
++
++print("\n=== Testing that regular multiplication still works ===")
++
++print("2 * A:")
++try:
++    result = 2 * A
++    print("✓ Success:", result)
++except Exception as e:
++    print("✗ Error:", e)
++
++print("\nA * 2:")
++try:
++    result = A * 2
++    print("✓ Success:", result)
++except Exception as e:
++    print("✗ Error:", e)
+diff --git a/test_matmul_issue.py b/test_matmul_issue.py
+new file mode 100644
+index 0000000000..a6c0890b32
+--- /dev/null
++++ b/test_matmul_issue.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the matmul issue
++import sys
++sys.path.insert(0, '.')
++
++from sympy import Matrix
++
++# Test cases from the PR description
++A = Matrix([[1, 2], [3, 4]])
++B = Matrix([[2, 3], [1, 2]])
++
++print("Testing A @ B (should work):")
++try:
++    result = A @ B
++    print("Result:", result)
++except Exception as e:
++    print("Error:", e)
++
++print("\nTesting 2 @ B (should fail):")
++try:
++    result = 2 @ B
++    print("Result:", result)
++    print("ERROR: This should have failed!")
++except Exception as e:
++    print("Good! Got expected error:", e)
++
++print("\nTesting B @ 2 (should fail):")
++try:
++    result = B @ 2
++    print("Result:", result)
++    print("ERROR: This should have failed!")
++except Exception as e:
++    print("Good! Got expected error:", e)
+diff --git a/test_matmul_numpy_like.py b/test_matmul_numpy_like.py
+new file mode 100644
+index 0000000000..43d123241e
+--- /dev/null
++++ b/test_matmul_numpy_like.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python3
++
++# Test with numpy-like objects
++import sys
++sys.path.insert(0, '.')
++
++from sympy import Matrix
++
++# Create a simple numpy-like object
++class NumpyLike:
++    def __init__(self, data):
++        self.data = data
++        self.shape = (len(data), len(data[0]) if data else 0)
++    
++    def __getitem__(self, key):
++        return self.data[key]
++
++# Test matrix-like object
++A = Matrix([[1, 2], [3, 4]])
++numpy_like = NumpyLike([[2, 3], [1, 2]])
++
++print("Testing Matrix @ numpy-like object:")
++try:
++    # This should work since numpy_like has a shape attribute with len(shape) == 2
++    result = A @ numpy_like
++    print("✓ Success:", result)
++except Exception as e:
++    print("Result:", e)
++
++print("\nTesting numpy-like @ Matrix:")
++try:
++    result = numpy_like @ A
++    print("✓ Success:", result)
++except Exception as e:
++    print("Result:", e)
++
++# Test with 1D array-like (should fail)
++class OneDArray:
++    def __init__(self, data):
++        self.data = data
++        self.shape = (len(data),)
++
++one_d = OneDArray([1, 2, 3])
++print("\nTesting Matrix @ 1D array-like (should fail):")
++try:
++    result = A @ one_d
++    print("✗ ERROR: This should have failed! Result:", result)
++except Exception as e:
++    print("✓ Good! Got expected error:", e)

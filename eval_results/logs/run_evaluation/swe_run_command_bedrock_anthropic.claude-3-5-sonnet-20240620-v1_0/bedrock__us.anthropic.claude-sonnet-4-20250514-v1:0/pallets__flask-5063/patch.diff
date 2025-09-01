@@ -1,0 +1,299 @@
+diff --git a/comprehensive_test_app.py b/comprehensive_test_app.py
+new file mode 100644
+index 00000000..d78b4ad8
+--- /dev/null
++++ b/comprehensive_test_app.py
+@@ -0,0 +1,39 @@
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'example.com'
++
++# Create multiple blueprints with different subdomains
++api_blueprint = Blueprint('api', __name__)
++admin_blueprint = Blueprint('admin', __name__)
++blog_blueprint = Blueprint('blog', __name__)
++
++@api_blueprint.route('/users')
++def api_users():
++    return 'API Users'
++
++@api_blueprint.route('/posts')
++def api_posts():
++    return 'API Posts'
++
++@admin_blueprint.route('/dashboard')
++def admin_dashboard():
++    return 'Admin Dashboard'
++
++@blog_blueprint.route('/articles')
++def blog_articles():
++    return 'Blog Articles'
++
++@app.route('/')
++def home():
++    return 'Home'
++
++@app.route('/about')
++def about():
++    return 'About'
++
++# Register blueprints with different subdomains
++app.register_blueprint(api_blueprint, url_prefix='/api', subdomain='api')
++app.register_blueprint(admin_blueprint, subdomain='admin')
++app.register_blueprint(blog_blueprint, subdomain='blog')
+diff --git a/src/flask/cli.py b/src/flask/cli.py
+index 37a15ff2..e35ac8da 100644
+--- a/src/flask/cli.py
++++ b/src/flask/cli.py
+@@ -989,7 +989,7 @@ def shell_command() -> None:
+ @click.option(
+     "--sort",
+     "-s",
+-    type=click.Choice(("endpoint", "methods", "rule", "match")),
++    type=click.Choice(("endpoint", "methods", "rule", "match", "domain")),
+     default="endpoint",
+     help=(
+         'Method to sort routes by. "match" is the order that Flask will match '
+@@ -1010,6 +1010,15 @@ def routes_command(sort: str, all_methods: bool) -> None:
+ 
+     if sort in ("endpoint", "rule"):
+         rules = sorted(rules, key=attrgetter(sort))
++    elif sort == "domain":
++        # Sort by domain, then by endpoint as secondary sort
++        def get_domain_key(rule):
++            server_name = current_app.config.get("SERVER_NAME") or "localhost"
++            if rule.subdomain:
++                return f"{rule.subdomain}.{server_name}"
++            else:
++                return server_name
++        rules = sorted(rules, key=lambda rule: (get_domain_key(rule), rule.endpoint))
+     elif sort == "methods":
+         rules = sorted(rules, key=lambda rule: sorted(rule.methods))  # type: ignore
+ 
+@@ -1018,27 +1027,42 @@ def routes_command(sort: str, all_methods: bool) -> None:
+         for rule in rules
+     ]
+ 
+-    headers = ("Endpoint", "Methods", "Rule")
++    # Get server name for domain construction
++    server_name = current_app.config.get("SERVER_NAME") or "localhost"
++    
++    # Build domain names
++    rule_domains = []
++    for rule in rules:
++        subdomain = getattr(rule, "subdomain", "") or ""
++        if subdomain:
++            domain = f"{subdomain}.{server_name}"
++        else:
++            domain = server_name
++        rule_domains.append(domain)
++
++    headers = ("Domain", "Endpoint", "Methods", "Rule")
+     widths = (
++        max(len(domain) for domain in rule_domains),
+         max(len(rule.endpoint) for rule in rules),
+         max(len(methods) for methods in rule_methods),
+         max(len(rule.rule) for rule in rules),
+     )
+     widths = [max(len(h), w) for h, w in zip(headers, widths)]
+-    row = "{{0:<{0}}}  {{1:<{1}}}  {{2:<{2}}}".format(*widths)
++    row = "{{0:<{0}}}  {{1:<{1}}}  {{2:<{2}}}  {{3:<{3}}}".format(*widths)
+ 
+     click.echo(row.format(*headers).strip())
+     click.echo(row.format(*("-" * width for width in widths)))
+ 
+-    for rule, methods in zip(rules, rule_methods):
+-        click.echo(row.format(rule.endpoint, methods, rule.rule).rstrip())
++    for rule, methods, domain in zip(rules, rule_methods, rule_domains):
++        click.echo(row.format(domain, rule.endpoint, methods, rule.rule).rstrip())
+ 
+ 
+ cli = FlaskGroup(
+     name="flask",
+-    help="""\
++    help="""
+ A general utility script for Flask applications.
+ 
++
+ An application to load must be given with the '--app' option,
+ 'FLASK_APP' environment variable, or with a 'wsgi.py' or 'app.py' file
+ in the current directory.
+diff --git a/test_app.py b/test_app.py
+new file mode 100644
+index 00000000..eea6b773
+--- /dev/null
++++ b/test_app.py
+@@ -0,0 +1,25 @@
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'test.local'
++
++# Create blueprints with subdomains
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++test_subdomain_blueprint = Blueprint('test_subdomain_blueprint', __name__)
++
++@admin_blueprint.route('/home')
++def admin_home():
++    return 'Admin Home'
++
++@test_subdomain_blueprint.route('/home')
++def test_home():
++    return 'Test Home'
++
++@app.route('/static/<path:filename>')
++def static_file(filename):
++    return f'Static: {filename}'
++
++# Register blueprints with subdomains
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
++app.register_blueprint(test_subdomain_blueprint, url_prefix='', subdomain='test')
+diff --git a/test_app_no_server.py b/test_app_no_server.py
+new file mode 100644
+index 00000000..230aaee3
+--- /dev/null
++++ b/test_app_no_server.py
+@@ -0,0 +1,19 @@
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++# No SERVER_NAME configured
++
++# Create blueprints with subdomains
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++
++@admin_blueprint.route('/home')
++def admin_home():
++    return 'Admin Home'
++
++@app.route('/main')
++def main_route():
++    return 'Main'
++
++# Register blueprint with subdomain
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
+diff --git a/test_flask_routes.py b/test_flask_routes.py
+new file mode 100644
+index 00000000..2e826727
+--- /dev/null
++++ b/test_flask_routes.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python
++import os
++import sys
++sys.path.insert(0, 'src')
++
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'test.local'
++
++# Create blueprints with subdomains
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++test_subdomain_blueprint = Blueprint('test_subdomain_blueprint', __name__)
++
++@admin_blueprint.route('/home')
++def admin_home():
++    return 'Admin Home'
++
++@test_subdomain_blueprint.route('/home')
++def test_home():
++    return 'Test Home'
++
++@app.route('/static/<path:filename>')
++def static_file(filename):
++    return f'Static: {filename}'
++
++# Register blueprints with subdomains
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
++app.register_blueprint(test_subdomain_blueprint, url_prefix='', subdomain='test')
++
++if __name__ == '__main__':
++    # Set environment variable for Flask CLI
++    os.environ['FLASK_APP'] = __file__
++    
++    # Import and run the routes command
++    from flask.cli import routes_command
++    import click
++    
++    with app.app_context():
++        # Create a mock context for the click command
++        ctx = click.Context(routes_command)
++        ctx.obj = app
++        
++        # Call the routes command with default parameters
++        routes_command('endpoint', False)
+diff --git a/test_routes.py b/test_routes.py
+new file mode 100644
+index 00000000..be88aae1
+--- /dev/null
++++ b/test_routes.py
+@@ -0,0 +1,38 @@
++from flask import Flask
++from flask import Blueprint
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'test.local'
++
++# Create blueprints with subdomains
++admin_blueprint = Blueprint('admin_blueprint', __name__)
++test_subdomain_blueprint = Blueprint('test_subdomain_blueprint', __name__)
++
++@admin_blueprint.route('/home')
++def admin_home():
++    return 'Admin Home'
++
++@test_subdomain_blueprint.route('/home')
++def test_home():
++    return 'Test Home'
++
++@app.route('/static/<path:filename>')
++def static_file(filename):
++    return f'Static: {filename}'
++
++# Register blueprints with subdomains
++app.register_blueprint(admin_blueprint, url_prefix='', subdomain='admin')
++app.register_blueprint(test_subdomain_blueprint, url_prefix='', subdomain='test')
++
++if __name__ == '__main__':
++    with app.app_context():
++        rules = list(app.url_map.iter_rules())
++        for rule in rules:
++            print(f"Rule: {rule}")
++            print(f"  Endpoint: {rule.endpoint}")
++            print(f"  Rule: {rule.rule}")
++            print(f"  Methods: {rule.methods}")
++            print(f"  Subdomain: {getattr(rule, 'subdomain', 'N/A')}")
++            print(f"  Host: {getattr(rule, 'host', 'N/A')}")
++            print(f"  All attributes: {dir(rule)}")
++            print("---")
+diff --git a/test_server_name.py b/test_server_name.py
+new file mode 100644
+index 00000000..2b318af0
+--- /dev/null
++++ b/test_server_name.py
+@@ -0,0 +1,19 @@
++from flask import Flask
++
++app = Flask(__name__)
++app.config['SERVER_NAME'] = 'test.local'
++
++with app.app_context():
++    print(f"SERVER_NAME: {app.config.get('SERVER_NAME')}")
++    
++    # Test how to construct full domain
++    server_name = app.config.get('SERVER_NAME', 'localhost')
++    subdomain = 'admin'
++    
++    if subdomain:
++        full_domain = f"{subdomain}.{server_name}"
++    else:
++        full_domain = server_name
++        
++    print(f"Full domain for subdomain '{subdomain}': {full_domain}")
++    print(f"Full domain for no subdomain: {server_name}")

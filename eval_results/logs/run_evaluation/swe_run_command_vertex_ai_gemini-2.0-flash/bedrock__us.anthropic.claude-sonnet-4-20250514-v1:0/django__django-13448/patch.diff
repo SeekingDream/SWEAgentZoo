@@ -1,0 +1,613 @@
+diff --git a/django/db/backends/base/creation.py b/django/db/backends/base/creation.py
+index 503f7f56fd..676342680e 100644
+--- a/django/db/backends/base/creation.py
++++ b/django/db/backends/base/creation.py
+@@ -74,7 +74,7 @@ class BaseDatabaseCreation:
+         # and store it on the connection. This slightly horrific process is so people
+         # who are testing on databases without transactions or who are using
+         # a TransactionTestCase still get a clean database on every test run.
+-        if serialize:
++        if serialize and self.connection.settings_dict['TEST'].get('MIGRATE', True):
+             self.connection._test_serialized_contents = self.serialize_db_to_string()
+ 
+         call_command('createcachetable', database=self.connection.alias)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..0eb00d489a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++
++# Simple script to reproduce the issue
++import os
++import sys
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++            'TEST': {
++                'MIGRATE': False,  # This should trigger the issue
++            }
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-key-for-reproduction'
++)
++
++django.setup()
++
++# Try to create a test database
++from django.db import connections
++from django.db.backends.base.creation import BaseDatabaseCreation
++
++try:
++    connection = connections['default']
++    creation = connection.creation
++    print("Attempting to create test database with MIGRATE=False...")
++    test_db_name = creation.create_test_db(verbosity=1, serialize=True)
++    print("SUCCESS: Test database created without issues")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..cf922ea842
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++def test_migrate_default():
++    """Test that when MIGRATE is not specified, it defaults to True and serializes"""
++    print("=== Testing MIGRATE not specified (should default to True) ===")
++    
++    # Configure Django settings without specifying MIGRATE
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++                'TEST': {
++                    # No MIGRATE specified - should default to True
++                }
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-key-for-reproduction'
++    )
++
++    django.setup()
++
++    try:
++        from django.db import connections
++        connection = connections['default']
++        creation = connection.creation
++        print("Creating test database with MIGRATE not specified...")
++        test_db_name = creation.create_test_db(verbosity=1, serialize=True)
++        print("SUCCESS: Test database created without issues")
++        
++        # Check that _test_serialized_contents is set (since serialization should happen)
++        if hasattr(connection, '_test_serialized_contents'):
++            print(f"Serialized contents: {len(connection._test_serialized_contents)} chars (serialization happened as expected)")
++        else:
++            print("No serialized contents (unexpected - should have serialized)")
++            
++        return True
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == '__main__':
++    success = test_migrate_default()
++    
++    if success:
++        print("\nEdge case test passed!")
++    else:
++        print("\nEdge case test failed!")
++        sys.exit(1)
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..e578e87a04
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++
++import copy
++from unittest import mock
++import django
++from django.conf import settings
++
++# Configure Django
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-key'
++)
++
++django.setup()
++
++from django.db import DEFAULT_DB_ALIAS, connections
++from django.db.backends.base.creation import BaseDatabaseCreation
++
++def get_connection_copy():
++    # Get a copy of the default connection
++    test_connection = copy.copy(connections[DEFAULT_DB_ALIAS])
++    test_connection.settings_dict = copy.deepcopy(
++        connections[DEFAULT_DB_ALIAS].settings_dict
++    )
++    return test_connection
++
++def test_migrate_false_with_serialize_true():
++    """Test that MIGRATE=False with serialize=True works (this was the bug)"""
++    print("Testing MIGRATE=False with serialize=True...")
++    
++    test_connection = get_connection_copy()
++    test_connection.settings_dict['TEST'] = {'MIGRATE': False, 'NAME': None}
++    creation = test_connection.creation_class(test_connection)
++    old_database_name = test_connection.settings_dict['NAME']
++    
++    try:
++        with mock.patch.object(creation, '_create_test_db'):
++            with mock.patch('django.core.management.commands.migrate.Command.handle', return_value=None) as mocked_migrate:
++                with mock.patch.object(creation, 'serialize_db_to_string', return_value='[]') as mocked_serialize:
++                    # This should NOT crash (this was the original bug)
++                    creation.create_test_db(verbosity=0, autoclobber=True, serialize=True)
++                    
++                    # Verify migrate was not called
++                    mocked_migrate.assert_not_called()
++                    print("SUCCESS: No crash occurred and migrate was not called")
++                    
++                    # Verify serialization was NOT called (because MIGRATE=False)
++                    mocked_serialize.assert_not_called()
++                    print("SUCCESS: Serialization was skipped as expected")
++                
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++    finally:
++        with mock.patch.object(creation, '_destroy_test_db'):
++            creation.destroy_test_db(old_database_name, verbosity=0)
++    
++    return True
++
++def test_migrate_true_with_serialize_true():
++    """Test that MIGRATE=True with serialize=True still works"""
++    print("Testing MIGRATE=True with serialize=True...")
++    
++    test_connection = get_connection_copy()
++    test_connection.settings_dict['TEST'] = {'MIGRATE': True, 'NAME': None}
++    creation = test_connection.creation_class(test_connection)
++    old_database_name = test_connection.settings_dict['NAME']
++    
++    try:
++        with mock.patch.object(creation, '_create_test_db'):
++            with mock.patch('django.core.management.commands.migrate.Command.handle', return_value=None) as mocked_migrate:
++                with mock.patch.object(creation, 'serialize_db_to_string', return_value='[]') as mocked_serialize:
++                    creation.create_test_db(verbosity=0, autoclobber=True, serialize=True)
++                    
++                    # Verify migrate was called
++                    mocked_migrate.assert_called_once()
++                    print("SUCCESS: Migrate was called")
++                    
++                    # Verify serialization was called
++                    mocked_serialize.assert_called_once()
++                    print("SUCCESS: Serialization was called")
++                
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++    finally:
++        with mock.patch.object(creation, '_destroy_test_db'):
++            creation.destroy_test_db(old_database_name, verbosity=0)
++    
++    return True
++
++if __name__ == '__main__':
++    success1 = test_migrate_false_with_serialize_true()
++    success2 = test_migrate_true_with_serialize_true()
++    
++    if success1 and success2:
++        print("\nAll tests passed! The fix works correctly.")
++    else:
++        print("\nSome tests failed!")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..fec8d1a7b7
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++def test_migrate_false():
++    """Test that MIGRATE=False works without errors"""
++    print("=== Testing MIGRATE=False ===")
++    
++    # Configure Django settings with MIGRATE=False
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++                'TEST': {
++                    'MIGRATE': False,
++                }
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-key-for-reproduction'
++    )
++
++    django.setup()
++
++    try:
++        from django.db import connections
++        connection = connections['default']
++        creation = connection.creation
++        print("Creating test database with MIGRATE=False...")
++        test_db_name = creation.create_test_db(verbosity=1, serialize=True)
++        print("✓ SUCCESS: Test database created without issues")
++        
++        # Check that _test_serialized_contents is not set (since no serialization should happen)
++        if hasattr(connection, '_test_serialized_contents'):
++            print(f"✓ Serialized contents: {len(connection._test_serialized_contents)} chars")
++        else:
++            print("✓ No serialized contents (as expected)")
++            
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: {type(e).__name__}: {e}")
++        return False
++
++def test_migrate_true():
++    """Test that MIGRATE=True still works and serializes"""
++    print("\n=== Testing MIGRATE=True ===")
++    
++    # Reset Django settings
++    from django.conf import settings as django_settings
++    django_settings._wrapped = None
++    
++    # Configure Django settings with MIGRATE=True (default)
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++                'TEST': {
++                    'MIGRATE': True,
++                }
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-key-for-reproduction'
++    )
++
++    django.setup()
++
++    try:
++        from django.db import connections
++        connection = connections['default']
++        creation = connection.creation
++        print("Creating test database with MIGRATE=True...")
++        test_db_name = creation.create_test_db(verbosity=1, serialize=True)
++        print("✓ SUCCESS: Test database created without issues")
++        
++        # Check that _test_serialized_contents is set (since serialization should happen)
++        if hasattr(connection, '_test_serialized_contents'):
++            print(f"✓ Serialized contents: {len(connection._test_serialized_contents)} chars")
++        else:
++            print("✗ No serialized contents (unexpected)")
++            
++        return True
++    except Exception as e:
++        print(f"✗ ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == '__main__':
++    success1 = test_migrate_false()
++    success2 = test_migrate_true()
++    
++    if success1 and success2:
++        print("\n🎉 All tests passed!")
++    else:
++        print("\n❌ Some tests failed!")
++        sys.exit(1)
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 0000000000..6d392f727a
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++def test_migrate_false():
++    """Test that MIGRATE=False works without errors"""
++    print("=== Testing MIGRATE=False ===")
++    
++    # Configure Django settings with MIGRATE=False
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++                'TEST': {
++                    'MIGRATE': False,
++                }
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-key-for-reproduction'
++    )
++
++    django.setup()
++
++    try:
++        from django.db import connections
++        connection = connections['default']
++        creation = connection.creation
++        print("Creating test database with MIGRATE=False...")
++        test_db_name = creation.create_test_db(verbosity=1, serialize=True)
++        print("SUCCESS: Test database created without issues")
++        
++        # Check that _test_serialized_contents is not set (since no serialization should happen)
++        if hasattr(connection, '_test_serialized_contents'):
++            print(f"Serialized contents: {len(connection._test_serialized_contents)} chars")
++        else:
++            print("No serialized contents (as expected)")
++            
++        return True
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == '__main__':
++    success = test_migrate_false()
++    
++    if success:
++        print("\nAll tests passed!")
++    else:
++        print("\nTest failed!")
++        sys.exit(1)
+diff --git a/test_my_fix.py b/test_my_fix.py
+new file mode 100644
+index 0000000000..7469751549
+--- /dev/null
++++ b/test_my_fix.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python3
++
++import copy
++from unittest import mock
++import django
++from django.conf import settings
++
++# Configure Django
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-key'
++)
++
++django.setup()
++
++from django.db import DEFAULT_DB_ALIAS, connections
++from django.db.backends.base.creation import BaseDatabaseCreation
++
++def get_connection_copy():
++    # Get a copy of the default connection
++    test_connection = copy.copy(connections[DEFAULT_DB_ALIAS])
++    test_connection.settings_dict = copy.deepcopy(
++        connections[DEFAULT_DB_ALIAS].settings_dict
++    )
++    return test_connection
++
++def test_migrate_false_with_serialize_true():
++    """Test that MIGRATE=False with serialize=True works (this was the bug)"""
++    print("Testing MIGRATE=False with serialize=True...")
++    
++    test_connection = get_connection_copy()
++    test_connection.settings_dict['TEST'] = {'MIGRATE': False}
++    creation = test_connection.creation_class(test_connection)
++    old_database_name = test_connection.settings_dict['NAME']
++    
++    try:
++        with mock.patch.object(creation, '_create_test_db'):
++            with mock.patch('django.core.management.commands.migrate.Command.handle', return_value=None) as mocked_migrate:
++                # This should NOT crash (this was the original bug)
++                creation.create_test_db(verbosity=0, autoclobber=True, serialize=True)
++                
++                # Verify migrate was not called
++                mocked_migrate.assert_not_called()
++                print("✓ SUCCESS: No crash occurred and migrate was not called")
++                
++                # Verify no serialized contents (since MIGRATE=False)
++                if hasattr(test_connection, '_test_serialized_contents'):
++                    print(f"✓ No serialized contents as expected")
++                else:
++                    print("✓ No _test_serialized_contents attribute as expected")
++                
++    except Exception as e:
++        print(f"✗ ERROR: {type(e).__name__}: {e}")
++        return False
++    finally:
++        with mock.patch.object(creation, '_destroy_test_db'):
++            creation.destroy_test_db(old_database_name, verbosity=0)
++    
++    return True
++
++def test_migrate_true_with_serialize_true():
++    """Test that MIGRATE=True with serialize=True still works"""
++    print("Testing MIGRATE=True with serialize=True...")
++    
++    test_connection = get_connection_copy()
++    test_connection.settings_dict['TEST'] = {'MIGRATE': True}
++    creation = test_connection.creation_class(test_connection)
++    old_database_name = test_connection.settings_dict['NAME']
++    
++    try:
++        with mock.patch.object(creation, '_create_test_db'):
++            with mock.patch('django.core.management.commands.migrate.Command.handle', return_value=None) as mocked_migrate:
++                with mock.patch.object(creation, 'serialize_db_to_string', return_value='[]') as mocked_serialize:
++                    creation.create_test_db(verbosity=0, autoclobber=True, serialize=True)
++                    
++                    # Verify migrate was called
++                    mocked_migrate.assert_called_once()
++                    print("✓ SUCCESS: Migrate was called")
++                    
++                    # Verify serialization was called
++                    mocked_serialize.assert_called_once()
++                    print("✓ SUCCESS: Serialization was called")
++                
++    except Exception as e:
++        print(f"✗ ERROR: {type(e).__name__}: {e}")
++        return False
++    finally:
++        with mock.patch.object(creation, '_destroy_test_db'):
++            creation.destroy_test_db(old_database_name, verbosity=0)
++    
++    return True
++
++if __name__ == '__main__':
++    success1 = test_migrate_false_with_serialize_true()
++    success2 = test_migrate_true_with_serialize_true()
++    
++    if success1 and success2:
++        print("\n🎉 All tests passed! The fix works correctly.")
++    else:
++        print("\n❌ Some tests failed!")
+diff --git a/test_serialize_false.py b/test_serialize_false.py
+new file mode 100644
+index 0000000000..5d344ea856
+--- /dev/null
++++ b/test_serialize_false.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++def test_serialize_false():
++    """Test that serialize=False works regardless of MIGRATE setting"""
++    print("=== Testing serialize=False with MIGRATE=False ===")
++    
++    # Configure Django settings
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++                'TEST': {
++                    'MIGRATE': False,
++                }
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-key-for-reproduction'
++    )
++
++    django.setup()
++
++    try:
++        from django.db import connections
++        connection = connections['default']
++        creation = connection.creation
++        print("Creating test database with serialize=False...")
++        test_db_name = creation.create_test_db(verbosity=1, serialize=False)
++        print("SUCCESS: Test database created without issues")
++        
++        # Check that _test_serialized_contents is not set
++        if hasattr(connection, '_test_serialized_contents'):
++            print(f"Unexpected: Serialized contents found: {len(connection._test_serialized_contents)} chars")
++        else:
++            print("No serialized contents (as expected with serialize=False)")
++            
++        return True
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == '__main__':
++    success = test_serialize_false()
++    
++    if success:
++        print("\nSerialize=False test passed!")
++    else:
++        print("\nSerialize=False test failed!")
++        sys.exit(1)

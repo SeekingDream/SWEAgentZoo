@@ -1,0 +1,216 @@
+diff --git a/django/utils/http.py b/django/utils/http.py
+index 572cfb4347..6be8b1b6a2 100644
+--- a/django/utils/http.py
++++ b/django/utils/http.py
+@@ -176,10 +176,12 @@ def parse_http_date(date):
+     try:
+         year = int(m.group('year'))
+         if year < 100:
+-            if year < 70:
+-                year += 2000
+-            else:
+-                year += 1900
++            current_year = datetime.datetime.now().year
++            current_century = (current_year // 100) * 100
++            candidate_year = current_century + year
++            if candidate_year - current_year > 50:
++                candidate_year -= 100
++            year = candidate_year
+         month = MONTHS.index(m.group('mon').lower()) + 1
+         day = int(m.group('day'))
+         hour = int(m.group('hour'))
+diff --git a/test_asctime_format.py b/test_asctime_format.py
+new file mode 100644
+index 0000000000..9389055aa2
+--- /dev/null
++++ b/test_asctime_format.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.utils.http import parse_http_date
++import datetime
++
++def test_asctime_format():
++    print("Testing ASCTIME format (should be unchanged):")
++    
++    test_cases = [
++        "Sun Nov  6 08:49:37 1994",  # ASCTIME format
++        "Sun Nov  6 08:49:37 2025",
++    ]
++    
++    for date_str in test_cases:
++        try:
++            timestamp = parse_http_date(date_str)
++            parsed_date = datetime.datetime.utcfromtimestamp(timestamp)
++            print(f"{date_str} -> {parsed_date.year}")
++        except Exception as e:
++            print(f"{date_str} -> ERROR: {e}")
++
++if __name__ == "__main__":
++    test_asctime_format()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..d32467269c
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.utils.http import parse_http_date
++import datetime
++
++def test_rfc7231_compliance():
++    print("Testing RFC 7231 compliance:")
++    
++    current_year = datetime.datetime.now().year
++    print(f"Current year: {current_year}")
++    
++    # Test edge cases around the 50-year rule
++    current_2digit = current_year % 100
++    
++    test_cases = []
++    
++    # Test years that should be in the current century
++    for offset in [0, 10, 20, 30, 40, 49, 50]:
++        test_year = (current_2digit + offset) % 100
++        test_cases.append((test_year, f"Should be within 50 years (+{offset})"))
++    
++    # Test years that should be in the previous century  
++    for offset in [51, 60, 70, 80, 90, 99]:
++        test_year = (current_2digit + offset) % 100
++        test_cases.append((test_year, f"Should be in previous century (+{offset})"))
++    
++    for test_year, description in test_cases:
++        date_str = f"Sunday, 06-Nov-{test_year:02d} 08:49:37 GMT"
++        try:
++            timestamp = parse_http_date(date_str)
++            parsed_date = datetime.datetime.utcfromtimestamp(timestamp)
++            years_diff = parsed_date.year - current_year
++            print(f"{test_year:02d} -> {parsed_date.year} (diff: {years_diff:+d}) - {description}")
++        except Exception as e:
++            print(f"{test_year:02d} -> ERROR: {e}")
++
++if __name__ == "__main__":
++    test_rfc7231_compliance()
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..101cbeab3a
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.utils.http import parse_http_date
++import datetime
++
++def test_boundary_cases():
++    print("Testing boundary cases for RFC 7231 compliance:")
++    print("Current year: 2025")
++    
++    # Test the exact boundary: 50 years in the future
++    # 2025 + 50 = 2075, so year 75 should be 2075 (exactly 50 years, allowed)
++    # 2025 + 51 = 2076, so year 76 should be 1976 (more than 50 years, goes to past)
++    
++    boundary_cases = [
++        ("Sunday, 06-Nov-74 08:49:37 GMT", 2074, "49 years in future - should stay in current century"),
++        ("Sunday, 06-Nov-75 08:49:37 GMT", 2075, "50 years in future - should stay in current century"),  
++        ("Sunday, 06-Nov-76 08:49:37 GMT", 1976, "51 years in future - should go to previous century"),
++        ("Sunday, 06-Nov-77 08:49:37 GMT", 1977, "52 years in future - should go to previous century"),
++    ]
++    
++    for date_str, expected_year, description in boundary_cases:
++        try:
++            timestamp = parse_http_date(date_str)
++            parsed_date = datetime.datetime.utcfromtimestamp(timestamp)
++            status = "PASS" if parsed_date.year == expected_year else "FAIL"
++            print(f"{status} {date_str} -> {parsed_date.year} (expected {expected_year}) - {description}")
++        except Exception as e:
++            print(f"FAIL {date_str} -> ERROR: {e}")
++
++if __name__ == "__main__":
++    test_boundary_cases()
+diff --git a/test_four_digit_years.py b/test_four_digit_years.py
+new file mode 100644
+index 0000000000..fa6eafac42
+--- /dev/null
++++ b/test_four_digit_years.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.utils.http import parse_http_date
++import datetime
++
++def test_four_digit_years():
++    print("Testing four-digit years (should be unchanged):")
++    
++    test_cases = [
++        "Sun, 06 Nov 1994 08:49:37 GMT",  # RFC1123 format
++        "Sun, 06 Nov 2025 08:49:37 GMT",
++        "Sun, 06 Nov 2094 08:49:37 GMT",
++    ]
++    
++    for date_str in test_cases:
++        try:
++            timestamp = parse_http_date(date_str)
++            parsed_date = datetime.datetime.utcfromtimestamp(timestamp)
++            print(f"{date_str} -> {parsed_date.year}")
++        except Exception as e:
++            print(f"{date_str} -> ERROR: {e}")
++
++if __name__ == "__main__":
++    test_four_digit_years()
+diff --git a/test_parse_http_date.py b/test_parse_http_date.py
+new file mode 100644
+index 0000000000..7d90338817
+--- /dev/null
++++ b/test_parse_http_date.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.utils.http import parse_http_date
++import datetime
++
++def test_current_behavior():
++    print("Testing current behavior:")
++    
++    # Test cases with two-digit years
++    test_cases = [
++        "Sunday, 06-Nov-94 08:49:37 GMT",  # Should be 1994
++        "Sunday, 06-Nov-25 08:49:37 GMT",  # Should be 2025 with current logic, but might need to be 1925 depending on current year
++        "Sunday, 06-Nov-69 08:49:37 GMT",  # Should be 2069 with current logic
++        "Sunday, 06-Nov-70 08:49:37 GMT",  # Should be 1970 with current logic
++    ]
++    
++    current_year = datetime.datetime.now().year
++    print(f"Current year: {current_year}")
++    
++    for date_str in test_cases:
++        try:
++            timestamp = parse_http_date(date_str)
++            parsed_date = datetime.datetime.utcfromtimestamp(timestamp)
++            print(f"{date_str} -> {parsed_date.year}")
++        except Exception as e:
++            print(f"{date_str} -> ERROR: {e}")
++
++if __name__ == "__main__":
++    test_current_behavior()

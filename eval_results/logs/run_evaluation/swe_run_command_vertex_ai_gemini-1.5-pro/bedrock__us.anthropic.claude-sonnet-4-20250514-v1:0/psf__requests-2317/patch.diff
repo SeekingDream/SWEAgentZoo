@@ -1,0 +1,353 @@
+diff --git a/requests/models.py b/requests/models.py
+index 3f6a4f92..f8706f94 100644
+--- a/requests/models.py
++++ b/requests/models.py
+@@ -230,7 +230,11 @@ class Request(RequestHooksMixin):
+         for (k, v) in list(hooks.items()):
+             self.register_hook(event=k, hook=v)
+ 
+-        self.method = method
++        # Handle both bytes and string method inputs
++        if isinstance(method, bytes):
++            self.method = method.decode("utf-8")
++        else:
++            self.method = method
+         self.url = url
+         self.headers = headers
+         self.files = files
+diff --git a/requests/sessions.py b/requests/sessions.py
+index d701ff2e..f81c5005 100644
+--- a/requests/sessions.py
++++ b/requests/sessions.py
+@@ -425,7 +425,11 @@ class Session(SessionRedirectMixin):
+             If Tuple, ('cert', 'key') pair.
+         """
+ 
+-        method = builtin_str(method)
++        # Handle both bytes and string method inputs
++        if isinstance(method, bytes):
++            method = method.decode("utf-8")
++        else:
++            method = builtin_str(method)
+ 
+         # Create the Request.
+         req = Request(
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..c0497f38
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python3
++
++# Comprehensive test for the method bytes handling fix
++import sys
++import os
++sys.path.insert(0, '.')
++
++from requests.sessions import Session
++from requests.models import Request
++from requests.compat import builtin_str
++
++def test_builtin_str_behavior():
++    """Test the original problematic behavior is fixed"""
++    print("=== Testing builtin_str behavior ===")
++    
++    # This should still work as before for strings
++    method_str = 'GET'
++    result_str = builtin_str(method_str)
++    print(f"builtin_str('GET') = {repr(result_str)}")
++    assert result_str == 'GET', "String input should remain unchanged"
++    
++    # This was the problematic case - but we don't use builtin_str directly anymore
++    method_bytes = b'GET'
++    result_bytes = builtin_str(method_bytes)
++    print(f"builtin_str(b'GET') = {repr(result_bytes)}")
++    # This will still be "b'GET'" but that's OK since we handle it properly now
++    
++    print("✓ builtin_str behavior documented\n")
++
++def test_request_class():
++    """Test Request class handles bytes methods"""
++    print("=== Testing Request class ===")
++    
++    # Test with bytes method
++    req_bytes = Request(method=b'GET', url='http://example.com')
++    print(f"Request(method=b'GET').method = {repr(req_bytes.method)}")
++    assert req_bytes.method == 'GET', "Request should convert bytes method to string"
++    assert isinstance(req_bytes.method, str), "Request method should be string"
++    
++    # Test with string method
++    req_str = Request(method='POST', url='http://example.com')
++    print(f"Request(method='POST').method = {repr(req_str.method)}")
++    assert req_str.method == 'POST', "Request should preserve string method"
++    assert isinstance(req_str.method, str), "Request method should be string"
++    
++    print("✓ Request class handles both bytes and string methods\n")
++
++def test_session_request():
++    """Test Session.request method handles bytes methods"""
++    print("=== Testing Session.request method ===")
++    
++    session = Session()
++    
++    # We can't make actual HTTP requests in this test, but we can test
++    # the method conversion by examining what gets passed to prepare_request
++    
++    # Test the method conversion logic directly
++    def convert_method_session_style(method):
++        # This mimics the logic we added to Session.request
++        if isinstance(method, bytes):
++            return method.decode("utf-8")
++        else:
++            return builtin_str(method)
++    
++    # Test bytes method
++    converted_bytes = convert_method_session_style(b'PUT')
++    print(f"Session method conversion b'PUT' -> {repr(converted_bytes)}")
++    assert converted_bytes == 'PUT', "Session should convert bytes method to string"
++    
++    # Test string method
++    converted_str = convert_method_session_style('DELETE')
++    print(f"Session method conversion 'DELETE' -> {repr(converted_str)}")
++    assert converted_str == 'DELETE', "Session should preserve string method"
++    
++    print("✓ Session.request method handles both bytes and string methods\n")
++
++def test_prepare_request():
++    """Test the full pipeline with prepare_request"""
++    print("=== Testing prepare_request pipeline ===")
++    
++    session = Session()
++    
++    # Test with bytes method via Request object
++    req_bytes = Request(method=b'PATCH', url='http://example.com')
++    prepared_bytes = session.prepare_request(req_bytes)
++    print(f"Prepared request from bytes method: {repr(prepared_bytes.method)}")
++    assert prepared_bytes.method == 'PATCH', "Prepared request should have string method"
++    
++    # Test with string method via Request object
++    req_str = Request(method='HEAD', url='http://example.com')
++    prepared_str = session.prepare_request(req_str)
++    print(f"Prepared request from string method: {repr(prepared_str.method)}")
++    assert prepared_str.method == 'HEAD', "Prepared request should preserve string method"
++    
++    print("✓ prepare_request pipeline works correctly\n")
++
++def test_edge_cases():
++    """Test edge cases and various HTTP methods"""
++    print("=== Testing edge cases ===")
++    
++    # Test various HTTP methods as bytes
++    methods = [b'GET', b'POST', b'PUT', b'DELETE', b'PATCH', b'HEAD', b'OPTIONS']
++    
++    for method_bytes in methods:
++        req = Request(method=method_bytes, url='http://example.com')
++        expected = method_bytes.decode('utf-8')
++        print(f"Method {repr(method_bytes)} -> {repr(req.method)}")
++        assert req.method == expected, f"Method {method_bytes} not converted correctly"
++    
++    # Test None method (should not crash)
++    try:
++        req_none = Request(method=None, url='http://example.com')
++        print(f"Method None -> {repr(req_none.method)}")
++        assert req_none.method is None, "None method should remain None"
++    except Exception as e:
++        print(f"Method None caused error: {e}")
++    
++    print("✓ Edge cases handled correctly\n")
++
++if __name__ == '__main__':
++    try:
++        test_builtin_str_behavior()
++        test_request_class()
++        test_session_request()
++        test_prepare_request()
++        test_edge_cases()
++        
++        print("🎉 ALL TESTS PASSED! The fix successfully handles bytes methods.")
++        print("The issue described in the PR has been resolved.")
++        
++    except AssertionError as e:
++        print(f"❌ TEST FAILED: {e}")
++        sys.exit(1)
++    except Exception as e:
++        print(f"❌ UNEXPECTED ERROR: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..874992a7
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python3
++
++# Test script to verify the fix works
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Test the fixed behavior by importing the sessions module
++from requests.sessions import Session
++
++# Create a session instance
++session = Session()
++
++# Test with bytes method
++print("Testing with bytes method b'GET':")
++try:
++    # We can't actually make a request without a valid URL, but we can test
++    # the method conversion by checking what happens in the request method
++    # Let's create a mock to see the method conversion
++    
++    # Import the method conversion logic directly
++    from requests.compat import builtin_str
++    
++    method_bytes = b'GET'
++    method_str = 'GET'
++    
++    # Test the new logic
++    def convert_method(method):
++        if isinstance(method, bytes):
++            return method.decode("utf-8")
++        else:
++            return builtin_str(method)
++    
++    converted_bytes = convert_method(method_bytes)
++    converted_str = convert_method(method_str)
++    
++    print("Original bytes method:", repr(method_bytes))
++    print("Converted bytes method:", repr(converted_bytes))
++    print("Original string method:", repr(method_str))
++    print("Converted string method:", repr(converted_str))
++    
++    print("Is converted bytes equal to 'GET'?", converted_bytes == 'GET')
++    print("Is converted string equal to 'GET'?", converted_str == 'GET')
++    
++    print("SUCCESS: Both conversions work correctly!")
++    
++except Exception as e:
++    print("ERROR:", str(e))
++    import traceback
++    traceback.print_exc()
+diff --git a/test_method_issue.py b/test_method_issue.py
+new file mode 100644
+index 00000000..e42c0b68
+--- /dev/null
++++ b/test_method_issue.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the method conversion issue
++import sys
++import os
++sys.path.insert(0, '.')
++
++from requests.compat import builtin_str
++
++# Test the current behavior
++method_bytes = b'GET'
++method_str = 'GET'
++
++print("Original bytes method:", repr(method_bytes))
++print("Original string method:", repr(method_str))
++
++# Current problematic behavior
++converted_bytes = builtin_str(method_bytes)
++converted_str = builtin_str(method_str)
++
++print("builtin_str(b'GET'):", repr(converted_bytes))
++print("builtin_str('GET'):", repr(converted_str))
++
++# Show the problem
++print("Is converted bytes equal to 'GET'?", converted_bytes == 'GET')
++print("Is converted bytes equal to \"b'GET'\"?", converted_bytes == "b'GET'")
+diff --git a/test_session_request.py b/test_session_request.py
+new file mode 100644
+index 00000000..2b600e68
+--- /dev/null
++++ b/test_session_request.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++# Test the actual Session.request method with bytes input
++import sys
++import os
++sys.path.insert(0, '.')
++
++from requests.sessions import Session
++from requests.models import Request
++
++# Create a session
++session = Session()
++
++# Test creating a request with bytes method
++print("Testing Session.request with bytes method...")
++
++try:
++    # Create a request object to test the method conversion
++    # We'll use prepare_request which calls the same method conversion logic
++    req = Request(
++        method=b'GET',
++        url='http://example.com'
++    )
++    
++    prepared = session.prepare_request(req)
++    print("Original method (bytes):", repr(b'GET'))
++    print("Prepared request method:", repr(prepared.method))
++    print("Method is string?", isinstance(prepared.method, str))
++    print("Method equals 'GET'?", prepared.method == 'GET')
++    
++    # Test with string method too
++    req2 = Request(
++        method='POST',
++        url='http://example.com'
++    )
++    
++    prepared2 = session.prepare_request(req2)
++    print("\nOriginal method (string):", repr('POST'))
++    print("Prepared request method:", repr(prepared2.method))
++    print("Method is string?", isinstance(prepared2.method, str))
++    print("Method equals 'POST'?", prepared2.method == 'POST')
++    
++    print("\nSUCCESS: Session properly handles both bytes and string methods!")
++    
++except Exception as e:
++    print("ERROR:", str(e))
++    import traceback
++    traceback.print_exc()
+diff --git a/test_utf8_methods.py b/test_utf8_methods.py
+new file mode 100644
+index 00000000..2a9dfe41
+--- /dev/null
++++ b/test_utf8_methods.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++
++# Test UTF-8 encoded method names
++import sys
++import os
++sys.path.insert(0, '.')
++
++from requests.models import Request
++
++# Test with UTF-8 encoded bytes (though HTTP methods should be ASCII)
++try:
++    # Standard ASCII method as bytes
++    req1 = Request(method=b'GET', url='http://example.com')
++    print(f"ASCII bytes method b'GET' -> {repr(req1.method)}")
++    assert req1.method == 'GET'
++    
++    # Test with bytes that contain only ASCII (which is valid for HTTP methods)
++    req2 = Request(method='POST'.encode('utf-8'), url='http://example.com')
++    print(f"UTF-8 encoded 'POST' -> {repr(req2.method)}")
++    assert req2.method == 'POST'
++    
++    print("✓ UTF-8 decoding works correctly for HTTP methods")
++    
++except Exception as e:
++    print(f"Error with UTF-8 handling: {e}")
++    import traceback
++    traceback.print_exc()

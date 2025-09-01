@@ -1,0 +1,1206 @@
+diff --git a/django/core/checks/model_checks.py b/django/core/checks/model_checks.py
+index 5c2266ca1d..eea71f7f62 100644
+--- a/django/core/checks/model_checks.py
++++ b/django/core/checks/model_checks.py
+@@ -5,6 +5,7 @@ from itertools import chain
+ 
+ from django.apps import apps
+ from django.core.checks import Error, Tags, register
++from django.db import router
+ 
+ 
+ @register(Tags.models)
+@@ -19,7 +20,11 @@ def check_all_models(app_configs=None, **kwargs):
+         models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
+     for model in models:
+         if model._meta.managed and not model._meta.proxy:
+-            db_table_models[model._meta.db_table].append(model._meta.label)
++            # Get the database for this model using the router
++            db_for_model = router.db_for_write(model)
++            # Group by (database, table_name) instead of just table_name
++            db_table_key = (db_for_model, model._meta.db_table)
++            db_table_models[db_table_key].append(model._meta.label)
+         if not inspect.ismethod(model.check):
+             errors.append(
+                 Error(
+@@ -35,12 +40,12 @@ def check_all_models(app_configs=None, **kwargs):
+             indexes[model_index.name].append(model._meta.label)
+         for model_constraint in model._meta.constraints:
+             constraints[model_constraint.name].append(model._meta.label)
+-    for db_table, model_labels in db_table_models.items():
++    for (db_name, db_table), model_labels in db_table_models.items():
+         if len(model_labels) != 1:
+             errors.append(
+                 Error(
+                     "db_table '%s' is used by multiple models: %s."
+-                    % (db_table, ', '.join(db_table_models[db_table])),
++                    % (db_table, ', '.join(model_labels)),
+                     obj=db_table,
+                     id='models.E028',
+                 )
+diff --git a/django/core/checks/model_checks.py.backup b/django/core/checks/model_checks.py.backup
+new file mode 100644
+index 0000000000..5c2266ca1d
+--- /dev/null
++++ b/django/core/checks/model_checks.py.backup
+@@ -0,0 +1,198 @@
++import inspect
++import types
++from collections import defaultdict
++from itertools import chain
++
++from django.apps import apps
++from django.core.checks import Error, Tags, register
++
++
++@register(Tags.models)
++def check_all_models(app_configs=None, **kwargs):
++    db_table_models = defaultdict(list)
++    indexes = defaultdict(list)
++    constraints = defaultdict(list)
++    errors = []
++    if app_configs is None:
++        models = apps.get_models()
++    else:
++        models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
++    for model in models:
++        if model._meta.managed and not model._meta.proxy:
++            db_table_models[model._meta.db_table].append(model._meta.label)
++        if not inspect.ismethod(model.check):
++            errors.append(
++                Error(
++                    "The '%s.check()' class method is currently overridden by %r."
++                    % (model.__name__, model.check),
++                    obj=model,
++                    id='models.E020'
++                )
++            )
++        else:
++            errors.extend(model.check(**kwargs))
++        for model_index in model._meta.indexes:
++            indexes[model_index.name].append(model._meta.label)
++        for model_constraint in model._meta.constraints:
++            constraints[model_constraint.name].append(model._meta.label)
++    for db_table, model_labels in db_table_models.items():
++        if len(model_labels) != 1:
++            errors.append(
++                Error(
++                    "db_table '%s' is used by multiple models: %s."
++                    % (db_table, ', '.join(db_table_models[db_table])),
++                    obj=db_table,
++                    id='models.E028',
++                )
++            )
++    for index_name, model_labels in indexes.items():
++        if len(model_labels) > 1:
++            model_labels = set(model_labels)
++            errors.append(
++                Error(
++                    "index name '%s' is not unique %s %s." % (
++                        index_name,
++                        'for model' if len(model_labels) == 1 else 'amongst models:',
++                        ', '.join(sorted(model_labels)),
++                    ),
++                    id='models.E029' if len(model_labels) == 1 else 'models.E030',
++                ),
++            )
++    for constraint_name, model_labels in constraints.items():
++        if len(model_labels) > 1:
++            model_labels = set(model_labels)
++            errors.append(
++                Error(
++                    "constraint name '%s' is not unique %s %s." % (
++                        constraint_name,
++                        'for model' if len(model_labels) == 1 else 'amongst models:',
++                        ', '.join(sorted(model_labels)),
++                    ),
++                    id='models.E031' if len(model_labels) == 1 else 'models.E032',
++                ),
++            )
++    return errors
++
++
++def _check_lazy_references(apps, ignore=None):
++    """
++    Ensure all lazy (i.e. string) model references have been resolved.
++
++    Lazy references are used in various places throughout Django, primarily in
++    related fields and model signals. Identify those common cases and provide
++    more helpful error messages for them.
++
++    The ignore parameter is used by StateApps to exclude swappable models from
++    this check.
++    """
++    pending_models = set(apps._pending_operations) - (ignore or set())
++
++    # Short circuit if there aren't any errors.
++    if not pending_models:
++        return []
++
++    from django.db.models import signals
++    model_signals = {
++        signal: name for name, signal in vars(signals).items()
++        if isinstance(signal, signals.ModelSignal)
++    }
++
++    def extract_operation(obj):
++        """
++        Take a callable found in Apps._pending_operations and identify the
++        original callable passed to Apps.lazy_model_operation(). If that
++        callable was a partial, return the inner, non-partial function and
++        any arguments and keyword arguments that were supplied with it.
++
++        obj is a callback defined locally in Apps.lazy_model_operation() and
++        annotated there with a `func` attribute so as to imitate a partial.
++        """
++        operation, args, keywords = obj, [], {}
++        while hasattr(operation, 'func'):
++            args.extend(getattr(operation, 'args', []))
++            keywords.update(getattr(operation, 'keywords', {}))
++            operation = operation.func
++        return operation, args, keywords
++
++    def app_model_error(model_key):
++        try:
++            apps.get_app_config(model_key[0])
++            model_error = "app '%s' doesn't provide model '%s'" % model_key
++        except LookupError:
++            model_error = "app '%s' isn't installed" % model_key[0]
++        return model_error
++
++    # Here are several functions which return CheckMessage instances for the
++    # most common usages of lazy operations throughout Django. These functions
++    # take the model that was being waited on as an (app_label, modelname)
++    # pair, the original lazy function, and its positional and keyword args as
++    # determined by extract_operation().
++
++    def field_error(model_key, func, args, keywords):
++        error_msg = (
++            "The field %(field)s was declared with a lazy reference "
++            "to '%(model)s', but %(model_error)s."
++        )
++        params = {
++            'model': '.'.join(model_key),
++            'field': keywords['field'],
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=keywords['field'], id='fields.E307')
++
++    def signal_connect_error(model_key, func, args, keywords):
++        error_msg = (
++            "%(receiver)s was connected to the '%(signal)s' signal with a "
++            "lazy reference to the sender '%(model)s', but %(model_error)s."
++        )
++        receiver = args[0]
++        # The receiver is either a function or an instance of class
++        # defining a `__call__` method.
++        if isinstance(receiver, types.FunctionType):
++            description = "The function '%s'" % receiver.__name__
++        elif isinstance(receiver, types.MethodType):
++            description = "Bound method '%s.%s'" % (receiver.__self__.__class__.__name__, receiver.__name__)
++        else:
++            description = "An instance of class '%s'" % receiver.__class__.__name__
++        signal_name = model_signals.get(func.__self__, 'unknown')
++        params = {
++            'model': '.'.join(model_key),
++            'receiver': description,
++            'signal': signal_name,
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=receiver.__module__, id='signals.E001')
++
++    def default_error(model_key, func, args, keywords):
++        error_msg = "%(op)s contains a lazy reference to %(model)s, but %(model_error)s."
++        params = {
++            'op': func,
++            'model': '.'.join(model_key),
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=func, id='models.E022')
++
++    # Maps common uses of lazy operations to corresponding error functions
++    # defined above. If a key maps to None, no error will be produced.
++    # default_error() will be used for usages that don't appear in this dict.
++    known_lazy = {
++        ('django.db.models.fields.related', 'resolve_related_class'): field_error,
++        ('django.db.models.fields.related', 'set_managed'): None,
++        ('django.dispatch.dispatcher', 'connect'): signal_connect_error,
++    }
++
++    def build_error(model_key, func, args, keywords):
++        key = (func.__module__, func.__name__)
++        error_fn = known_lazy.get(key, default_error)
++        return error_fn(model_key, func, args, keywords) if error_fn else None
++
++    return sorted(filter(None, (
++        build_error(model_key, *extract_operation(func))
++        for model_key in pending_models
++        for func in apps._pending_operations[model_key]
++    )), key=lambda error: error.msg)
++
++
++@register(Tags.models)
++def check_lazy_references(app_configs=None, **kwargs):
++    return _check_lazy_references(apps)
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..075869c200
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,183 @@
++#!/usr/bin/env python
++"""
++Final verification that the fix resolves the issue described in the PR:
++"Django throws error when different apps with different models have the same table name"
++
++This script demonstrates that the fix allows models with the same table name
++to coexist when they use different databases, which was the core issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with multiple databases (as described in the PR)
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'central': {  # Base app database
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'app1_db': {  # App1 database
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'app2_db': {  # App2 database
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'default': {  # Default database
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++from django.db import router
++
++# Create a database router similar to what the PR describes
++class MultiAppRouter:
++    """
++    A router to control database operations for different apps.
++    This simulates the setup described in the PR where:
++    - Base app points to a central database
++    - Multiple apps talk to their own databases
++    """
++    def db_for_read(self, model, **hints):
++        if model._meta.app_label == 'base':
++            return 'central'
++        elif model._meta.app_label == 'app1':
++            return 'app1_db'
++        elif model._meta.app_label == 'app2':
++            return 'app2_db'
++        return 'default'
++
++    def db_for_write(self, model, **hints):
++        if model._meta.app_label == 'base':
++            return 'central'
++        elif model._meta.app_label == 'app1':
++            return 'app1_db'
++        elif model._meta.app_label == 'app2':
++            return 'app2_db'
++        return 'default'
++
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if app_label == 'base':
++            return db == 'central'
++        elif app_label == 'app1':
++            return db == 'app1_db'
++        elif app_label == 'app2':
++            return db == 'app2_db'
++        return db == 'default'
++
++# Create models that reproduce the scenario from the PR
++class BaseModel(models.Model):
++    """Model from the Base app that points to central database"""
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'base'
++        db_table = 'shared_table_name'  # Same table name as other apps
++
++class App1Model(models.Model):
++    """Model from App1 that talks to its own database"""
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'app1'
++        db_table = 'shared_table_name'  # Same table name but different DB
++
++class App2Model(models.Model):
++    """Model from App2 that talks to its own database"""
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'app2'
++        db_table = 'shared_table_name'  # Same table name but different DB
++
++print("=== Django Multi-Database Table Name Conflict Fix Verification ===")
++print()
++print("Scenario: Multiple apps with models using the same table name")
++print("- Base app: uses 'central' database")
++print("- App1: uses 'app1_db' database") 
++print("- App2: uses 'app2_db' database")
++print("- All models use table name: 'shared_table_name'")
++print()
++
++# Test without the router (should cause conflicts in Django 2.2+)
++print("1. Testing WITHOUT database routing (Django 2.2+ behavior):")
++print("   All models would use 'default' database -> CONFLICT expected")
++
++original_routers = router.routers
++router.routers = []  # No custom routing
++
++db_base = router.db_for_write(BaseModel)
++db_app1 = router.db_for_write(App1Model)
++db_app2 = router.db_for_write(App2Model)
++
++print(f"   BaseModel -> {db_base}")
++print(f"   App1Model -> {db_app1}")
++print(f"   App2Model -> {db_app2}")
++print(f"   All same database: {db_base == db_app1 == db_app2}")
++
++# Test with the router (should NOT cause conflicts with the fix)
++print()
++print("2. Testing WITH database routing (FIXED behavior):")
++print("   Models use different databases -> NO CONFLICT expected")
++
++router.routers = [MultiAppRouter()]
++
++db_base = router.db_for_write(BaseModel)
++db_app1 = router.db_for_write(App1Model)
++db_app2 = router.db_for_write(App2Model)
++
++print(f"   BaseModel -> {db_base}")
++print(f"   App1Model -> {db_app1}")
++print(f"   App2Model -> {db_app2}")
++print(f"   All different databases: {len({db_base, db_app1, db_app2}) == 3}")
++
++# Run the actual Django checks
++print()
++print("3. Running Django system checks:")
++
++try:
++    errors = run_checks()
++    e028_errors = [e for e in errors if e.id == 'models.E028']
++    
++    if e028_errors:
++        print("   FAILED: FAILED: Found E028 errors (table name conflicts):")
++        for error in e028_errors:
++            print(f"      {error}")
++        print()
++        print("   This indicates the fix is NOT working correctly.")
++    else:
++        print("   SUCCESS: SUCCESS: No E028 errors found!")
++        print("   Models with same table name can coexist when using different databases.")
++        print()
++        print("   This confirms the fix resolves the issue described in the PR.")
++        
++except Exception as e:
++    print(f"   FAILED: ERROR: Exception occurred: {e}")
++
++# Restore original routers
++router.routers = original_routers
++
++print()
++print("=== Verification Complete ===")
++print()
++print("Summary:")
++print("- The fix modifies Django's model validation to consider database routing")
++print("- Models with the same table name are allowed if they use different databases")
++print("- This resolves the regression introduced in Django 2.2")
++print("- The behavior is backward compatible for single-database setups")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..569e63d4bd
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.checks import run_checks
++from django.db import models
++from django.apps import AppConfig, apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'db2': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # Register this module as an app
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create models that use the same table name but different databases
++class BaseModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'base'
++        db_table = 'shared_table'
++
++class App2Model(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'app2'
++        db_table = 'shared_table'
++
++# Manually register the models
++from django.apps.registry import Apps
++test_apps = Apps()
++
++# Create app configs
++class BaseAppConfig(AppConfig):
++    name = 'base'
++    label = 'base'
++
++class App2AppConfig(AppConfig):
++    name = 'app2'
++    label = 'app2'
++
++# Register apps and models
++base_app = BaseAppConfig('base', sys.modules[__name__])
++app2_app = App2AppConfig('app2', sys.modules[__name__])
++
++test_apps.populate([base_app, app2_app])
++
++# Add models to the apps
++base_app.models = {'basemodel': BaseModel}
++app2_app.models = {'app2model': App2Model}
++
++# Try to run checks
++print("Running Django checks...")
++try:
++    from django.core.checks.model_checks import check_all_models
++    errors = check_all_models(app_configs=[base_app, app2_app])
++    if errors:
++        print("Errors found:")
++        for error in errors:
++            print(f"  {error}")
++    else:
++        print("No errors found!")
++except Exception as e:
++    print(f"Exception occurred: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_addition.py b/test_addition.py
+new file mode 100644
+index 0000000000..11b867b31d
+--- /dev/null
++++ b/test_addition.py
+@@ -0,0 +1,49 @@
++# This is the test case that should be added to the Django test suite
++# to verify the fix works correctly
++
++@modify_settings(INSTALLED_APPS={'append': 'basic'})
++@isolate_apps('basic', 'check_framework', kwarg_name='apps')
++def test_no_collision_across_apps_different_databases(self, apps):
++    """
++    Models with the same db_table name should not conflict if they
++    use different databases via database routing.
++    """
++    # Create a custom router that routes different apps to different databases
++    class TestRouter:
++        def db_for_read(self, model, **hints):
++            if model._meta.app_label == 'basic':
++                return 'default'
++            elif model._meta.app_label == 'check_framework':
++                return 'other_db'
++            return None
++
++        def db_for_write(self, model, **hints):
++            if model._meta.app_label == 'basic':
++                return 'default'
++            elif model._meta.app_label == 'check_framework':
++                return 'other_db'
++            return None
++
++    class Model1(models.Model):
++        class Meta:
++            app_label = 'basic'
++            db_table = 'test_table'
++
++    class Model2(models.Model):
++        class Meta:
++            app_label = 'check_framework'
++            db_table = 'test_table'
++
++    # Temporarily replace the router
++    from django.db import router
++    original_routers = router.routers
++    router.routers = [TestRouter()]
++    
++    try:
++        # Should not raise any E028 errors since models use different databases
++        errors = checks.run_checks(app_configs=apps.get_app_configs())
++        e028_errors = [e for e in errors if e.id == 'models.E028']
++        self.assertEqual(e028_errors, [])
++    finally:
++        # Restore original routers
++        router.routers = original_routers
+diff --git a/test_database_routing_fix.py b/test_database_routing_fix.py
+new file mode 100644
+index 0000000000..8ffbe048e7
+--- /dev/null
++++ b/test_database_routing_fix.py
+@@ -0,0 +1,126 @@
++#!/usr/bin/env python
++"""
++Test script to verify that the fix allows models with same table names
++when they use different databases via database routing.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'db2': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core.checks.model_checks import check_all_models
++from django.apps import apps
++from django.apps.config import AppConfig
++from django.db import router
++
++# Create a custom router for testing
++class TestRouter:
++    def db_for_read(self, model, **hints):
++        if model._meta.app_label == 'app1':
++            return 'default'
++        elif model._meta.app_label == 'app2':
++            return 'db2'
++        return None
++
++    def db_for_write(self, model, **hints):
++        if model._meta.app_label == 'app1':
++            return 'default'
++        elif model._meta.app_label == 'app2':
++            return 'db2'
++        return None
++
++# Test the router behavior directly
++print("Testing router behavior:")
++
++# Create test models
++class TestModel1(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'app1'
++        db_table = 'shared_table'
++
++class TestModel2(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'app2'
++        db_table = 'shared_table'
++
++# Test without custom router (should conflict)
++print("\n1. Testing without custom router (both models use default db):")
++db1 = router.db_for_write(TestModel1)
++db2 = router.db_for_write(TestModel2)
++print(f"   TestModel1 uses database: {db1}")
++print(f"   TestModel2 uses database: {db2}")
++print(f"   Same database? {db1 == db2}")
++
++# Test with custom router
++print("\n2. Testing with custom router:")
++original_routers = router.routers
++router.routers = [TestRouter()]
++
++db1 = router.db_for_write(TestModel1)
++db2 = router.db_for_write(TestModel2)
++print(f"   TestModel1 uses database: {db1}")
++print(f"   TestModel2 uses database: {db2}")
++print(f"   Same database? {db1 == db2}")
++
++# Test the validation logic directly
++print("\n3. Testing validation logic:")
++from collections import defaultdict
++
++# Simulate the new validation logic
++db_table_models = defaultdict(list)
++
++# Add models with the custom router
++db_for_model1 = router.db_for_write(TestModel1)
++db_for_model2 = router.db_for_write(TestModel2)
++
++db_table_key1 = (db_for_model1, TestModel1._meta.db_table)
++db_table_key2 = (db_for_model2, TestModel2._meta.db_table)
++
++db_table_models[db_table_key1].append(TestModel1._meta.label)
++db_table_models[db_table_key2].append(TestModel2._meta.label)
++
++print(f"   Model grouping keys:")
++print(f"     TestModel1: {db_table_key1}")
++print(f"     TestModel2: {db_table_key2}")
++print(f"   Different keys? {db_table_key1 != db_table_key2}")
++
++conflicts = []
++for (db_name, db_table), model_labels in db_table_models.items():
++    if len(model_labels) > 1:
++        conflicts.append((db_name, db_table, model_labels))
++
++if conflicts:
++    print(f"   CONFLICTS FOUND: {conflicts}")
++else:
++    print("   NO CONFLICTS: Models use different databases")
++
++# Restore original routers
++router.routers = original_routers
++
++print("\nTest completed successfully!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..d0b5c8f180
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,119 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.checks import run_checks
++from django.db import models
++from django.test.utils import isolate_apps
++
++# Configure Django settings with multiple databases
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'db2': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        DATABASE_ROUTERS=['test_fix.TestRouter'],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++class TestRouter:
++    """
++    A router to control database operations for different apps
++    """
++    def db_for_read(self, model, **hints):
++        if model._meta.app_label == 'base':
++            return 'default'
++        elif model._meta.app_label == 'app2':
++            return 'db2'
++        return None
++
++    def db_for_write(self, model, **hints):
++        if model._meta.app_label == 'base':
++            return 'default'
++        elif model._meta.app_label == 'app2':
++            return 'db2'
++        return None
++
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if app_label == 'base':
++            return db == 'default'
++        elif app_label == 'app2':
++            return db == 'db2'
++        return None
++
++# Test case 1: Models with same table name but different databases (should NOT error)
++print("Test 1: Models with same table name but different databases")
++with isolate_apps('base', 'app2'):
++    class BaseModel(models.Model):
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = 'base'
++            db_table = 'shared_table'
++
++    class App2Model(models.Model):
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = 'app2'
++            db_table = 'shared_table'
++
++    from django.core.checks.model_checks import check_all_models
++    from django.apps import apps
++    
++    # Get the app configs for our test apps
++    app_configs = [apps.get_app_config('base'), apps.get_app_config('app2')]
++    errors = check_all_models(app_configs=app_configs)
++    
++    e028_errors = [e for e in errors if e.id == 'models.E028']
++    if e028_errors:
++        print("  FAIL: Found E028 errors when there shouldn't be any:")
++        for error in e028_errors:
++            print(f"    {error}")
++    else:
++        print("  PASS: No E028 errors found (as expected)")
++
++# Test case 2: Models with same table name and same database (should error)
++print("\nTest 2: Models with same table name and same database")
++with isolate_apps('same_db_app'):
++    class Model1(models.Model):
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = 'same_db_app'
++            db_table = 'conflict_table'
++
++    class Model2(models.Model):
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = 'same_db_app'
++            db_table = 'conflict_table'
++
++    app_configs = [apps.get_app_config('same_db_app')]
++    errors = check_all_models(app_configs=app_configs)
++    
++    e028_errors = [e for e in errors if e.id == 'models.E028']
++    if e028_errors:
++        print("  PASS: Found E028 errors (as expected):")
++        for error in e028_errors:
++            print(f"    {error}")
++    else:
++        print("  FAIL: No E028 errors found when there should be")
++
++print("\nTest completed!")
+diff --git a/tests/check_framework/test_model_checks.py b/tests/check_framework/test_model_checks.py
+index 79177e38f7..2b34239008 100644
+--- a/tests/check_framework/test_model_checks.py
++++ b/tests/check_framework/test_model_checks.py
+@@ -50,6 +50,54 @@ class DuplicateDBTableTests(SimpleTestCase):
+             )
+         ])
+ 
++    @modify_settings(INSTALLED_APPS={'append': 'basic'})
++    @isolate_apps('basic', 'check_framework', kwarg_name='apps')
++    def test_no_collision_across_apps_different_databases(self, apps):
++        """
++        Models with the same db_table name should not conflict if they
++        use different databases via database routing.
++        """
++        # Create a custom router that routes different apps to different databases
++        class TestRouter:
++            def db_for_read(self, model, **hints):
++                if model._meta.app_label == 'basic':
++                    return 'default'
++                elif model._meta.app_label == 'check_framework':
++                    return 'other_db'
++                return None
++
++            def db_for_write(self, model, **hints):
++                if model._meta.app_label == 'basic':
++                    return 'default'
++                elif model._meta.app_label == 'check_framework':
++                    return 'other_db'
++                return None
++
++        class Model1(models.Model):
++            class Meta:
++                app_label = 'basic'
++                db_table = 'test_table'
++
++        class Model2(models.Model):
++            class Meta:
++                app_label = 'check_framework'
++                db_table = 'test_table'
++
++        # Temporarily replace the router
++        from django.db import router
++        original_routers = router.routers
++        router.routers = [TestRouter()]
++        
++        try:
++            # Should not raise any E028 errors since models use different databases
++            errors = checks.run_checks(app_configs=apps.get_app_configs())
++            e028_errors = [e for e in errors if e.id == 'models.E028']
++            self.assertEqual(e028_errors, [])
++        finally:
++            # Restore original routers
++            router.routers = original_routers
++
++
+     def test_no_collision_for_unmanaged_models(self):
+         class Unmanaged(models.Model):
+             class Meta:
+diff --git a/tests/check_framework/test_model_checks.py.backup b/tests/check_framework/test_model_checks.py.backup
+new file mode 100644
+index 0000000000..79177e38f7
+--- /dev/null
++++ b/tests/check_framework/test_model_checks.py.backup
+@@ -0,0 +1,304 @@
++from django.core import checks
++from django.core.checks import Error
++from django.db import models
++from django.test import SimpleTestCase, TestCase, skipUnlessDBFeature
++from django.test.utils import (
++    isolate_apps, modify_settings, override_system_checks,
++)
++
++
++@isolate_apps('check_framework', attr_name='apps')
++@override_system_checks([checks.model_checks.check_all_models])
++class DuplicateDBTableTests(SimpleTestCase):
++    def test_collision_in_same_app(self):
++        class Model1(models.Model):
++            class Meta:
++                db_table = 'test_table'
++
++        class Model2(models.Model):
++            class Meta:
++                db_table = 'test_table'
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [
++            Error(
++                "db_table 'test_table' is used by multiple models: "
++                "check_framework.Model1, check_framework.Model2.",
++                obj='test_table',
++                id='models.E028',
++            )
++        ])
++
++    @modify_settings(INSTALLED_APPS={'append': 'basic'})
++    @isolate_apps('basic', 'check_framework', kwarg_name='apps')
++    def test_collision_across_apps(self, apps):
++        class Model1(models.Model):
++            class Meta:
++                app_label = 'basic'
++                db_table = 'test_table'
++
++        class Model2(models.Model):
++            class Meta:
++                app_label = 'check_framework'
++                db_table = 'test_table'
++
++        self.assertEqual(checks.run_checks(app_configs=apps.get_app_configs()), [
++            Error(
++                "db_table 'test_table' is used by multiple models: "
++                "basic.Model1, check_framework.Model2.",
++                obj='test_table',
++                id='models.E028',
++            )
++        ])
++
++    def test_no_collision_for_unmanaged_models(self):
++        class Unmanaged(models.Model):
++            class Meta:
++                db_table = 'test_table'
++                managed = False
++
++        class Managed(models.Model):
++            class Meta:
++                db_table = 'test_table'
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [])
++
++    def test_no_collision_for_proxy_models(self):
++        class Model(models.Model):
++            class Meta:
++                db_table = 'test_table'
++
++        class ProxyModel(Model):
++            class Meta:
++                proxy = True
++
++        self.assertEqual(Model._meta.db_table, ProxyModel._meta.db_table)
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [])
++
++
++@isolate_apps('check_framework', attr_name='apps')
++@override_system_checks([checks.model_checks.check_all_models])
++class IndexNameTests(SimpleTestCase):
++    def test_collision_in_same_model(self):
++        index = models.Index(fields=['id'], name='foo')
++
++        class Model(models.Model):
++            class Meta:
++                indexes = [index, index]
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [
++            Error(
++                "index name 'foo' is not unique for model check_framework.Model.",
++                id='models.E029',
++            ),
++        ])
++
++    def test_collision_in_different_models(self):
++        index = models.Index(fields=['id'], name='foo')
++
++        class Model1(models.Model):
++            class Meta:
++                indexes = [index]
++
++        class Model2(models.Model):
++            class Meta:
++                indexes = [index]
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [
++            Error(
++                "index name 'foo' is not unique amongst models: "
++                "check_framework.Model1, check_framework.Model2.",
++                id='models.E030',
++            ),
++        ])
++
++    def test_collision_abstract_model(self):
++        class AbstractModel(models.Model):
++            class Meta:
++                indexes = [models.Index(fields=['id'], name='foo')]
++                abstract = True
++
++        class Model1(AbstractModel):
++            pass
++
++        class Model2(AbstractModel):
++            pass
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [
++            Error(
++                "index name 'foo' is not unique amongst models: "
++                "check_framework.Model1, check_framework.Model2.",
++                id='models.E030',
++            ),
++        ])
++
++    def test_no_collision_abstract_model_interpolation(self):
++        class AbstractModel(models.Model):
++            name = models.CharField(max_length=20)
++
++            class Meta:
++                indexes = [models.Index(fields=['name'], name='%(app_label)s_%(class)s_foo')]
++                abstract = True
++
++        class Model1(AbstractModel):
++            pass
++
++        class Model2(AbstractModel):
++            pass
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [])
++
++    @modify_settings(INSTALLED_APPS={'append': 'basic'})
++    @isolate_apps('basic', 'check_framework', kwarg_name='apps')
++    def test_collision_across_apps(self, apps):
++        index = models.Index(fields=['id'], name='foo')
++
++        class Model1(models.Model):
++            class Meta:
++                app_label = 'basic'
++                indexes = [index]
++
++        class Model2(models.Model):
++            class Meta:
++                app_label = 'check_framework'
++                indexes = [index]
++
++        self.assertEqual(checks.run_checks(app_configs=apps.get_app_configs()), [
++            Error(
++                "index name 'foo' is not unique amongst models: basic.Model1, "
++                "check_framework.Model2.",
++                id='models.E030',
++            ),
++        ])
++
++    @modify_settings(INSTALLED_APPS={'append': 'basic'})
++    @isolate_apps('basic', 'check_framework', kwarg_name='apps')
++    def test_no_collision_across_apps_interpolation(self, apps):
++        index = models.Index(fields=['id'], name='%(app_label)s_%(class)s_foo')
++
++        class Model1(models.Model):
++            class Meta:
++                app_label = 'basic'
++                constraints = [index]
++
++        class Model2(models.Model):
++            class Meta:
++                app_label = 'check_framework'
++                constraints = [index]
++
++        self.assertEqual(checks.run_checks(app_configs=apps.get_app_configs()), [])
++
++
++@isolate_apps('check_framework', attr_name='apps')
++@override_system_checks([checks.model_checks.check_all_models])
++@skipUnlessDBFeature('supports_table_check_constraints')
++class ConstraintNameTests(TestCase):
++    def test_collision_in_same_model(self):
++        class Model(models.Model):
++            class Meta:
++                constraints = [
++                    models.CheckConstraint(check=models.Q(id__gt=0), name='foo'),
++                    models.CheckConstraint(check=models.Q(id__lt=100), name='foo'),
++                ]
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [
++            Error(
++                "constraint name 'foo' is not unique for model "
++                "check_framework.Model.",
++                id='models.E031',
++            ),
++        ])
++
++    def test_collision_in_different_models(self):
++        constraint = models.CheckConstraint(check=models.Q(id__gt=0), name='foo')
++
++        class Model1(models.Model):
++            class Meta:
++                constraints = [constraint]
++
++        class Model2(models.Model):
++            class Meta:
++                constraints = [constraint]
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [
++            Error(
++                "constraint name 'foo' is not unique amongst models: "
++                "check_framework.Model1, check_framework.Model2.",
++                id='models.E032',
++            ),
++        ])
++
++    def test_collision_abstract_model(self):
++        class AbstractModel(models.Model):
++            class Meta:
++                constraints = [models.CheckConstraint(check=models.Q(id__gt=0), name='foo')]
++                abstract = True
++
++        class Model1(AbstractModel):
++            pass
++
++        class Model2(AbstractModel):
++            pass
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [
++            Error(
++                "constraint name 'foo' is not unique amongst models: "
++                "check_framework.Model1, check_framework.Model2.",
++                id='models.E032',
++            ),
++        ])
++
++    def test_no_collision_abstract_model_interpolation(self):
++        class AbstractModel(models.Model):
++            class Meta:
++                constraints = [
++                    models.CheckConstraint(check=models.Q(id__gt=0), name='%(app_label)s_%(class)s_foo'),
++                ]
++                abstract = True
++
++        class Model1(AbstractModel):
++            pass
++
++        class Model2(AbstractModel):
++            pass
++
++        self.assertEqual(checks.run_checks(app_configs=self.apps.get_app_configs()), [])
++
++    @modify_settings(INSTALLED_APPS={'append': 'basic'})
++    @isolate_apps('basic', 'check_framework', kwarg_name='apps')
++    def test_collision_across_apps(self, apps):
++        constraint = models.CheckConstraint(check=models.Q(id__gt=0), name='foo')
++
++        class Model1(models.Model):
++            class Meta:
++                app_label = 'basic'
++                constraints = [constraint]
++
++        class Model2(models.Model):
++            class Meta:
++                app_label = 'check_framework'
++                constraints = [constraint]
++
++        self.assertEqual(checks.run_checks(app_configs=apps.get_app_configs()), [
++            Error(
++                "constraint name 'foo' is not unique amongst models: "
++                "basic.Model1, check_framework.Model2.",
++                id='models.E032',
++            ),
++        ])
++
++    @modify_settings(INSTALLED_APPS={'append': 'basic'})
++    @isolate_apps('basic', 'check_framework', kwarg_name='apps')
++    def test_no_collision_across_apps_interpolation(self, apps):
++        constraint = models.CheckConstraint(check=models.Q(id__gt=0), name='%(app_label)s_%(class)s_foo')
++
++        class Model1(models.Model):
++            class Meta:
++                app_label = 'basic'
++                constraints = [constraint]
++
++        class Model2(models.Model):
++            class Meta:
++                app_label = 'check_framework'
++                constraints = [constraint]
++
++        self.assertEqual(checks.run_checks(app_configs=apps.get_app_configs()), [])

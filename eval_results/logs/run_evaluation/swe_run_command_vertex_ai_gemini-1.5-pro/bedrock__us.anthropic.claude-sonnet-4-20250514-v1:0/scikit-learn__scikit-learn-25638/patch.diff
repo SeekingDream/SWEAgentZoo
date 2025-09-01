@@ -1,0 +1,246 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..4a171fe9b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,37 @@
++import pandas as pd
++import numpy as np
++from sklearn.utils.multiclass import unique_labels, type_of_target
++
++print("Testing nullable pandas dtypes:")
++for dtype in ["Int64", "Float64", "boolean"]:
++    y_true = pd.Series([1, 0, 0, 1, 0, 1, 1, 0, 1], dtype=dtype)
++    y_predicted = pd.Series([0, 0, 1, 1, 0, 1, 1, 1, 1], dtype="int64")
++    
++    print(f"\nTesting dtype: {dtype}")
++    print(f"y_true dtype: {y_true.dtype}")
++    print(f"y_true as numpy: {np.asarray(y_true).dtype}")
++    print(f"type_of_target(y_true): {type_of_target(y_true)}")
++    print(f"type_of_target(y_predicted): {type_of_target(y_predicted)}")
++    
++    try:
++        result = unique_labels(y_true, y_predicted)
++        print(f"unique_labels result: {result}")
++    except ValueError as e:
++        print(f"Error: {e}")
++
++print("\n\nTesting regular pandas dtypes:")
++for dtype in ["int64", "float64", "bool"]:
++    y_true = pd.Series([1, 0, 0, 1, 0, 1, 1, 0, 1], dtype=dtype)
++    y_predicted = pd.Series([0, 0, 1, 1, 0, 1, 1, 1, 1], dtype="int64")
++    
++    print(f"\nTesting dtype: {dtype}")
++    print(f"y_true dtype: {y_true.dtype}")
++    print(f"y_true as numpy: {np.asarray(y_true).dtype}")
++    print(f"type_of_target(y_true): {type_of_target(y_true)}")
++    print(f"type_of_target(y_predicted): {type_of_target(y_predicted)}")
++    
++    try:
++        result = unique_labels(y_true, y_predicted)
++        print(f"unique_labels result: {result}")
++    except ValueError as e:
++        print(f"Error: {e}")
+diff --git a/sklearn/utils/multiclass.py b/sklearn/utils/multiclass.py
+index 5eaef2fde..43d43eaab 100644
+--- a/sklearn/utils/multiclass.py
++++ b/sklearn/utils/multiclass.py
+@@ -21,6 +21,26 @@ from ..utils._array_api import get_namespace
+ 
+ 
+ def _unique_multiclass(y):
++    # Handle pandas nullable dtypes before processing
++    try:
++        import pandas as pd
++        if isinstance(y, pd.Series) and hasattr(y.dtype, "name") and y.dtype.name in ["Int64", "Float64", "boolean"]:
++            # Convert pandas nullable dtype to numpy equivalent and drop missing values
++            y_clean = y.dropna()
++            if len(y_clean) == 0:
++                # All values are missing, return empty set
++                return set()
++            else:
++                if y.dtype.name == "Int64":
++                    y = y_clean.astype("int64")
++                elif y.dtype.name == "Float64":
++                    y = y_clean.astype("float64")
++                elif y.dtype.name == "boolean":
++                    y = y_clean.astype("bool")
++    except ImportError:
++        # pandas not available, continue with original logic
++        pass
++    
+     xp, is_array_api = get_namespace(y)
+     if hasattr(y, "__array__") or is_array_api:
+         return xp.unique_values(xp.asarray(y))
+@@ -304,6 +324,25 @@ def type_of_target(y, input_name=""):
+     # value error (NumPy >= 1.24).
+     with warnings.catch_warnings():
+         warnings.simplefilter("error", np.VisibleDeprecationWarning)
++        # Handle pandas nullable dtypes before conversion to numpy array
++        try:
++            import pandas as pd
++            if isinstance(y, pd.Series) and hasattr(y.dtype, "name") and y.dtype.name in ["Int64", "Float64", "boolean"]:
++                # Convert pandas nullable dtype to numpy equivalent and drop missing values
++                y_clean = y.dropna()
++                if len(y_clean) == 0:
++                    # All values are missing, treat as binary for consistency
++                    y = pd.Series([0, 1], dtype="int64")
++                else:
++                    if y.dtype.name == "Int64":
++                        y = y_clean.astype("int64")
++                    elif y.dtype.name == "Float64":
++                        y = y_clean.astype("float64")
++                    elif y.dtype.name == "boolean":
++                        y = y_clean.astype("bool")
++        except ImportError:
++            # pandas not available, continue with original logic
++            pass
+         if not issparse(y):
+             try:
+                 y = xp.asarray(y)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..dceace643
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,44 @@
++import pandas as pd
++import numpy as np
++from sklearn.utils.multiclass import unique_labels, type_of_target
++
++print("Testing edge cases:")
++
++# Test multiclass with nullable dtypes
++print("\n1. Multiclass with nullable dtypes:")
++for dtype in ["Int64", "Float64"]:
++    y_multiclass = pd.Series([0, 1, 2, 1, 0, 2], dtype=dtype)
++    print(f"  {dtype} multiclass: {type_of_target(y_multiclass)}")
++    print(f"  unique_labels: {unique_labels(y_multiclass)}")
++
++# Test with missing values
++print("\n2. With missing values:")
++y_with_na = pd.Series([1, 0, pd.NA, 1, 0], dtype="Int64")
++print(f"  Int64 with NA: {type_of_target(y_with_na)}")
++print(f"  unique_labels: {unique_labels(y_with_na)}")
++
++# Test boolean with missing values
++y_bool_na = pd.Series([True, False, pd.NA, True], dtype="boolean")
++print(f"  boolean with NA: {type_of_target(y_bool_na)}")
++print(f"  unique_labels: {unique_labels(y_bool_na)}")
++
++# Test continuous data
++print("\n3. Continuous data:")
++y_continuous = pd.Series([1.1, 2.3, 3.7, 1.1], dtype="Float64")
++print(f"  Float64 continuous: {type_of_target(y_continuous)}")
++print(f"  unique_labels: {unique_labels(y_continuous)}")
++
++# Test mixed types (should still fail appropriately)
++print("\n4. Mixed types (should still fail):")
++try:
++    y_int = pd.Series([1, 0, 1], dtype="Int64")
++    y_str = pd.Series(["a", "b", "a"], dtype="string")
++    unique_labels(y_int, y_str)
++    print("  ERROR: Should have failed!")
++except ValueError as e:
++    print(f"  Correctly failed: {e}")
++
++# Test object dtype with actual objects (should return unknown)
++print("\n5. Object dtype with actual objects:")
++y_objects = pd.Series([{"a": 1}, {"b": 2}, {"a": 1}], dtype="object")
++print(f"  Object with dicts: {type_of_target(y_objects)}")
+diff --git a/test_edge_cases_corrected.py b/test_edge_cases_corrected.py
+new file mode 100644
+index 000000000..a2b64edc3
+--- /dev/null
++++ b/test_edge_cases_corrected.py
+@@ -0,0 +1,56 @@
++import pandas as pd
++import numpy as np
++from sklearn.utils.multiclass import unique_labels, type_of_target
++
++print("Testing edge cases:")
++
++# Test multiclass with nullable dtypes
++print("\n1. Multiclass with nullable dtypes:")
++for dtype in ["Int64", "Float64"]:
++    y_multiclass = pd.Series([0, 1, 2, 1, 0, 2], dtype=dtype)
++    print(f"  {dtype} multiclass: {type_of_target(y_multiclass)}")
++    print(f"  unique_labels: {unique_labels(y_multiclass)}")
++
++# Test with missing values
++print("\n2. With missing values:")
++y_with_na = pd.Series([1, 0, pd.NA, 1, 0], dtype="Int64")
++print(f"  Int64 with NA: {type_of_target(y_with_na)}")
++print(f"  unique_labels: {unique_labels(y_with_na)}")
++
++# Test boolean with missing values
++y_bool_na = pd.Series([True, False, pd.NA, True], dtype="boolean")
++print(f"  boolean with NA: {type_of_target(y_bool_na)}")
++print(f"  unique_labels: {unique_labels(y_bool_na)}")
++
++# Test discrete float data (not continuous)
++print("\n3. Discrete float data:")
++y_discrete_float = pd.Series([1.0, 2.0, 3.0, 1.0], dtype="Float64")
++print(f"  Float64 discrete: {type_of_target(y_discrete_float)}")
++print(f"  unique_labels: {unique_labels(y_discrete_float)}")
++
++# Test continuous data (should be continuous, but unique_labels doesn't support it)
++print("\n4. Continuous data (type_of_target only):")
++y_continuous = pd.Series([1.1, 2.3, 3.7, 1.1], dtype="Float64")
++print(f"  Float64 continuous: {type_of_target(y_continuous)}")
++print("  (unique_labels doesn't support continuous data)")
++
++# Test mixed types (should still fail appropriately)
++print("\n5. Mixed types (should still fail):")
++try:
++    y_int = pd.Series([1, 0, 1], dtype="Int64")
++    y_str = pd.Series(["a", "b", "a"], dtype="string")
++    unique_labels(y_int, y_str)
++    print("  ERROR: Should have failed!")
++except ValueError as e:
++    print(f"  Correctly failed: {e}")
++
++# Test object dtype with actual objects (should return unknown)
++print("\n6. Object dtype with actual objects:")
++y_objects = pd.Series([{"a": 1}, {"b": 2}, {"a": 1}], dtype="object")
++print(f"  Object with dicts: {type_of_target(y_objects)}")
++
++# Test all missing values
++print("\n7. All missing values:")
++y_all_na = pd.Series([pd.NA, pd.NA, pd.NA], dtype="Int64")
++print(f"  All NA: {type_of_target(y_all_na)}")
++print(f"  unique_labels: {unique_labels(y_all_na)}")
+diff --git a/test_standard_functionality.py b/test_standard_functionality.py
+new file mode 100644
+index 000000000..00991593d
+--- /dev/null
++++ b/test_standard_functionality.py
+@@ -0,0 +1,28 @@
++import numpy as np
++from sklearn.utils.multiclass import unique_labels, type_of_target
++
++print("Testing standard sklearn functionality (should still work):")
++
++# Test standard numpy arrays
++print("\n1. Standard numpy arrays:")
++y1 = np.array([0, 1, 1, 0])
++y2 = np.array([1, 1, 0, 0])
++print(f"  Binary numpy: {type_of_target(y1)}")
++print(f"  unique_labels: {unique_labels(y1, y2)}")
++
++# Test multiclass
++y_multi = np.array([0, 1, 2, 1, 0])
++print(f"  Multiclass numpy: {type_of_target(y_multi)}")
++print(f"  unique_labels: {unique_labels(y_multi)}")
++
++# Test string labels
++y_str = np.array(['cat', 'dog', 'cat', 'dog'])
++print(f"  String labels: {type_of_target(y_str)}")
++print(f"  unique_labels: {unique_labels(y_str)}")
++
++# Test multilabel indicator
++y_multilabel = np.array([[1, 0], [0, 1], [1, 1], [0, 0]])
++print(f"  Multilabel indicator: {type_of_target(y_multilabel)}")
++print(f"  unique_labels: {unique_labels(y_multilabel)}")
++
++print("\nAll standard functionality preserved!")

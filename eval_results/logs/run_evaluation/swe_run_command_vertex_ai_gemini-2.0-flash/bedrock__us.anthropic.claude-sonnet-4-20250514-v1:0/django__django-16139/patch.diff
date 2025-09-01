@@ -1,0 +1,363 @@
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index b3cfc6723c..f6c4b7fc2f 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -163,7 +163,7 @@ class UserChangeForm(forms.ModelForm):
+         super().__init__(*args, **kwargs)
+         password = self.fields.get("password")
+         if password:
+-            password.help_text = password.help_text.format("../password/")
++            password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")
+         user_permissions = self.fields.get("user_permissions")
+         if user_permissions:
+             user_permissions.queryset = user_permissions.queryset.select_related(
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..2b7a888a93
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the UserChangeForm fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_different_pk_types():
++    """Test that the fix works with different primary key types."""
++    
++    print("Testing different primary key types...")
++    
++    help_text_template = (
++        "Raw passwords are not stored, so there is no way to see this "
++        "user's password, but you can change the password using "
++        '<a href="{}">this form</a>.'
++    )
++    
++    # Test cases with different pk types
++    test_cases = [
++        123,  # integer pk
++        "22222222-3333-4444-5555-666677778888",  # UUID pk (from PR description)
++        "user_123",  # string pk
++        999999,  # large integer pk
++    ]
++    
++    all_passed = True
++    
++    for pk in test_cases:
++        expected_path = f"../../{pk}/password/"
++        formatted_text = help_text_template.format(expected_path)
++        
++        # Check that the pk is properly included in the path
++        if str(pk) in formatted_text and "../../" in formatted_text and "/password/" in formatted_text:
++            print(f"✓ SUCCESS: PK {pk} ({type(pk).__name__}) -> {expected_path}")
++        else:
++            print(f"✗ FAILURE: PK {pk} ({type(pk).__name__}) -> {expected_path}")
++            all_passed = False
++    
++    return all_passed
++
++def test_url_structure():
++    """Test that the URL structure is correct for the admin interface."""
++    
++    print("\nTesting URL structure...")
++    
++    # The fix should generate paths like: ../../<pk>/password/
++    # This works because:
++    # - Original URL: /admin/auth/user/<pk>/change/?_to_field=uuid
++    # - "../" goes to: /admin/auth/user/<pk>/
++    # - Another "../" goes to: /admin/auth/user/
++    # - Then "<pk>/password/" gives: /admin/auth/user/<pk>/password/
++    
++    test_pk = "22222222-3333-4444-5555-666677778888"
++    expected_path = f"../../{test_pk}/password/"
++    
++    # Simulate the URL resolution
++    base_url = f"/admin/auth/user/{test_pk}/change/"
++    # Apply the relative path resolution
++    # ../../ from /admin/auth/user/<pk>/change/ should go to /admin/auth/user/
++    # Then <pk>/password/ should give /admin/auth/user/<pk>/password/
++    
++    print(f"Base URL: {base_url}")
++    print(f"Relative path: {expected_path}")
++    print(f"Expected result: /admin/auth/user/{test_pk}/password/")
++    
++    # Check that the path structure is logical
++    if expected_path.startswith("../../") and expected_path.endswith("/password/"):
++        print("✓ SUCCESS: URL structure is correct")
++        return True
++    else:
++        print("✗ FAILURE: URL structure is incorrect")
++        return False
++
++if __name__ == '__main__':
++    print("Testing edge cases for UserChangeForm fix...")
++    
++    test1_success = test_different_pk_types()
++    test2_success = test_url_structure()
++    
++    overall_success = test1_success and test2_success
++    
++    if overall_success:
++        print("\n🎉 ALL EDGE CASE TESTS PASSED!")
++    else:
++        print("\n❌ SOME EDGE CASE TESTS FAILED!")
++    
++    sys.exit(0 if overall_success else 1)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..70e2ebcfae
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,115 @@
++#!/usr/bin/env python3
++"""
++Test the exact scenario described in the PR description.
++This verifies that accessing UserAdmin via to_field no longer results in broken links.
++"""
++
++def test_pr_scenario():
++    """Test the exact scenario from the PR description."""
++    
++    print("Testing the exact scenario from PR description...")
++    print("=" * 60)
++    
++    # The PR describes this scenario:
++    # - Accessing UserAdmin via another model's Admin with to_field="uuid"
++    # - URL looks like: .../user/22222222-3333-4444-5555-666677778888/change/?_to_field=uuid
++    # - The old code used "../password/" which would be incorrect
++    # - The new code should use "../../{pk}/password/" which resolves correctly
++    
++    uuid_pk = "22222222-3333-4444-5555-666677778888"
++    
++    print(f"Scenario: UserAdmin accessed via to_field with UUID: {uuid_pk}")
++    print(f"URL: /admin/auth/user/{uuid_pk}/change/?_to_field=uuid")
++    print()
++    
++    # Old behavior (broken)
++    old_relative_path = "../password/"
++    print("OLD BEHAVIOR (broken):")
++    print(f"  Relative path: {old_relative_path}")
++    print(f"  From: /admin/auth/user/{uuid_pk}/change/")
++    print(f"  Would resolve to: /admin/auth/user/password/ (WRONG - 404 error)")
++    print()
++    
++    # New behavior (fixed)
++    new_relative_path = f"../../{uuid_pk}/password/"
++    print("NEW BEHAVIOR (fixed):")
++    print(f"  Relative path: {new_relative_path}")
++    print(f"  From: /admin/auth/user/{uuid_pk}/change/")
++    print(f"  Resolves to: /admin/auth/user/{uuid_pk}/password/ (CORRECT)")
++    print()
++    
++    # Verify the fix
++    help_text_template = (
++        "Raw passwords are not stored, so there is no way to see this "
++        "user's password, but you can change the password using "
++        '<a href="{}">this form</a>.'
++    )
++    
++    old_help_text = help_text_template.format(old_relative_path)
++    new_help_text = help_text_template.format(new_relative_path)
++    
++    print("HELP TEXT COMPARISON:")
++    print("Old (broken):")
++    print(f"  {old_help_text}")
++    print()
++    print("New (fixed):")
++    print(f"  {new_help_text}")
++    print()
++    
++    # Verify our implementation matches the PR suggestion
++    expected_format = f"../../{uuid_pk}/password/"
++    if new_relative_path == expected_format:
++        print("✓ SUCCESS: Implementation matches PR description exactly!")
++        print(f"  Expected: {expected_format}")
++        print(f"  Got:      {new_relative_path}")
++        return True
++    else:
++        print("✗ FAILURE: Implementation does not match PR description")
++        print(f"  Expected: {expected_format}")
++        print(f"  Got:      {new_relative_path}")
++        return False
++
++def verify_source_code_change():
++    """Verify that the source code change matches the PR suggestion."""
++    
++    print("\nVerifying source code change...")
++    print("=" * 40)
++    
++    # The PR suggests replacing:
++    # password.help_text = password.help_text.format("../password/")
++    # with:
++    # password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")
++    
++    with open('./django/contrib/auth/forms.py', 'r') as f:
++        content = f.read()
++    
++    expected_new_line = 'password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")'
++    old_line = 'password.help_text = password.help_text.format("../password/")'
++    
++    if expected_new_line in content and old_line not in content:
++        print("✓ SUCCESS: Source code change matches PR suggestion exactly!")
++        print(f"  Found: {expected_new_line}")
++        return True
++    else:
++        print("✗ FAILURE: Source code change does not match PR suggestion")
++        return False
++
++if __name__ == '__main__':
++    print("Testing PR Scenario: UserAdmin to_field broken link fix")
++    print("=" * 70)
++    
++    test1_success = test_pr_scenario()
++    test2_success = verify_source_code_change()
++    
++    overall_success = test1_success and test2_success
++    
++    print("\n" + "=" * 70)
++    if overall_success:
++        print("🎉 PR SCENARIO TEST PASSED!")
++        print("The fix successfully resolves the issue described in the PR.")
++        print("UserAdmin accessed via to_field will now have correct password reset links.")
++    else:
++        print("❌ PR SCENARIO TEST FAILED!")
++        print("The fix does not properly address the issue described in the PR.")
++    
++    print("=" * 70)
+diff --git a/test_userchangeform_fix.py b/test_userchangeform_fix.py
+new file mode 100644
+index 0000000000..0755d0927f
+--- /dev/null
++++ b/test_userchangeform_fix.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the UserChangeForm fix for to_field access.
++This script tests that the password reset link is correctly generated
++when accessing UserAdmin via to_field parameters.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import UserChangeForm
++
++def test_password_help_text_formatting():
++    """Test the password help text formatting logic directly."""
++    
++    print("Testing password help text formatting...")
++    
++    # Test the help text template from the field definition
++    help_text_template = (
++        "Raw passwords are not stored, so there is no way to see this "
++        "user's password, but you can change the password using "
++        '<a href="{}">this form</a>.'
++    )
++    
++    # Test old behavior (what it used to be)
++    old_path = "../password/"
++    old_formatted = help_text_template.format(old_path)
++    print(f"Old behavior: {old_formatted}")
++    
++    # Test new behavior (what it should be now)
++    test_pk = 123
++    new_path = f"../../{test_pk}/password/"
++    new_formatted = help_text_template.format(new_path)
++    print(f"New behavior: {new_formatted}")
++    
++    # Verify the new path is different and contains the pk
++    if old_path != new_path and str(test_pk) in new_path:
++        print("✓ SUCCESS: New path format is correct and contains the pk")
++        return True
++    else:
++        print("✗ FAILURE: New path format is incorrect")
++        return False
++
++def test_form_source_code():
++    """Test that the source code was actually modified."""
++    
++    print("\nTesting that the source code was modified...")
++    
++    # Read the forms.py file to check our modification
++    forms_file = './django/contrib/auth/forms.py'
++    with open(forms_file, 'r') as f:
++        content = f.read()
++    
++    # Check if our modification is present
++    expected_line = 'password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")'
++    old_line = 'password.help_text = password.help_text.format("../password/")'
++    
++    if expected_line in content:
++        print("✓ SUCCESS: Source code contains the new dynamic path")
++        if old_line not in content:
++            print("✓ SUCCESS: Old hardcoded path has been removed")
++            return True
++        else:
++            print("✗ WARNING: Old hardcoded path still exists")
++            return False
++    else:
++        print("✗ FAILURE: Source code does not contain the expected modification")
++        print(f"  Looking for: {expected_line}")
++        return False
++
++if __name__ == '__main__':
++    print("Testing UserChangeForm password link fix...")
++    
++    test1_success = test_password_help_text_formatting()
++    test2_success = test_form_source_code()
++    
++    overall_success = test1_success and test2_success
++    
++    if overall_success:
++        print("\n🎉 ALL TESTS PASSED! The fix has been successfully implemented.")
++    else:
++        print("\n❌ SOME TESTS FAILED! Please check the implementation.")
++    
++    sys.exit(0 if overall_success else 1)

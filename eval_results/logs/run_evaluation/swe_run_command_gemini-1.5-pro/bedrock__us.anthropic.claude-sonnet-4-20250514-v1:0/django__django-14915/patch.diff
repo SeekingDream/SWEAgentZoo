@@ -1,0 +1,124 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 5dcf923c12..bc7e6959e7 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1171,6 +1171,9 @@ class ModelChoiceIteratorValue:
+             other = other.value
+         return self.value == other
+ 
++    def __hash__(self):
++        return hash(self.value)
++
+ 
+ class ModelChoiceIterator:
+     def __init__(self, field):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1153cb7dcd
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++
++# Simulate the ModelChoiceIteratorValue class as it currently exists
++class ModelChoiceIteratorValue:
++    def __init__(self, value, instance):
++        self.value = value
++        self.instance = instance
++
++    def __str__(self):
++        return str(self.value)
++
++    def __eq__(self, other):
++        if isinstance(other, ModelChoiceIteratorValue):
++            other = other.value
++        return self.value == other
++
++# Test the issue
++def test_hashable():
++    # Create a ModelChoiceIteratorValue instance
++    choice_value = ModelChoiceIteratorValue(1, "some_instance")
++    
++    # Try to use it as a dictionary key (this should fail)
++    test_dict = {1: ['first_name', 'last_name']}
++    
++    try:
++        # This line should raise TypeError: unhashable type: 'ModelChoiceIteratorValue'
++        result = choice_value in test_dict
++        print(f"Test passed unexpectedly: {result}")
++    except TypeError as e:
++        print(f"Expected error occurred: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    print("Testing ModelChoiceIteratorValue hashability...")
++    test_hashable()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..4163d1a892
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++
++# Import the fixed ModelChoiceIteratorValue from Django
++import sys
++import os
++sys.path.insert(0, '.')
++
++from django.forms.models import ModelChoiceIteratorValue
++
++def test_hashable_fixed():
++    print("Testing fixed ModelChoiceIteratorValue hashability...")
++    
++    # Create ModelChoiceIteratorValue instances
++    choice_value1 = ModelChoiceIteratorValue(1, "instance1")
++    choice_value2 = ModelChoiceIteratorValue(2, "instance2")
++    choice_value3 = ModelChoiceIteratorValue(1, "instance3")  # Same value as choice_value1
++    
++    # Test 1: Use as dictionary key
++    test_dict = {1: ['first_name', 'last_name'], 2: ['email']}
++    
++    try:
++        # This should work now
++        result1 = choice_value1 in test_dict
++        result2 = choice_value2 in test_dict
++        print(f"✓ Dictionary membership test passed: choice_value1 in test_dict = {result1}")
++        print(f"✓ Dictionary membership test passed: choice_value2 in test_dict = {result2}")
++    except TypeError as e:
++        print(f"✗ Dictionary membership test failed: {e}")
++        return False
++    
++    # Test 2: Use in set
++    try:
++        choice_set = {choice_value1, choice_value2, choice_value3}
++        print(f"✓ Set creation test passed: set has {len(choice_set)} elements")
++    except TypeError as e:
++        print(f"✗ Set creation test failed: {e}")
++        return False
++    
++    # Test 3: Hash consistency
++    try:
++        hash1 = hash(choice_value1)
++        hash3 = hash(choice_value3)
++        print(f"✓ Hash test passed: hash(choice_value1) = {hash1}")
++        print(f"✓ Hash consistency test: hash(choice_value1) == hash(choice_value3) = {hash1 == hash3}")
++    except TypeError as e:
++        print(f"✗ Hash test failed: {e}")
++        return False
++    
++    # Test 4: Equality still works
++    eq_test1 = choice_value1 == choice_value3  # Should be True (same value)
++    eq_test2 = choice_value1 == choice_value2  # Should be False (different values)
++    eq_test3 = choice_value1 == 1  # Should be True (comparing with raw value)
++    
++    print(f"✓ Equality test: choice_value1 == choice_value3 = {eq_test1}")
++    print(f"✓ Equality test: choice_value1 == choice_value2 = {eq_test2}")
++    print(f"✓ Equality test: choice_value1 == 1 = {eq_test3}")
++    
++    return True
++
++if __name__ == "__main__":
++    test_hashable_fixed()

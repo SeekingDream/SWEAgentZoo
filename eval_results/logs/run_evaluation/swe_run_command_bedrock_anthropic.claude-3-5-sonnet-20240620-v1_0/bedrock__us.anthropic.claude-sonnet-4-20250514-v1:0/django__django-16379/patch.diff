@@ -1,0 +1,417 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..6c30bd3eff
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,131 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the FileBasedCache race condition fix.
++"""
++
++import os
++import sys
++import tempfile
++import threading
++import time
++
++# Add Django to path
++sys.path.insert(0, '.')
++
++try:
++    from django.core.cache.backends.filebased import FileBasedCache
++except ImportError as e:
++    print(f"Could not import Django: {e}")
++    sys.exit(1)
++
++def test_comprehensive_scenarios():
++    """Test various scenarios to ensure the fix is robust."""
++    print("Running comprehensive tests...")
++    
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Test 1: Normal operation
++        print("Test 1: Normal operation")
++        cache.set('normal_key', 'normal_value', timeout=60)
++        assert cache.has_key('normal_key'), "Normal key should exist"
++        
++        # Test 2: Non-existent key
++        print("Test 2: Non-existent key")
++        assert not cache.has_key('nonexistent'), "Non-existent key should return False"
++        
++        # Test 3: Expired key
++        print("Test 3: Expired key")
++        cache.set('expired_key', 'expired_value', timeout=0.001)
++        time.sleep(0.01)
++        assert not cache.has_key('expired_key'), "Expired key should return False"
++        
++        # Test 4: Concurrent access to expired key (race condition scenario)
++        print("Test 4: Concurrent access to expired key")
++        cache.set('race_key', 'race_value', timeout=0.001)
++        time.sleep(0.01)  # Ensure expiration
++        
++        errors = []
++        results = []
++        
++        def concurrent_has_key():
++            try:
++                result = cache.has_key('race_key')
++                results.append(result)
++            except Exception as e:
++                errors.append(e)
++        
++        # Run many concurrent threads
++        threads = []
++        for i in range(50):
++            thread = threading.Thread(target=concurrent_has_key)
++            threads.append(thread)
++        
++        for thread in threads:
++            thread.start()
++        
++        for thread in threads:
++            thread.join()
++        
++        if errors:
++            print(f"  ✗ Got {len(errors)} errors in concurrent test:")
++            for error in errors[:3]:  # Show first 3 errors
++                print(f"    {type(error).__name__}: {error}")
++            return False
++        else:
++            print(f"  ✓ All {len(results)} concurrent operations completed successfully")
++        
++        # Test 5: Mixed operations (set, get, has_key, delete) concurrently
++        print("Test 5: Mixed concurrent operations")
++        
++        def mixed_operations():
++            try:
++                cache.set('mixed_key', 'mixed_value', timeout=0.001)
++                time.sleep(0.005)  # Let it expire
++                cache.has_key('mixed_key')
++                cache.get('mixed_key')
++                cache.delete('mixed_key')
++            except Exception as e:
++                errors.append(e)
++        
++        errors.clear()
++        threads = []
++        for i in range(20):
++            thread = threading.Thread(target=mixed_operations)
++            threads.append(thread)
++        
++        for thread in threads:
++            thread.start()
++        
++        for thread in threads:
++            thread.join()
++        
++        if errors:
++            print(f"  ✗ Got {len(errors)} errors in mixed operations test:")
++            for error in errors[:3]:
++                print(f"    {type(error).__name__}: {error}")
++            return False
++        else:
++            print(f"  ✓ All mixed operations completed successfully")
++        
++        return True
++
++def main():
++    print("FileBasedCache Race Condition Fix - Comprehensive Test\n")
++    
++    try:
++        if test_comprehensive_scenarios():
++            print("\n✓ All comprehensive tests passed!")
++            print("The race condition fix is working correctly in all scenarios.")
++            return 0
++        else:
++            print("\n✗ Some tests failed.")
++            return 1
++    except Exception as e:
++        print(f"\n✗ Test failed with exception: {e}")
++        import traceback
++        traceback.print_exc()
++        return 1
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/django/core/cache/backends/filebased.py b/django/core/cache/backends/filebased.py
+index 631da49444..6691551210 100644
+--- a/django/core/cache/backends/filebased.py
++++ b/django/core/cache/backends/filebased.py
+@@ -91,8 +91,12 @@ class FileBasedCache(BaseCache):
+     def has_key(self, key, version=None):
+         fname = self._key_to_file(key, version)
+         if os.path.exists(fname):
+-            with open(fname, "rb") as f:
+-                return not self._is_expired(f)
++            try:
++                with open(fname, "rb") as f:
++                    return not self._is_expired(f)
++            except FileNotFoundError:
++                # File was deleted between exists() check and open()
++                pass
+         return False
+ 
+     def _cull(self):
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..cbd183f891
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""
++Final verification that the fix works and doesn't break Django functionality.
++"""
++
++import os
++import sys
++import tempfile
++
++# Add current directory to Python path
++sys.path.insert(0, '.')
++
++# Set up minimal Django configuration
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django.conf.global_settings')
++
++try:
++    import django
++    from django.conf import settings
++    
++    # Configure Django with minimal settings
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            USE_TZ=True,
++            SECRET_KEY='test-secret-key-for-verification',
++        )
++    
++    django.setup()
++    
++    from django.core.cache.backends.filebased import FileBasedCache
++    
++    print("✓ Django and FileBasedCache imported successfully")
++    
++    # Test the fix
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Test normal operations
++        cache.set('test1', 'value1', timeout=60)
++        assert cache.has_key('test1'), "Normal key should exist"
++        assert cache.get('test1') == 'value1', "Should get correct value"
++        
++        # Test expired key (the race condition scenario)
++        cache.set('test2', 'value2', timeout=0.001)
++        import time
++        time.sleep(0.01)
++        
++        # This should not raise FileNotFoundError anymore
++        result = cache.has_key('test2')
++        assert result is False, "Expired key should return False"
++        
++        print("✓ Race condition fix verified - no FileNotFoundError raised")
++        print("✓ All functionality working correctly")
++        
++except ImportError as e:
++    print(f"Import error: {e}")
++    sys.exit(1)
++except Exception as e:
++    print(f"Error during verification: {e}")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++
++print("\n✓ Final verification completed successfully!")
++print("The FileBasedCache race condition has been fixed.")
+diff --git a/reproduce_race_condition.py b/reproduce_race_condition.py
+new file mode 100644
+index 0000000000..14320c513d
+--- /dev/null
++++ b/reproduce_race_condition.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the FileBasedCache race condition.
++This demonstrates the issue where has_key() can fail with FileNotFoundError.
++"""
++
++import os
++import tempfile
++import threading
++import time
++from django.core.cache.backends.filebased import FileBasedCache
++
++def test_race_condition():
++    # Create a temporary directory for cache
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Set a cache entry with very short timeout (expired immediately)
++        cache.set('test_key', 'test_value', timeout=0.001)
++        
++        # Wait a bit to ensure it's expired
++        time.sleep(0.01)
++        
++        # Now simulate multiple threads trying to check has_key simultaneously
++        errors = []
++        
++        def check_has_key():
++            try:
++                result = cache.has_key('test_key')
++                print(f"Thread {threading.current_thread().name}: has_key returned {result}")
++            except Exception as e:
++                errors.append(e)
++                print(f"Thread {threading.current_thread().name}: ERROR - {e}")
++        
++        # Create multiple threads to trigger the race condition
++        threads = []
++        for i in range(10):
++            thread = threading.Thread(target=check_has_key, name=f"Thread-{i}")
++            threads.append(thread)
++        
++        # Start all threads at roughly the same time
++        for thread in threads:
++            thread.start()
++        
++        # Wait for all threads to complete
++        for thread in threads:
++            thread.join()
++        
++        if errors:
++            print(f"\nRace condition reproduced! Got {len(errors)} errors:")
++            for error in errors:
++                print(f"  {type(error).__name__}: {error}")
++            return True
++        else:
++            print("\nNo race condition detected in this run.")
++            return False
++
++if __name__ == "__main__":
++    # Try multiple times to increase chances of hitting the race condition
++    for attempt in range(5):
++        print(f"\n=== Attempt {attempt + 1} ===")
++        if test_race_condition():
++            break
++    else:
++        print("\nRace condition not reproduced in 5 attempts. This is expected as race conditions are timing-dependent.")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..16dc2b7bd4
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the FileBasedCache race condition fix.
++"""
++
++import os
++import sys
++import tempfile
++import threading
++import time
++
++# Add Django to path (assuming we're in Django source)
++sys.path.insert(0, '.')
++
++try:
++    from django.core.cache.backends.filebased import FileBasedCache
++except ImportError as e:
++    print(f"Could not import Django: {e}")
++    print("This test needs to be run from Django source directory")
++    sys.exit(1)
++
++def test_basic_functionality():
++    """Test that basic cache operations still work."""
++    print("Testing basic functionality...")
++    
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Test setting and checking a valid key
++        cache.set('test_key', 'test_value', timeout=60)
++        assert cache.has_key('test_key'), "has_key should return True for existing key"
++        
++        # Test checking a non-existent key
++        assert not cache.has_key('nonexistent_key'), "has_key should return False for non-existent key"
++        
++        # Test expired key
++        cache.set('expired_key', 'expired_value', timeout=0.001)
++        time.sleep(0.01)  # Wait for expiration
++        assert not cache.has_key('expired_key'), "has_key should return False for expired key"
++        
++        print("✓ Basic functionality tests passed")
++
++def test_race_condition_fix():
++    """Test that the race condition is fixed."""
++    print("Testing race condition fix...")
++    
++    with tempfile.TemporaryDirectory() as cache_dir:
++        cache = FileBasedCache(cache_dir, {})
++        
++        # Set an expired cache entry
++        cache.set('race_test_key', 'race_test_value', timeout=0.001)
++        time.sleep(0.01)  # Ensure it's expired
++        
++        errors = []
++        results = []
++        
++        def check_has_key_thread():
++            try:
++                result = cache.has_key('race_test_key')
++                results.append(result)
++            except Exception as e:
++                errors.append(e)
++        
++        # Create multiple threads to try to trigger race condition
++        threads = []
++        for i in range(20):
++            thread = threading.Thread(target=check_has_key_thread)
++            threads.append(thread)
++        
++        # Start all threads
++        for thread in threads:
++            thread.start()
++        
++        # Wait for completion
++        for thread in threads:
++            thread.join()
++        
++        if errors:
++            print(f"✗ Race condition fix failed! Got {len(errors)} errors:")
++            for error in errors:
++                print(f"  {type(error).__name__}: {error}")
++            return False
++        else:
++            print(f"✓ Race condition fix successful! All {len(results)} threads completed without errors")
++            print(f"  Results: {results}")
++            return True
++
++def main():
++    print("Testing FileBasedCache race condition fix...\n")
++    
++    try:
++        test_basic_functionality()
++        print()
++        
++        success = test_race_condition_fix()
++        print()
++        
++        if success:
++            print("✓ All tests passed! The race condition fix is working correctly.")
++        else:
++            print("✗ Some tests failed.")
++            return 1
++            
++    except Exception as e:
++        print(f"✗ Test failed with exception: {e}")
++        import traceback
++        traceback.print_exc()
++        return 1
++    
++    return 0
++
++if __name__ == "__main__":
++    sys.exit(main())

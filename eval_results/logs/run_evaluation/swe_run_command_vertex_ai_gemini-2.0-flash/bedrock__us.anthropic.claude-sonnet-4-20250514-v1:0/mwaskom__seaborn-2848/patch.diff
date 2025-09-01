@@ -1,0 +1,268 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..b668e45d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,15 @@
++import seaborn as sns
++import matplotlib.pyplot as plt
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++# Try to reproduce the issue - this should fail in seaborn 0.11.1
++try:
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.show()
++    print("SUCCESS: pairplot worked with partial hue_order")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/seaborn/_core/plot.py b/seaborn/_core/plot.py
+index 2469df00..90f4b78c 100644
+--- a/seaborn/_core/plot.py
++++ b/seaborn/_core/plot.py
+@@ -1162,7 +1162,7 @@ class Plotter:
+         for view in subplots:
+             view_df = self._filter_subplot_data(df, view)
+             axes_df = view_df[coord_cols]
+-            with pd.option_context("mode.use_inf_as_null", True):
++            with pd.option_context("mode.use_inf_as_na", True):
+                 axes_df = axes_df.dropna()
+             for var, values in axes_df.items():
+                 scale = view[f"{var[0]}scale"]
+@@ -1288,7 +1288,7 @@ class Plotter:
+ 
+                 axes_df = self._filter_subplot_data(df, view)
+ 
+-                with pd.option_context("mode.use_inf_as_null", True):
++                with pd.option_context("mode.use_inf_as_na", True):
+                     if keep_na:
+                         # The simpler thing to do would be x.dropna().reindex(x.index).
+                         # But that doesn't work with the way that the subset iteration
+diff --git a/seaborn/_oldcore.py b/seaborn/_oldcore.py
+index c9218c1f..fd57efdf 100644
+--- a/seaborn/_oldcore.py
++++ b/seaborn/_oldcore.py
+@@ -1093,7 +1093,7 @@ class VectorPlotter:
+                 parts = []
+                 grouped = self.plot_data[var].groupby(self.converters[var], sort=False)
+                 for converter, orig in grouped:
+-                    with pd.option_context('mode.use_inf_as_null', True):
++                    with pd.option_context('mode.use_inf_as_na', True):
+                         orig = orig.dropna()
+                         if var in self.var_levels:
+                             # TODO this should happen in some centralized location
+diff --git a/seaborn/axisgrid.py b/seaborn/axisgrid.py
+index 8526f44b..7e611682 100644
+--- a/seaborn/axisgrid.py
++++ b/seaborn/axisgrid.py
+@@ -1283,6 +1283,11 @@ class PairGrid(Grid):
+                 # Filter NA from the list of unique hue names
+                 hue_names = list(filter(pd.notnull, hue_names))
+             self.hue_names = hue_names
++            # Filter data to only include rows with hue values in hue_order
++            if hue_order is not None:
++                mask = data[hue].isin(hue_names)
++                data = data[mask]
++                self.data = data
+             self.hue_vals = data[hue]
+ 
+         # Additional dict of kwarg -> list of values for mapping the hue var
+diff --git a/seaborn/categorical.py b/seaborn/categorical.py
+index 7df91b05..01087311 100644
+--- a/seaborn/categorical.py
++++ b/seaborn/categorical.py
+@@ -1842,7 +1842,7 @@ class _LVPlotter(_CategoricalPlotter):
+         vals = np.asarray(vals)
+         # Remove infinite values while handling a 'object' dtype
+         # that can come from pd.Float64Dtype() input
+-        with pd.option_context('mode.use_inf_as_null', True):
++        with pd.option_context('mode.use_inf_as_na', True):
+             vals = vals[~pd.isnull(vals)]
+         n = len(vals)
+         p = self.outlier_prop
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..2ffe26a4
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,53 @@
++import seaborn as sns
++import pandas as pd
++import matplotlib.pyplot as plt
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++print("=== Test 1: Basic functionality with partial hue_order ===")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.close(fig)
++    print("SUCCESS: Basic pairplot with partial hue_order")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\n=== Test 2: Single hue value ===")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa"])
++    plt.close(fig)
++    print("SUCCESS: Pairplot with single hue value")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\n=== Test 3: All hue values (should work as before) ===")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor", "virginica"])
++    plt.close(fig)
++    print("SUCCESS: Pairplot with all hue values")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\n=== Test 4: No hue_order (should work as before) ===")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species")
++    plt.close(fig)
++    print("SUCCESS: Pairplot without hue_order")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\n=== Test 5: Different order ===")
++try:
++    fig = plt.figure(figsize=(8, 6))
++    sns.pairplot(iris, hue="species", hue_order=["virginica", "setosa"])
++    plt.close(fig)
++    print("SUCCESS: Pairplot with different order")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_corner.py b/test_corner.py
+new file mode 100644
+index 00000000..f807842d
+--- /dev/null
++++ b/test_corner.py
+@@ -0,0 +1,17 @@
++import seaborn as sns
++import pandas as pd
++import matplotlib.pyplot as plt
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++print("=== Testing corner plot ===")
++try:
++    fig = plt.figure(figsize=(6, 4))
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"], corner=True)
++    plt.close(fig)
++    print("SUCCESS: corner plot with partial hue_order")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("Corner plot test completed!")
+diff --git a/test_filtering.py b/test_filtering.py
+new file mode 100644
+index 00000000..42b2df91
+--- /dev/null
++++ b/test_filtering.py
+@@ -0,0 +1,21 @@
++import seaborn as sns
++import pandas as pd
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++print("Original data shape:", iris.shape)
++print("Original species values:", iris['species'].unique())
++
++# Create a PairGrid with hue_order containing only subset of values
++try:
++    grid = sns.PairGrid(iris, hue="species", hue_order=["setosa", "versicolor"])
++    print("SUCCESS: PairGrid created with partial hue_order")
++    print("Filtered data shape:", grid.data.shape)
++    print("Filtered species values:", grid.data['species'].unique())
++    print("Hue names:", grid.hue_names)
++    print("Hue vals unique:", grid.hue_vals.unique())
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 00000000..2a04c1b4
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,42 @@
++import seaborn as sns
++import pandas as pd
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++# Add some missing values to test dropna functionality
++iris_with_na = iris.copy()
++iris_with_na.loc[0:5, 'species'] = np.nan
++
++print("=== Final comprehensive test ===")
++
++print("Test 1: Original functionality (partial hue_order)")
++try:
++    fig = plt.figure(figsize=(6, 4))
++    sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"])
++    plt.close(fig)
++    print("✓ SUCCESS: Original issue fixed")
++except Exception as e:
++    print(f"✗ ERROR: {type(e).__name__}: {e}")
++
++print("\nTest 2: With missing values and dropna=True")
++try:
++    fig = plt.figure(figsize=(6, 4))
++    sns.pairplot(iris_with_na, hue="species", hue_order=["setosa", "versicolor"], dropna=True)
++    plt.close(fig)
++    print("✓ SUCCESS: Works with missing values")
++except Exception as e:
++    print(f"✗ ERROR: {type(e).__name__}: {e}")
++
++print("\nTest 3: Edge case - empty hue_order")
++try:
++    fig = plt.figure(figsize=(6, 4))
++    sns.pairplot(iris, hue="species", hue_order=[])
++    plt.close(fig)
++    print("✓ SUCCESS: Handles empty hue_order")
++except Exception as e:
++    print(f"✓ EXPECTED: Empty hue_order should fail: {type(e).__name__}")
++
++print("\nAll final tests completed!")
+diff --git a/test_plot_kinds.py b/test_plot_kinds.py
+new file mode 100644
+index 00000000..352778b4
+--- /dev/null
++++ b/test_plot_kinds.py
+@@ -0,0 +1,20 @@
++import seaborn as sns
++import pandas as pd
++import matplotlib.pyplot as plt
++
++# Load the iris dataset
++iris = sns.load_dataset("iris")
++
++plot_kinds = ["scatter", "kde", "hist", "reg"]
++
++for kind in plot_kinds:
++    print(f"=== Testing {kind} plot ===")
++    try:
++        fig = plt.figure(figsize=(6, 4))
++        sns.pairplot(iris, hue="species", hue_order=["setosa", "versicolor"], kind=kind)
++        plt.close(fig)
++        print(f"SUCCESS: {kind} plot with partial hue_order")
++    except Exception as e:
++        print(f"ERROR in {kind}: {type(e).__name__}: {e}")
++
++print("\nAll plot kinds tested!")

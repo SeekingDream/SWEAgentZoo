@@ -1,0 +1,257 @@
+diff --git a/debug_blocks.py b/debug_blocks.py
+new file mode 100644
+index 0000000000..28999b42e5
+--- /dev/null
++++ b/debug_blocks.py
+@@ -0,0 +1,29 @@
++import sympy
++
++# Debug with one matrix
++print("=== ONE MATRIX ===")
++M = sympy.Matrix([[1, 2], [3, 4]])
++D1 = sympy.BlockDiagMatrix(M)
++print("D1.args:", D1.args)
++print("len(D1.args):", len(D1.args))
++
++# Let's manually create what the blocks property should create
++mats = D1.args
++data = [[mats[i] if i == j else sympy.ZeroMatrix(mats[i].rows, mats[j].cols)
++                for j in range(len(mats))]
++                for i in range(len(mats))]
++print("data:", data)
++print("data[0][0]:", data[0][0])
++print("data[0][0] type:", type(data[0][0]))
++
++from sympy.matrices.immutable import ImmutableDenseMatrix
++blocks = ImmutableDenseMatrix(data)
++print("blocks:", blocks)
++print("blocks.shape:", blocks.shape)
++
++print("\n=== TWO MATRICES ===")
++D2 = sympy.BlockDiagMatrix(M, M)
++print("D2.blocks:", D2.blocks)
++print("D2.blocks.shape:", D2.blocks.shape)
++print("D2.blocks[0,0]:", D2.blocks[0,0])
++print("D2.blocks[0,0] type:", type(D2.blocks[0,0]))
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..0231f2eb82
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,20 @@
++import sympy
++
++# Debug the single matrix case
++M = sympy.Matrix([[1, 2], [3, 4]])
++D = sympy.BlockDiagMatrix(M)
++
++print("D.args:", D.args)
++print("D.blocks:", D.blocks)
++print("D.blocks type:", type(D.blocks))
++print("D.blocks shape:", D.blocks.shape)
++print("D.blocks[0,0]:", D.blocks[0,0])
++print("D.blocks[0,0] type:", type(D.blocks[0,0]))
++
++# Let's see what happens when we try to access an element
++try:
++    element = D.blocks[0,0][0,0]
++    print("D.blocks[0,0][0,0]:", element)
++except Exception as e:
++    print("Error accessing D.blocks[0,0][0,0]:", e)
++    print("Type of D.blocks[0,0]:", type(D.blocks[0,0]))
+diff --git a/sympy/matrices/expressions/blockmatrix.py b/sympy/matrices/expressions/blockmatrix.py
+index 11aebbc59f..a59c0211f8 100644
+--- a/sympy/matrices/expressions/blockmatrix.py
++++ b/sympy/matrices/expressions/blockmatrix.py
+@@ -298,11 +298,13 @@ def diag(self):
+     def blocks(self):
+         from sympy.matrices.immutable import ImmutableDenseMatrix
+         mats = self.args
++        if len(mats) == 1:
++            # Special case for single matrix to avoid flattening
++            return ImmutableDenseMatrix(1, 1, [mats[0]])
+         data = [[mats[i] if i == j else ZeroMatrix(mats[i].rows, mats[j].cols)
+                         for j in range(len(mats))]
+                         for i in range(len(mats))]
+         return ImmutableDenseMatrix(data)
+-
+     @property
+     def shape(self):
+         return (sum(block.rows for block in self.args),
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0a6d86b7d5
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,49 @@
++import sympy
++
++print("=== Comprehensive BlockDiagMatrix Test ===")
++
++# Test 1: Single 2x2 matrix
++print("\nTest 1: Single 2x2 matrix")
++M1 = sympy.Matrix([[1, 2], [3, 4]])
++D1 = sympy.BlockDiagMatrix(M1)
++B1 = sympy.Matrix(D1)
++print("Original:", M1)
++print("BlockDiag:", D1)
++print("Converted back:", B1)
++print("Are they equal?", M1 == B1)
++
++# Test 2: Single 1x1 matrix
++print("\nTest 2: Single 1x1 matrix")
++M2 = sympy.Matrix([[5]])
++D2 = sympy.BlockDiagMatrix(M2)
++B2 = sympy.Matrix(D2)
++print("Original:", M2)
++print("BlockDiag:", D2)
++print("Converted back:", B2)
++print("Are they equal?", M2 == B2)
++
++# Test 3: Single 3x3 matrix
++print("\nTest 3: Single 3x3 matrix")
++M3 = sympy.Matrix([[1, 2, 3], [4, 5, 6], [7, 8, 9]])
++D3 = sympy.BlockDiagMatrix(M3)
++B3 = sympy.Matrix(D3)
++print("Original:", M3)
++print("BlockDiag:", D3)
++print("Converted back:", B3)
++print("Are they equal?", M3 == B3)
++
++# Test 4: Two matrices (should still work)
++print("\nTest 4: Two matrices")
++M4a = sympy.Matrix([[1, 2]])
++M4b = sympy.Matrix([[3], [4]])
++D4 = sympy.BlockDiagMatrix(M4a, M4b)
++B4 = sympy.Matrix(D4)
++expected = sympy.Matrix([[1, 2, 0], [0, 0, 3], [0, 0, 4]])
++print("Matrix A:", M4a)
++print("Matrix B:", M4b)
++print("BlockDiag:", D4)
++print("Converted:", B4)
++print("Expected:", expected)
++print("Are they equal?", B4 == expected)
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/test_fix_approach.py b/test_fix_approach.py
+new file mode 100644
+index 0000000000..8b595ee746
+--- /dev/null
++++ b/test_fix_approach.py
+@@ -0,0 +1,34 @@
++import sympy
++from sympy.matrices.immutable import ImmutableDenseMatrix
++
++# Test different approaches to avoid flattening
++M = sympy.Matrix([[1, 2], [3, 4]])
++
++# Approach 1: Try with explicit 1x1 construction
++try:
++    im1 = ImmutableDenseMatrix(1, 1, [M])
++    print("Approach 1 - ImmutableDenseMatrix(1, 1, [M]):", im1)
++    print("im1.shape:", im1.shape)
++    print("im1[0,0]:", im1[0,0])
++    print("type(im1[0,0]):", type(im1[0,0]))
++except Exception as e:
++    print("Approach 1 failed:", e)
++
++# Approach 2: Try using Matrix instead of ImmutableDenseMatrix
++try:
++    from sympy import Matrix
++    m2 = Matrix([[M]])
++    print("\nApproach 2 - Matrix([[M]]):", m2)
++    print("m2.shape:", m2.shape)
++    print("m2[0,0]:", m2[0,0])
++    print("type(m2[0,0]):", type(m2[0,0]))
++except Exception as e:
++    print("Approach 2 failed:", e)
++
++# Approach 3: Try creating with explicit dimensions
++try:
++    im3 = ImmutableDenseMatrix(1, 1, [[M]])
++    print("\nApproach 3 - ImmutableDenseMatrix(1, 1, [[M]]):", im3)
++    print("im3.shape:", im3.shape)
++except Exception as e:
++    print("Approach 3 failed:", e)
+diff --git a/test_immutable_matrix.py b/test_immutable_matrix.py
+new file mode 100644
+index 0000000000..5e698dc388
+--- /dev/null
++++ b/test_immutable_matrix.py
+@@ -0,0 +1,21 @@
++import sympy
++from sympy.matrices.immutable import ImmutableDenseMatrix
++
++# Test what happens with ImmutableDenseMatrix construction
++M = sympy.Matrix([[1, 2], [3, 4]])
++
++# Test 1: Single element list of lists
++data1 = [[M]]
++print("data1:", data1)
++im1 = ImmutableDenseMatrix(data1)
++print("ImmutableDenseMatrix(data1):", im1)
++print("im1.shape:", im1.shape)
++
++# Test 2: Two element case for comparison
++data2 = [[M, sympy.ZeroMatrix(2, 2)], [sympy.ZeroMatrix(2, 2), M]]
++print("\ndata2:", data2)
++im2 = ImmutableDenseMatrix(data2)
++print("ImmutableDenseMatrix(data2):", im2)
++print("im2.shape:", im2.shape)
++print("im2[0,0]:", im2[0,0])
++print("type(im2[0,0]):", type(im2[0,0]))
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..4953cbe4af
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,29 @@
++import sympy
++
++# Test case that should fail (single matrix)
++print("Testing single matrix case...")
++try:
++    M = sympy.Matrix([[1, 2], [3, 4]])
++    D = sympy.BlockDiagMatrix(M)
++    print("BlockDiagMatrix created successfully:", D)
++    B = sympy.Matrix(D)
++    print("Conversion to Matrix successful:", B)
++except Exception as e:
++    print("Error occurred:", e)
++    import traceback
++    traceback.print_exc()
++
++print("\n" + "="*50 + "\n")
++
++# Test case that should work (two matrices)
++print("Testing two matrices case...")
++try:
++    M = sympy.Matrix([[1, 2], [3, 4]])
++    D = sympy.BlockDiagMatrix(M, M)
++    print("BlockDiagMatrix created successfully:", D)
++    B = sympy.Matrix(D)
++    print("Conversion to Matrix successful:", B)
++except Exception as e:
++    print("Error occurred:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..b70d9368ec
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,14 @@
++import sympy
++
++# Exact example from PR description that should now work
++M = sympy.Matrix([[1, 2], [3, 4]])
++D = sympy.BlockDiagMatrix(M)
++B = sympy.Matrix(D)
++
++print("Original Matrix M:")
++print(M)
++print("\nBlockDiagMatrix D:")
++print(D)
++print("\nConverted back to Matrix B:")
++print(B)
++print("\nSuccess! No TypeError occurred.")

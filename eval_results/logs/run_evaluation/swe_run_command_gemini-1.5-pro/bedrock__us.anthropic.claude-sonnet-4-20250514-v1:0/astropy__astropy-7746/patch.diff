@@ -1,0 +1,280 @@
+diff --git a/astropy/wcs/wcs.py b/astropy/wcs/wcs.py
+index d3a06f2b31..40ca79f671 100644
+--- a/astropy/wcs/wcs.py
++++ b/astropy/wcs/wcs.py
+@@ -1220,6 +1220,14 @@ reduce these to 2 dimensions using the naxis kwarg.
+ 
+             xy = np.hstack([x.reshape((x.size, 1)) for x in axes])
+ 
++            # Handle empty input arrays
++            if xy.size == 0:
++                if ra_dec_order and sky == "output":
++                    return (np.array([]).reshape(axes[0].shape),
++                            np.array([]).reshape(axes[0].shape))
++                return [np.array([]).reshape(axes[0].shape)
++                        for i in range(self.naxis)]
++
+             if ra_dec_order and sky == 'input':
+                 xy = self._denormalize_sky(xy)
+             output = func(xy, origin)
+@@ -1235,6 +1243,9 @@ reduce these to 2 dimensions using the naxis kwarg.
+                 raise ValueError(
+                     "When providing two arguments, the array must be "
+                     "of shape (N, {0})".format(self.naxis))
++            # Handle empty input arrays
++            if xy.size == 0:
++                return np.array([]).reshape(0, self.naxis)
+             if ra_dec_order and sky == 'input':
+                 xy = self._denormalize_sky(xy)
+             result = func(xy, origin)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..d2023cf5b3
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a simple WCS object for testing
++wcs = WCS(naxis=2)
++wcs.wcs.crpix = [1, 1]
++wcs.wcs.cdelt = [1, 1]
++wcs.wcs.crval = [0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++print("Testing WCS with empty arrays...")
++
++try:
++    result = wcs.wcs_pix2world([], [], 0)
++    print("Success! Result:", result)
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))
++
++# Test what happens with the underlying transformation
++print("\nTesting underlying transformation...")
++try:
++    xy = np.array([]).reshape(0, 2)
++    print("Empty xy array shape:", xy.shape)
++    result = wcs.wcs.p2s(xy, 0)
++    print("Direct p2s result:", result)
++except Exception as e:
++    print("Direct p2s error:", type(e).__name__, "-", str(e))
+diff --git a/test_all_methods.py b/test_all_methods.py
+new file mode 100644
+index 0000000000..8fe74b83d5
+--- /dev/null
++++ b/test_all_methods.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a 2D WCS
++wcs = WCS(naxis=2)
++wcs.wcs.crpix = [1, 1]
++wcs.wcs.cdelt = [1, 1]
++wcs.wcs.crval = [0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++print("=== Testing all WCS transformation methods with empty arrays ===")
++
++methods_to_test = [
++    'wcs_pix2world',
++    'wcs_world2pix', 
++    'all_pix2world',
++    'all_world2pix'
++]
++
++for method_name in methods_to_test:
++    try:
++        method = getattr(wcs, method_name)
++        result = method([], [], 0)
++        print(f"{method_name}: SUCCESS - {len(result)} arrays returned")
++    except Exception as e:
++        print(f"{method_name}: ERROR - {type(e).__name__}: {str(e)}")
++
++# Test with non-empty arrays to ensure regression testing
++print("\n=== Regression test with non-empty arrays ===")
++test_x, test_y = [1, 2, 3], [4, 5, 6]
++
++for method_name in methods_to_test:
++    try:
++        method = getattr(wcs, method_name)
++        result = method(test_x, test_y, 0)
++        print(f"{method_name}: SUCCESS - shapes {[r.shape for r in result]}")
++    except Exception as e:
++        print(f"{method_name}: ERROR - {type(e).__name__}: {str(e)}")
++
++print("\n=== All method tests completed ===")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0e5ae7438c
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Test 1: 2D WCS (most common case)
++print("=== Test 1: 2D WCS ===")
++wcs2d = WCS(naxis=2)
++wcs2d.wcs.crpix = [1, 1]
++wcs2d.wcs.cdelt = [1, 1]
++wcs2d.wcs.crval = [0, 0]
++wcs2d.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++try:
++    result = wcs2d.wcs_pix2world([], [], 0)
++    print("wcs_pix2world empty arrays result:", result)
++    print("Result types:", [type(r) for r in result])
++    print("Result shapes:", [r.shape for r in result])
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))
++
++# Test reverse transformation
++try:
++    result = wcs2d.wcs_world2pix([], [], 0)
++    print("wcs_world2pix empty arrays result:", result)
++    print("Result types:", [type(r) for r in result])
++    print("Result shapes:", [r.shape for r in result])
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))
++
++# Test 3: 1D WCS
++print("\n=== Test 2: 1D WCS ===")
++wcs1d = WCS(naxis=1)
++wcs1d.wcs.crpix = [1]
++wcs1d.wcs.cdelt = [1]
++wcs1d.wcs.crval = [0]
++wcs1d.wcs.ctype = ["WAVE"]
++
++try:
++    result = wcs1d.wcs_pix2world([], 0)
++    print("1D wcs_pix2world empty array result:", result)
++    print("Result types:", [type(r) for r in result])
++    print("Result shapes:", [r.shape for r in result])
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))
++
++# Test 4: 3D WCS
++print("\n=== Test 3: 3D WCS ===")
++wcs3d = WCS(naxis=3)
++wcs3d.wcs.crpix = [1, 1, 1]
++wcs3d.wcs.cdelt = [1, 1, 1]
++wcs3d.wcs.crval = [0, 0, 0]
++wcs3d.wcs.ctype = ["RA---TAN", "DEC--TAN", "FREQ"]
++
++try:
++    result = wcs3d.wcs_pix2world([], [], [], 0)
++    print("3D wcs_pix2world empty arrays result:", result)
++    print("Result types:", [type(r) for r in result])
++    print("Result shapes:", [r.shape for r in result])
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))
++
++# Test 5: Non-empty arrays to make sure we didn't break normal functionality
++print("\n=== Test 4: Non-empty arrays (regression test) ===")
++try:
++    result = wcs2d.wcs_pix2world([1, 2], [3, 4], 0)
++    print("Non-empty arrays result:", result)
++    print("Result shapes:", [r.shape for r in result])
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..9820bc3465
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a 2D WCS
++wcs = WCS(naxis=2)
++wcs.wcs.crpix = [1, 1]
++wcs.wcs.cdelt = [1, 1]
++wcs.wcs.crval = [0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++print("=== Edge Case Tests ===")
++
++# Test 1: Empty arrays with different shapes but same size (0)
++try:
++    result = wcs.wcs_pix2world(np.array([]).reshape(0,), np.array([]).reshape(0,), 0)
++    print("Test 1 - Different shaped empty arrays: SUCCESS")
++    print("Result:", result)
++except Exception as e:
++    print("Test 1 - Error:", type(e).__name__, "-", str(e))
++
++# Test 2: Single empty array with different valid shapes
++try:
++    result = wcs.wcs_pix2world(np.array([]).reshape(0, 2), 0)
++    print("Test 2 - Single empty (0,2) array: SUCCESS")
++    print("Result shape:", result.shape)
++except Exception as e:
++    print("Test 2 - Error:", type(e).__name__, "-", str(e))
++
++# Test 3: Mixed with other transformation methods
++try:
++    result = wcs.all_pix2world([], [], 0)
++    print("Test 3 - all_pix2world with empty arrays: SUCCESS")
++    print("Result:", result)
++except Exception as e:
++    print("Test 3 - Error:", type(e).__name__, "-", str(e))
++
++# Test 4: Test with ra_dec_order parameter
++try:
++    result = wcs.wcs_pix2world([], [], 0, ra_dec_order=True)
++    print("Test 4 - ra_dec_order=True: SUCCESS")
++    print("Result:", result)
++except Exception as e:
++    print("Test 4 - Error:", type(e).__name__, "-", str(e))
++
++print("\n=== All tests completed ===")
+diff --git a/test_single_array.py b/test_single_array.py
+new file mode 100644
+index 0000000000..a171ad7e2e
+--- /dev/null
++++ b/test_single_array.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++import numpy as np
++from astropy.wcs import WCS
++
++# Create a 2D WCS
++wcs = WCS(naxis=2)
++wcs.wcs.crpix = [1, 1]
++wcs.wcs.cdelt = [1, 1]
++wcs.wcs.crval = [0, 0]
++wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
++
++print("=== Test single array format ===")
++
++# Test with empty single array (Nx2 format)
++try:
++    empty_coords = np.array([]).reshape(0, 2)
++    print("Empty single array shape:", empty_coords.shape)
++    result = wcs.wcs_pix2world(empty_coords, 0)
++    print("Single array result:", result)
++    print("Result shape:", result.shape)
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))
++
++# Test with non-empty single array for regression
++try:
++    coords = np.array([[1, 2], [3, 4]])
++    print("Non-empty single array shape:", coords.shape)
++    result = wcs.wcs_pix2world(coords, 0)
++    print("Non-empty single array result shape:", result.shape)
++    print("Non-empty single array result:", result)
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))

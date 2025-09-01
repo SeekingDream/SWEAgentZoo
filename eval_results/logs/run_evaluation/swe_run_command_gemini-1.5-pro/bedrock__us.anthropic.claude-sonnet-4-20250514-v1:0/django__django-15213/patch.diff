@@ -1,0 +1,288 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..8aa1b5d76f
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,53 @@
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, ExpressionWrapper, BooleanField
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++queryset = TestModel.objects.all()
++
++# Test various empty Q object scenarios
++test_cases = [
++    ("Q(pk__in=[])", Q(pk__in=[])),
++    ("~Q(pk__in=[])", ~Q(pk__in=[])),
++    ("Q(id__in=[])", Q(id__in=[])),
++    ("~Q(id__in=[])", ~Q(id__in=[])),
++    ("Q(name__in=[])", Q(name__in=[])),
++    ("~Q(name__in=[])", ~Q(name__in=[])),
++]
++
++for desc, q_obj in test_cases:
++    try:
++        query = queryset.annotate(foo=ExpressionWrapper(q_obj, output_field=BooleanField())).values("foo").query
++        print(f"{desc:15} -> {str(query)}")
++    except Exception as e:
++        print(f"{desc:15} -> ERROR: {str(e)}")
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..bf310b4c73
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,54 @@
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, ExpressionWrapper, BooleanField
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the Q objects directly
++q1 = Q(pk__in=[])
++q2 = ~Q(pk__in=[])
++
++print("Q(pk__in=[]) negated:", q1.negated)
++print("~Q(pk__in=[]) negated:", q2.negated)
++
++# Test the WhereNode creation
++queryset = TestModel.objects.all()
++query = queryset.query
++
++# Test resolve_expression
++clause1 = q1.resolve_expression(query)
++clause2 = q2.resolve_expression(query)
++
++print("clause1 negated:", clause1.negated)
++print("clause2 negated:", clause2.negated)
++print("clause1 empty_result_set_value:", clause1.empty_result_set_value)
++print("clause2 empty_result_set_value:", clause2.empty_result_set_value)
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 8642e1f151..4be053da3c 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -959,6 +959,11 @@ class ExpressionWrapper(SQLiteNumericMixin, Expression):
+     extra context to the inner expression, such as the output_field.
+     """
+ 
++
++    @property
++    def empty_result_set_value(self):
++        # Delegate to the wrapped expression if it has this property
++        return getattr(self.expression, 'empty_result_set_value', NotImplemented)
+     def __init__(self, expression, output_field):
+         super().__init__(output_field=output_field)
+         self.expression = expression
+diff --git a/django/db/models/sql/where.py b/django/db/models/sql/where.py
+index 50ff13be75..4f64cb235b 100644
+--- a/django/db/models/sql/where.py
++++ b/django/db/models/sql/where.py
+@@ -29,6 +29,14 @@ class WhereNode(tree.Node):
+     resolved = False
+     conditional = True
+ 
++    @property
++    def empty_result_set_value(self):
++        # When this node would raise EmptyResultSet, return the appropriate
++        # boolean value for use in expressions.
++        # For negated empty conditions (like ~Q(pk__in=[])), return True (1)
++        # For non-negated empty conditions (like Q(pk__in=[])), return False (0)
++        return 1 if self.negated else 0
++
+     def split_having(self, negated=False):
+         """
+         Return two possibly None nodes: one for those parts of self that
+@@ -94,14 +102,14 @@ class WhereNode(tree.Node):
+             # counts.
+             if empty_needed == 0:
+                 if self.negated:
+-                    return '', []
++                    raise EmptyResultSet
+                 else:
+                     raise EmptyResultSet
+             if full_needed == 0:
+                 if self.negated:
+                     raise EmptyResultSet
+                 else:
+-                    return '', []
++                    raise EmptyResultSet
+         conn = ' %s ' % self.connector
+         sql_string = conn.join(result)
+         if sql_string:
+diff --git a/normal_q_test.py b/normal_q_test.py
+new file mode 100644
+index 0000000000..4875cb110b
+--- /dev/null
++++ b/normal_q_test.py
+@@ -0,0 +1,51 @@
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, ExpressionWrapper, BooleanField
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++queryset = TestModel.objects.all()
++
++# Test normal (non-empty) Q objects
++test_cases = [
++    ("Q(pk=1)", Q(pk=1)),
++    ("~Q(pk=1)", ~Q(pk=1)),
++    ("Q(name='test')", Q(name='test')),
++    ("~Q(name='test')", ~Q(name='test')),
++]
++
++for desc, q_obj in test_cases:
++    try:
++        query = queryset.annotate(foo=ExpressionWrapper(q_obj, output_field=BooleanField())).values("foo").query
++        print(f"{desc:15} -> {str(query)}")
++    except Exception as e:
++        print(f"{desc:15} -> ERROR: {str(e)}")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..26586154f5
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,54 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q, ExpressionWrapper, BooleanField
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the issue
++queryset = TestModel.objects.all()
++
++print("Testing ExpressionWrapper(Q(pk__in=[])):")
++try:
++    query1 = queryset.annotate(foo=ExpressionWrapper(Q(pk__in=[]), output_field=BooleanField())).values("foo").query
++    print("SUCCESS:", str(query1))
++except Exception as e:
++    print("ERROR:", str(e))
++
++print("\nTesting ExpressionWrapper(~Q(pk__in=[])):")
++try:
++    query2 = queryset.annotate(foo=ExpressionWrapper(~Q(pk__in=[]), output_field=BooleanField())).values("foo").query
++    print("SUCCESS:", str(query2))
++except Exception as e:
++    print("ERROR:", str(e))

@@ -1,0 +1,214 @@
+diff --git a/django/contrib/auth/tokens.py b/django/contrib/auth/tokens.py
+index 93e2d71af2..1edf8d9137 100644
+--- a/django/contrib/auth/tokens.py
++++ b/django/contrib/auth/tokens.py
+@@ -85,6 +85,7 @@ class PasswordResetTokenGenerator:
+            same password is chosen, due to password salting).
+         2. The last_login field will usually be updated very shortly after
+            a password reset.
++        3. The email field will change if the user changes their email address.
+         Failing those things, settings.PASSWORD_RESET_TIMEOUT eventually
+         invalidates the token.
+ 
+@@ -94,7 +95,8 @@ class PasswordResetTokenGenerator:
+         # Truncate microseconds so that tokens are consistent even if the
+         # database doesn't support microseconds.
+         login_timestamp = '' if user.last_login is None else user.last_login.replace(microsecond=0, tzinfo=None)
+-        return str(user.pk) + user.password + str(login_timestamp) + str(timestamp)
++        email = getattr(user, "email", "") or ""
++        return str(user.pk) + user.password + str(login_timestamp) + str(timestamp) + str(email)
+ 
+     def _num_seconds(self, dt):
+         return int((dt - datetime(2001, 1, 1)).total_seconds())
+diff --git a/test_comprehensive_email_scenarios.py b/test_comprehensive_email_scenarios.py
+new file mode 100644
+index 0000000000..4dea99df48
+--- /dev/null
++++ b/test_comprehensive_email_scenarios.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-comprehensive-test',
++        PASSWORD_RESET_TIMEOUT=3600,  # 1 hour
++        DEFAULT_HASHING_ALGORITHM='sha256',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import default_token_generator
++
++def test_comprehensive_scenarios():
++    print("Testing comprehensive email scenarios...")
++    
++    # Test 1: Normal user with email change (should invalidate token)
++    print("\n=== Test 1: User with email change ===")
++    user1 = User.objects.create_user(
++        username='user1',
++        email='user1@example.com',
++        password='testpassword123'
++    )
++    token1 = default_token_generator.make_token(user1)
++    print(f"Token valid before email change: {default_token_generator.check_token(user1, token1)}")
++    
++    user1.email = 'user1_new@example.com'
++    user1.save()
++    print(f"Token valid after email change: {default_token_generator.check_token(user1, token1)}")
++    
++    # Test 2: User with empty email initially
++    print("\n=== Test 2: User with empty email ===")
++    user2 = User.objects.create_user(
++        username='user2',
++        email='',
++        password='testpassword123'
++    )
++    token2 = default_token_generator.make_token(user2)
++    print(f"Token valid with empty email: {default_token_generator.check_token(user2, token2)}")
++    
++    # Test 3: User with None email initially (if possible)
++    print("\n=== Test 3: User with None email ===")
++    user3 = User.objects.create_user(
++        username='user3',
++        email=None,
++        password='testpassword123'
++    )
++    token3 = default_token_generator.make_token(user3)
++    print(f"Token valid with None email: {default_token_generator.check_token(user3, token3)}")
++    
++    # Test 4: User changing from empty to actual email (should invalidate)
++    print("\n=== Test 4: User changing from empty to actual email ===")
++    user4 = User.objects.create_user(
++        username='user4',
++        email='',
++        password='testpassword123'
++    )
++    token4 = default_token_generator.make_token(user4)
++    print(f"Token valid with empty email: {default_token_generator.check_token(user4, token4)}")
++    
++    user4.email = 'user4@example.com'
++    user4.save()
++    print(f"Token valid after setting email: {default_token_generator.check_token(user4, token4)}")
++    
++    # Test 5: User changing from actual email to empty (should invalidate)
++    print("\n=== Test 5: User changing from actual email to empty ===")
++    user5 = User.objects.create_user(
++        username='user5',
++        email='user5@example.com',
++        password='testpassword123'
++    )
++    token5 = default_token_generator.make_token(user5)
++    print(f"Token valid with email: {default_token_generator.check_token(user5, token5)}")
++    
++    user5.email = ''
++    user5.save()
++    print(f"Token valid after clearing email: {default_token_generator.check_token(user5, token5)}")
++    
++    print("\n=== Summary ===")
++    print("All tests completed. Tokens should be invalid after email changes.")
++
++if __name__ == '__main__':
++    # Create tables
++    from django.core.management import execute_from_command_line
++    execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++    
++    # Run the test
++    test_comprehensive_scenarios()
+diff --git a/test_email_change_vulnerability.py b/test_email_change_vulnerability.py
+new file mode 100644
+index 0000000000..412b50d16f
+--- /dev/null
++++ b/test_email_change_vulnerability.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-vulnerability-test',
++        PASSWORD_RESET_TIMEOUT=3600,  # 1 hour
++        DEFAULT_HASHING_ALGORITHM='sha256',
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import default_token_generator
++
++def test_email_change_vulnerability():
++    print("Testing password reset token vulnerability when email changes...")
++    
++    # Create a user with initial email
++    user = User.objects.create_user(
++        username='testuser',
++        email='original@example.com',
++        password='testpassword123'
++    )
++    print(f"Created user with email: {user.email}")
++    
++    # Generate a password reset token
++    token = default_token_generator.make_token(user)
++    print(f"Generated token: {token}")
++    
++    # Verify token is valid with original email
++    is_valid_before = default_token_generator.check_token(user, token)
++    print(f"Token valid with original email: {is_valid_before}")
++    
++    # Change user's email address
++    user.email = 'changed@example.com'
++    user.save()
++    print(f"Changed user email to: {user.email}")
++    
++    # Check if token is still valid (this is the vulnerability)
++    is_valid_after = default_token_generator.check_token(user, token)
++    print(f"Token valid after email change: {is_valid_after}")
++    
++    if is_valid_after:
++        print("VULNERABILITY CONFIRMED: Token is still valid after email change!")
++        return True
++    else:
++        print("SECURE: Token is invalid after email change.")
++        return False
++
++if __name__ == '__main__':
++    # Create tables
++    from django.core.management import execute_from_command_line
++    execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++    
++    # Run the test
++    vulnerability_exists = test_email_change_vulnerability()
++    sys.exit(1 if vulnerability_exists else 0)

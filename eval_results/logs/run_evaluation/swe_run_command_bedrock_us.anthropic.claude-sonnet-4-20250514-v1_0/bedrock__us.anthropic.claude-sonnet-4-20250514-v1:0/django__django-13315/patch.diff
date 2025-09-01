@@ -1,0 +1,376 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 5d115458a1..f993bb9c98 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -100,7 +100,7 @@ def apply_limit_choices_to_to_formfield(formfield):
+     if hasattr(formfield, 'queryset') and hasattr(formfield, 'get_limit_choices_to'):
+         limit_choices_to = formfield.get_limit_choices_to()
+         if limit_choices_to is not None:
+-            formfield.queryset = formfield.queryset.complex_filter(limit_choices_to)
++            formfield.queryset = formfield.queryset.complex_filter(limit_choices_to).distinct()
+ 
+ 
+ def fields_for_model(model, fields=None, exclude=None, widgets=None,
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1e95e808b0
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++
++# Define test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Review(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    rating = models.IntegerField()
++    
++    # This ForeignKey with limit_choices_to using Q object with join can cause duplicates
++    author = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=models.Q(book__review__rating__gte=4)  # Join that can cause duplicates
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class ReviewForm(ModelForm):
++    class Meta:
++        model = Review
++        fields = ['author']
++
++# Create tables using Django's schema editor
++from django.db import connection
++from django.db.migrations.executor import MigrationExecutor
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++    schema_editor.create_model(Review)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1")
++author2 = Author.objects.create(name="Author 2")
++
++book1 = Book.objects.create(title="Book 1", author=author1)
++book2 = Book.objects.create(title="Book 2", author=author1)
++book3 = Book.objects.create(title="Book 3", author=author2)
++
++# Create multiple high-rated reviews for the same author
++# This should cause author1 to appear multiple times in the queryset due to joins
++Review.objects.create(book=book1, rating=5, author=author1)
++Review.objects.create(book=book2, rating=4, author=author1)
++
++# Test the form field queryset
++form = ReviewForm()
++author_field = form.fields['author']
++
++print("Queryset SQL:")
++print(author_field.queryset.query)
++print("\nQueryset results:")
++results = list(author_field.queryset)
++print(f"Number of results: {len(results)}")
++for i, author in enumerate(results):
++    print(f"{i+1}. {author.name} (id: {author.id})")
++
++print(f"\nExpected: 1 result (Author 1)")
++print(f"Actual: {len(results)} results")
++if len(results) > 1:
++    print("BUG: Duplicate options detected!")
++else:
++    print("No duplicates found")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..d7def83163
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,142 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++
++# Define test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Review(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    rating = models.IntegerField()
++    
++    # Test case 1: Q object with join (the main issue)
++    author_with_join = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=models.Q(book__review__rating__gte=4),
++        related_name='reviews_with_join'
++    )
++    
++    # Test case 2: Simple Q object without join (should still work)
++    author_simple = models.ForeignKey(
++        Author,
++        on_delete=models.CASCADE, 
++        limit_choices_to=models.Q(name__startswith='A'),
++        related_name='reviews_simple'
++    )
++    
++    # Test case 3: Dictionary limit_choices_to (should still work)
++    author_dict = models.ForeignKey(
++        Author,
++        on_delete=models.CASCADE,
++        limit_choices_to={'name__startswith': 'A'},
++        related_name='reviews_dict'
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class ReviewForm1(ModelForm):
++    class Meta:
++        model = Review
++        fields = ['author_with_join']
++
++class ReviewForm2(ModelForm):
++    class Meta:
++        model = Review
++        fields = ['author_simple']
++
++class ReviewForm3(ModelForm):
++    class Meta:
++        model = Review
++        fields = ['author_dict']
++
++# Create tables using Django's schema editor
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++    schema_editor.create_model(Review)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1")
++author2 = Author.objects.create(name="Author 2") 
++author3 = Author.objects.create(name="Bob Writer")
++
++book1 = Book.objects.create(title="Book 1", author=author1)
++book2 = Book.objects.create(title="Book 2", author=author1)
++book3 = Book.objects.create(title="Book 3", author=author2)
++
++# Create multiple high-rated reviews for the same author
++Review.objects.create(book=book1, rating=5, author_with_join=author1, author_simple=author1, author_dict=author1)
++Review.objects.create(book=book2, rating=4, author_with_join=author1, author_simple=author1, author_dict=author1)
++Review.objects.create(book=book3, rating=2, author_with_join=author2, author_simple=author2, author_dict=author2)
++
++print("=== Test Case 1: Q object with join (main issue) ===")
++form1 = ReviewForm1()
++field1 = form1.fields['author_with_join']
++results1 = list(field1.queryset)
++print(f"Results: {len(results1)} - {[a.name for a in results1]}")
++print(f"Expected: 1 result (Author 1 only)")
++print(f"Status: {'PASS' if len(results1) == 1 and results1[0].name == 'Author 1' else 'FAIL'}")
++
++print("\n=== Test Case 2: Simple Q object without join ===")
++form2 = ReviewForm2()
++field2 = form2.fields['author_simple']
++results2 = list(field2.queryset)
++print(f"Results: {len(results2)} - {[a.name for a in results2]}")
++print(f"Expected: 2 results (Author 1, Author 2)")
++print(f"Status: {'PASS' if len(results2) == 2 and set(a.name for a in results2) == {'Author 1', 'Author 2'} else 'FAIL'}")
++
++print("\n=== Test Case 3: Dictionary limit_choices_to ===")
++form3 = ReviewForm3()
++field3 = form3.fields['author_dict']
++results3 = list(field3.queryset)
++print(f"Results: {len(results3)} - {[a.name for a in results3]}")
++print(f"Expected: 2 results (Author 1, Author 2)")
++print(f"Status: {'PASS' if len(results3) == 2 and set(a.name for a in results3) == {'Author 1', 'Author 2'} else 'FAIL'}")
++
++print("\n=== Summary ===")
++all_pass = (
++    len(results1) == 1 and results1[0].name == 'Author 1' and
++    len(results2) == 2 and set(a.name for a in results2) == {'Author 1', 'Author 2'} and
++    len(results3) == 2 and set(a.name for a in results3) == {'Author 1', 'Author 2'}
++)
++print(f"All tests: {'PASS' if all_pass else 'FAIL'}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..3e69865257
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++
++# Define test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    # Test case 1: limit_choices_to that returns no results
++    author_no_results = models.ForeignKey(
++        Author,
++        on_delete=models.CASCADE,
++        limit_choices_to=models.Q(name__startswith='Z'),  # No authors start with Z
++        related_name='books_no_results'
++    )
++    
++    # Test case 2: No limit_choices_to (should work normally)
++    author_no_limit = models.ForeignKey(
++        Author,
++        on_delete=models.CASCADE,
++        related_name='books_no_limit'
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class BookForm1(ModelForm):
++    class Meta:
++        model = Book
++        fields = ['author_no_results']
++
++class BookForm2(ModelForm):
++    class Meta:
++        model = Book
++        fields = ['author_no_limit']
++
++# Create tables using Django's schema editor
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1")
++author2 = Author.objects.create(name="Author 2")
++
++print("=== Test Case 1: limit_choices_to with no results ===")
++form1 = BookForm1()
++field1 = form1.fields['author_no_results']
++results1 = list(field1.queryset)
++print(f"Results: {len(results1)} - {[a.name for a in results1]}")
++print(f"Expected: 0 results")
++print(f"Status: {'PASS' if len(results1) == 0 else 'FAIL'}")
++
++print("\n=== Test Case 2: No limit_choices_to ===")
++form2 = BookForm2()
++field2 = form2.fields['author_no_limit']
++results2 = list(field2.queryset)
++print(f"Results: {len(results2)} - {[a.name for a in results2]}")
++print(f"Expected: 2 results (Author 1, Author 2)")
++print(f"Status: {'PASS' if len(results2) == 2 and set(a.name for a in results2) == {'Author 1', 'Author 2'} else 'FAIL'}")
++
++print("\n=== Summary ===")
++all_pass = (
++    len(results1) == 0 and
++    len(results2) == 2 and set(a.name for a in results2) == {'Author 1', 'Author 2'}
++)
++print(f"All edge case tests: {'PASS' if all_pass else 'FAIL'}")

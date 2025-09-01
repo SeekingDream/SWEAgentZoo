@@ -1,0 +1,404 @@
+diff --git a/django/contrib/admin/utils.py b/django/contrib/admin/utils.py
+index e4ddc8f017..da9047ff7f 100644
+--- a/django/contrib/admin/utils.py
++++ b/django/contrib/admin/utils.py
+@@ -1,3 +1,4 @@
++import json
+ import datetime
+ import decimal
+ from collections import defaultdict
+@@ -398,6 +399,14 @@ def display_for_field(value, field, empty_value_display):
+         return formats.number_format(value)
+     elif isinstance(field, models.FileField) and value:
+         return format_html('<a href="{}">{}</a>', value.url, value)
++    elif isinstance(field, getattr(models, "JSONField", type(None))):
++        # Handle JSONField specially to ensure proper JSON formatting
++        # Similar to forms.JSONField.prepare_value but handle InvalidJSONInput
++        try:
++            return json.dumps(value, cls=getattr(field, "encoder", None))
++        except (TypeError, ValueError):
++            # If we cannot serialize, fall back to string representation
++            return str(value)
+     else:
+         return display_for_value(value, empty_value_display)
+ 
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..36547fc3e3
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++import json
++
++def test_fix_behavior():
++    """
++    Test the behavior of the JSONField fix in display_for_field.
++    This simulates what happens in the Django admin when displaying JSONField values.
++    """
++    
++    print("=== JSONField Display Fix Verification ===\n")
++    
++    # Test cases that demonstrate the fix
++    test_cases = [
++        {"foo": "bar"},
++        {"nested": {"key": "value", "number": 42}},
++        [1, 2, 3, "mixed", {"nested": True}],
++        "simple string",
++        42,
++        True,
++        False,
++        None,
++    ]
++    
++    print("Before fix: JSONField values would display as Python repr()")
++    print("After fix: JSONField values display as proper JSON\n")
++    
++    for i, test_value in enumerate(test_cases, 1):
++        print(f"Test case {i}:")
++        print(f"  Input value: {test_value}")
++        print(f"  Input type: {type(test_value).__name__}")
++        
++        # Simulate the old behavior (what would happen without the fix)
++        old_behavior = str(test_value)
++        
++        # Simulate the new behavior (with the fix)
++        if test_value is None:
++            new_behavior = ""  # Would use empty_value_display
++        else:
++            try:
++                new_behavior = json.dumps(test_value)
++            except (TypeError, ValueError):
++                new_behavior = str(test_value)
++        
++        print(f"  Old behavior: {old_behavior}")
++        print(f"  New behavior: {new_behavior}")
++        
++        # Check if new behavior produces valid JSON
++        if test_value is not None:
++            try:
++                json.loads(new_behavior)
++                print(f"  ✓ New behavior produces valid JSON")
++            except json.JSONDecodeError:
++                print(f"  - New behavior is not JSON (fallback case)")
++        
++        print()
++
++def test_edge_cases():
++    """Test edge cases and error handling."""
++    
++    print("=== Edge Cases ===\n")
++    
++    # Test non-serializable object
++    class NonSerializable:
++        def __str__(self):
++            return "NonSerializable instance"
++    
++    non_serializable = NonSerializable()
++    print("Non-serializable object:")
++    print(f"  Input: {non_serializable}")
++    
++    try:
++        result = json.dumps(non_serializable)
++        print(f"  JSON result: {result}")
++    except (TypeError, ValueError):
++        result = str(non_serializable)
++        print(f"  Fallback result: {result}")
++    
++    print()
++
++if __name__ == "__main__":
++    test_fix_behavior()
++    test_edge_cases()
++    
++    print("=== Summary ===")
++    print("The fix ensures that JSONField values in Django admin readonly fields")
++    print("are displayed as proper JSON strings instead of Python dict/list representations.")
++    print("This makes the displayed values valid JSON that can be copied and used elsewhere.")
+diff --git a/minimal_test.py b/minimal_test.py
+new file mode 100644
+index 0000000000..e34b46ce92
+--- /dev/null
++++ b/minimal_test.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++
++import sys
++import json
++
++# Add the django directory to the path
++sys.path.insert(0, './django')
++
++# Mock the necessary Django components to avoid full setup
++class MockModels:
++    class JSONField:
++        def __init__(self, encoder=None):
++            self.encoder = encoder
++
++# Create a minimal test
++def test_display_for_field():
++    # Import the function directly
++    from django.contrib.admin.utils import display_for_field
++    
++    # Create a mock JSONField
++    json_field = MockModels.JSONField()
++    
++    # Test the main case from the PR description
++    test_value = {"foo": "bar"}
++    print(f"Input: {test_value}")
++    print(f"Type: {type(test_value)}")
++    
++    result = display_for_field(test_value, json_field, "")
++    print(f"Output: {result}")
++    print(f"Output type: {type(result)}")
++    
++    # Check if result is valid JSON
++    try:
++        parsed = json.loads(result)
++        print("SUCCESS: Valid JSON produced")
++        print(f"Parsed back to: {parsed}")
++        if parsed == test_value:
++            print("SUCCESS: Round-trip successful")
++        else:
++            print(f"ERROR: Round-trip failed")
++    except Exception as e:
++        print(f"ERROR: Invalid JSON: {e}")
++
++if __name__ == "__main__":
++    test_display_for_field()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ffa6e01a7a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++
++# Simulate the issue described in the PR
++import json
++from django.contrib.admin.utils import display_for_field
++from django.db import models
++
++# Mock a JSONField for testing
++class MockJSONField:
++    def __init__(self):
++        pass
++
++# Test the current behavior
++def test_current_behavior():
++    print("Testing current behavior:")
++    
++    # Simulate a JSON value as it would be stored
++    json_value = {"foo": "bar"}
++    field = MockJSONField()
++    
++    # This is what currently happens - it goes to display_for_value
++    # which just calls str() on the dict, resulting in {'foo': 'bar'}
++    result = display_for_field(json_value, field, "")
++    print(f"Current result: {result}")
++    print(f"Is valid JSON? {is_valid_json(result)}")
++    
++    # What we want instead
++    expected = json.dumps(json_value)
++    print(f"Expected result: {expected}")
++    print(f"Is valid JSON? {is_valid_json(expected)}")
++
++def is_valid_json(s):
++    try:
++        json.loads(s)
++        return True
++    except (json.JSONDecodeError, TypeError):
++        return False
++
++if __name__ == "__main__":
++    test_current_behavior()
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..4852c10faa
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import json
++
++# Add the django directory to the path
++sys.path.insert(0, './django')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django.conf.global_settings')
++
++import django
++from django.conf import settings
++
++# Configure minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models.fields.json import JSONField
++from django.contrib.admin.utils import display_for_field
++
++def test_jsonfield_display():
++    print("Testing JSONField display fix:")
++    
++    # Create a JSONField instance
++    json_field = JSONField()
++    
++    # Test the main case from the PR description
++    test_value = {"foo": "bar"}
++    print(f"Input: {test_value}")
++    result = display_for_field(test_value, json_field, "")
++    print(f"Output: {result}")
++    
++    # Check if result is valid JSON
++    try:
++        parsed = json.loads(result)
++        print("SUCCESS: Valid JSON produced")
++        print(f"Parsed back to: {parsed}")
++        if parsed == test_value:
++            print("SUCCESS: Round-trip successful")
++        else:
++            print(f"ERROR: Round-trip failed: {parsed} != {test_value}")
++    except (json.JSONDecodeError, TypeError) as e:
++        print(f"ERROR: Invalid JSON: {e}")
++    
++    # Test a few more cases
++    test_cases = [
++        [1, 2, 3],
++        "simple string",
++        42,
++        True,
++    ]
++    
++    for test_value in test_cases:
++        result = display_for_field(test_value, json_field, "")
++        try:
++            json.loads(result)
++            print(f"SUCCESS: {test_value} -> {result} (valid JSON)")
++        except:
++            print(f"ERROR: {test_value} -> {result} (invalid JSON)")
++
++if __name__ == "__main__":
++    test_jsonfield_display()
+diff --git a/test_jsonfield_fix.py b/test_jsonfield_fix.py
+new file mode 100644
+index 0000000000..84ed705443
+--- /dev/null
++++ b/test_jsonfield_fix.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++import json
++
++# Add the django directory to the path
++sys.path.insert(0, '.')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django.conf.global_settings')
++
++import django
++from django.conf import settings
++from django.db.models.fields.json import JSONField
++from django.contrib.admin.utils import display_for_field
++
++# Configure minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_jsonfield_display():
++    print("Testing JSONField display fix:")
++    
++    # Create a JSONField instance
++    json_field = JSONField()
++    
++    # Test cases
++    test_cases = [
++        {"foo": "bar"},
++        {"nested": {"key": "value"}},
++        [1, 2, 3],
++        "simple string",
++        42,
++        True,
++        None,
++    ]
++    
++    for i, test_value in enumerate(test_cases):
++        print(f"\nTest case {i+1}: {test_value}")
++        result = display_for_field(test_value, json_field, "")
++        print(f"Result: {result}")
++        
++        if test_value is None:
++            print("Expected empty display for None")
++        else:
++            # Check if result is valid JSON
++            try:
++                parsed = json.loads(result)
++                print(f"✓ Valid JSON, parsed back to: {parsed}")
++                # Check if it round-trips correctly
++                if parsed == test_value:
++                    print("✓ Round-trip successful")
++                else:
++                    print(f"⚠ Round-trip mismatch: {parsed} != {test_value}")
++            except (json.JSONDecodeError, TypeError) as e:
++                print(f"✗ Invalid JSON: {e}")
++
++def test_edge_cases():
++    print("\n\nTesting edge cases:")
++    
++    json_field = JSONField()
++    
++    # Test with custom encoder
++    class CustomEncoder(json.JSONEncoder):
++        def default(self, obj):
++            if isinstance(obj, set):
++                return list(obj)
++            return super().default(obj)
++    
++    json_field_with_encoder = JSONField(encoder=CustomEncoder)
++    
++    # Test with a set (not normally JSON serializable)
++    test_set = {1, 2, 3}
++    print(f"\nTesting set with custom encoder: {test_set}")
++    result = display_for_field(test_set, json_field_with_encoder, "")
++    print(f"Result: {result}")
++    
++    # Test with non-serializable object (should fall back to str)
++    class NonSerializable:
++        def __str__(self):
++            return "NonSerializable object"
++    
++    non_serializable = NonSerializable()
++    print(f"\nTesting non-serializable object: {non_serializable}")
++    result = display_for_field(non_serializable, json_field, "")
++    print(f"Result: {result}")
++
++if __name__ == "__main__":
++    test_jsonfield_display()
++    test_edge_cases()

@@ -1,0 +1,221 @@
+diff --git a/lib/matplotlib/widgets.py b/lib/matplotlib/widgets.py
+index ebe5da43e2..7c6b1bfb59 100644
+--- a/lib/matplotlib/widgets.py
++++ b/lib/matplotlib/widgets.py
+@@ -531,6 +531,12 @@ class Slider(SliderBase):
+         if self.ignore(event) or event.button != 1:
+             return
+ 
++        # Check if axes has been removed from figure (e.g., by clf())
++        if self.ax.figure is None or self.ax not in self.ax.figure.axes:
++            # Axes has been destroyed, stop processing events
++            self.drag_active = False
++            return
++
+         if event.name == 'button_press_event' and event.inaxes == self.ax:
+             self.drag_active = True
+             event.canvas.grab_mouse(self.ax)
+@@ -869,6 +875,12 @@ class RangeSlider(SliderBase):
+         if self.ignore(event) or event.button != 1:
+             return
+ 
++        # Check if axes has been removed from figure (e.g., by clf())
++        if self.ax.figure is None or self.ax not in self.ax.figure.axes:
++            # Axes has been destroyed, stop processing events
++            self.drag_active = False
++            return
++
+         if event.name == "button_press_event" and event.inaxes == self.ax:
+             self.drag_active = True
+             event.canvas.grab_mouse(self.ax)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..299336a616
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++def onchanged(values):
++    print("on changed")
++    print(values)
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def onclick(e):
++    print("on click")
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++    ax = pyplot.axes([0.1, 0.30, 0.8, 0.1])
++    global button
++    button = widgets.Button(ax, "Test")
++    button.on_clicked(onclick)
++
++addElements()
++
++pyplot.show()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..3d8f1378b6
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,58 @@
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend for testing
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++def onchanged_range(values):
++    print("RangeSlider on_changed called with:", values)
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++    print("RangeSlider callback completed successfully")
++
++def onchanged_regular(value):
++    print("Regular Slider on_changed called with:", value)
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++    print("Regular Slider callback completed successfully")
++
++def onclick(e):
++    print("Button on_click called")
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++    print("Button callback completed successfully")
++
++def addElements():
++    # Add RangeSlider
++    ax1 = pyplot.axes([0.1, 0.6, 0.8, 0.1])
++    global range_slider
++    range_slider = widgets.RangeSlider(ax1, "Range", valmin=1, valmax=10, valinit=(1, 10))
++    range_slider.on_changed(onchanged_range)
++    
++    # Add regular Slider
++    ax2 = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global regular_slider
++    regular_slider = widgets.Slider(ax2, "Regular", valmin=1, valmax=10, valinit=5)
++    regular_slider.on_changed(onchanged_regular)
++    
++    # Add Button
++    ax3 = pyplot.axes([0.1, 0.30, 0.8, 0.1])
++    global button
++    button = widgets.Button(ax3, "Test")
++    button.on_clicked(onclick)
++
++print("Setting up initial elements...")
++addElements()
++
++print("\nTesting RangeSlider callback...")
++range_slider.set_val((2, 8))
++
++print("\nTesting regular Slider callback...")
++regular_slider.set_val(7)
++
++print("\nTesting Button callback...")
++button._observers.process('clicked', None)
++
++print("\nAll tests completed successfully!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..c9ba72b496
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,41 @@
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend for testing
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++def onchanged(values):
++    print("on changed called with:", values)
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++    print("callback completed successfully")
++
++def onclick(e):
++    print("on click")
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++    print("button callback completed successfully")
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++    ax = pyplot.axes([0.1, 0.30, 0.8, 0.1])
++    global button
++    button = widgets.Button(ax, "Test")
++    button.on_clicked(onclick)
++
++print("Setting up initial elements...")
++addElements()
++
++print("Testing slider callback...")
++# Simulate slider change that would trigger the callback
++slider.set_val((2, 8))
++
++print("Testing button callback...")
++# Simulate button click
++button._observers.process('clicked', None)
++
++print("All tests completed successfully!")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..7a4d887c6d
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,39 @@
++import matplotlib
++matplotlib.use('Agg')  # Use non-interactive backend for testing
++import matplotlib.pyplot as pyplot
++import matplotlib.widgets as widgets
++
++def onchanged(values):
++    print("on changed")
++    print(values)
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def onclick(e):
++    print("on click")
++    pyplot.clf()
++    addElements()
++    pyplot.draw()
++
++def addElements():
++    ax = pyplot.axes([0.1, 0.45, 0.8, 0.1])
++    global slider
++    slider = widgets.RangeSlider(ax, "Test", valmin=1, valmax=10, valinit=(1, 10))
++    slider.on_changed(onchanged)
++    ax = pyplot.axes([0.1, 0.30, 0.8, 0.1])
++    global button
++    button = widgets.Button(ax, "Test")
++    button.on_clicked(onclick)
++
++# This is the exact code from the PR description
++addElements()
++
++# Test the scenario - simulate what would happen during interaction
++print("Testing RangeSlider callback (simulating the original issue)...")
++slider.set_val((3, 7))
++
++print("Testing Button callback...")
++button._observers.process('clicked', None)
++
++print("Test completed - no blocking occurred!")

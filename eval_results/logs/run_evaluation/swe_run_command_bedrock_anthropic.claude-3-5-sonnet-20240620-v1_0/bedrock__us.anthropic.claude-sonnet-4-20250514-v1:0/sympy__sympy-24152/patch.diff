@@ -1,0 +1,174 @@
+diff --git a/sympy/physics/quantum/tensorproduct.py b/sympy/physics/quantum/tensorproduct.py
+index 78accaf295..b32d2a4388 100644
+--- a/sympy/physics/quantum/tensorproduct.py
++++ b/sympy/physics/quantum/tensorproduct.py
+@@ -246,9 +246,10 @@ def _eval_expand_tensorproduct(self, **hints):
+             if isinstance(args[i], Add):
+                 for aa in args[i].args:
+                     tp = TensorProduct(*args[:i] + (aa,) + args[i + 1:])
+-                    if isinstance(tp, TensorProduct):
+-                        tp = tp._eval_expand_tensorproduct()
+-                    add_args.append(tp)
++                    c_part, nc_part = tp.args_cnc()
++                    if len(nc_part)==1 and isinstance(nc_part[0], TensorProduct):
++                        nc_part = (nc_part[0]._eval_expand_tensorproduct(), )
++                    add_args.append(Mul(*c_part)*Mul(*nc_part))
+                 break
+ 
+         if add_args:
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..406eaed193
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,35 @@
++from sympy import *
++from sympy.physics.quantum import *
++
++print("=== Testing basic TensorProduct functionality ===\n")
++
++# Test basic construction
++U = Operator('U')
++V = Operator('V')
++
++print("Test 1: Basic TensorProduct construction")
++tp1 = TensorProduct(U, V)
++print(f"TensorProduct(U, V) = {tp1}")
++
++print("\nTest 2: TensorProduct with scalars")
++tp2 = TensorProduct(2*U, 3*V)
++print(f"TensorProduct(2*U, 3*V) = {tp2}")
++
++print("\nTest 3: TensorProduct dagger")
++tp3 = Dagger(TensorProduct(U, V))
++print(f"Dagger(TensorProduct(U, V)) = {tp3}")
++
++print("\nTest 4: TensorProduct with matrices")
++from sympy import Matrix
++m1 = Matrix([[1, 2], [3, 4]])
++m2 = Matrix([[1, 0], [0, 1]])
++tp4 = TensorProduct(m1, m2)
++print(f"TensorProduct of matrices shape: {tp4.shape}")
++
++print("\nTest 5: Nested expansion (should not change)")
++tp5 = TensorProduct(U, V)
++expanded5 = tp5.expand(tensorproduct=True)
++print(f"TensorProduct(U, V).expand() = {expanded5}")
++print(f"Should be unchanged: {tp5 == expanded5}")
++
++print("\n=== Basic functionality tests completed ===")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..1d83d92e4f
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,48 @@
++from sympy import *
++from sympy.physics.quantum import *
++
++print("=== Comprehensive TensorProduct Expansion Tests ===\n")
++
++# Test 1: Original bug case
++print("Test 1: Original bug case")
++U = Operator('U')
++V = Operator('V')
++P = TensorProduct(2*U - V, U + V)
++expanded = P.expand(tensorproduct=True)
++print(f"TensorProduct(2*U - V, U + V).expand() = {expanded}")
++expected = 2*TensorProduct(U, U) + 2*TensorProduct(U, V) - TensorProduct(V, U) - TensorProduct(V, V)
++print(f"Expected: {expected}")
++print(f"Match: {expanded.equals(expected)}\n")
++
++# Test 2: Simple case without scalar factors
++print("Test 2: Simple case without scalar factors")
++P2 = TensorProduct(U + V, U + V)
++expanded2 = P2.expand(tensorproduct=True)
++print(f"TensorProduct(U + V, U + V).expand() = {expanded2}")
++expected2 = TensorProduct(U, U) + TensorProduct(U, V) + TensorProduct(V, U) + TensorProduct(V, V)
++print(f"Expected: {expected2}")
++print(f"Match: {expanded2.equals(expected2)}\n")
++
++# Test 3: Three factors
++print("Test 3: Three factors")
++W = Operator('W')
++P3 = TensorProduct(U + V, 2*W, U + V)
++expanded3 = P3.expand(tensorproduct=True)
++print(f"TensorProduct(U + V, 2*W, U + V).expand() = {expanded3}")
++print(f"Should have 4 terms with factor 2\n")
++
++# Test 4: Edge case - zero factor
++print("Test 4: Edge case with zero")
++P4 = TensorProduct(U - U, V)
++expanded4 = P4.expand(tensorproduct=True)
++print(f"TensorProduct(U - U, V).expand() = {expanded4}")
++print(f"Should be 0: {expanded4 == 0}\n")
++
++# Test 5: Single factor (should not change)
++print("Test 5: Single factor")
++P5 = TensorProduct(U + V)
++expanded5 = P5.expand(tensorproduct=True)
++print(f"TensorProduct(U + V).expand() = {expanded5}")
++print(f"Should equal U + V: {expanded5 == U + V}\n")
++
++print("=== All tests completed ===")
+diff --git a/test_qapply.py b/test_qapply.py
+new file mode 100644
+index 0000000000..3cd61e1bab
+--- /dev/null
++++ b/test_qapply.py
+@@ -0,0 +1,26 @@
++from sympy import *
++from sympy.physics.quantum import *
++
++print("=== Testing qapply() with TensorProduct expansion ===\n")
++
++# Create some quantum states
++psi = Ket('psi')
++phi = Ket('phi')
++
++# Create operators
++U = Operator('U')
++V = Operator('V')
++
++# Test qapply with TensorProduct that has scalar factors
++print("Test: qapply with TensorProduct containing scalar factors")
++tp_op = TensorProduct(2*U - V, U + V)
++tp_state = TensorProduct(psi, phi)
++
++print(f"Operator: {tp_op}")
++print(f"State: {tp_state}")
++
++# This should work correctly now with our fix
++result = qapply(tp_op * tp_state)
++print(f"qapply result: {result}")
++
++print("\n=== qapply test completed ===")
+diff --git a/test_tensorproduct_bug.py b/test_tensorproduct_bug.py
+new file mode 100644
+index 0000000000..859a154082
+--- /dev/null
++++ b/test_tensorproduct_bug.py
+@@ -0,0 +1,23 @@
++from sympy import *
++from sympy.physics.quantum import *
++
++# Test case from the PR description
++U = Operator('U')
++V = Operator('V')
++P = TensorProduct(2*U - V, U + V)
++print("Original TensorProduct:")
++print(P) 
++
++print("\nExpanded (current buggy behavior):")
++expanded = P.expand(tensorproduct=True)
++print(expanded)
++
++print("\nExpected result should be:")
++print("2*U x (U + V) - V x (U + V)")
++print("Which should further expand to:")
++print("2*U x U + 2*U x V - V x U - V x V")
++
++# Let's also test the workaround mentioned in the PR
++print("\nWorkaround - expanding twice:")
++expanded_twice = P.expand(tensorproduct=True).expand(tensorproduct=True)
++print(expanded_twice)

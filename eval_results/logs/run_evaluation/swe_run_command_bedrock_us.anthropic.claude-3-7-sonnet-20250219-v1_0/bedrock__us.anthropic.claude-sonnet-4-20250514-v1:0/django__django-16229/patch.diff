@@ -1,0 +1,286 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 2a98396cad..d590606ccd 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1014,7 +1014,7 @@ class Field(RegisterLookupMixin):
+         if self.has_default():
+             if callable(self.default):
+                 defaults["initial"] = self.default
+-                defaults["show_hidden_initial"] = True
++                defaults["show_hidden_initial"] = False
+             else:
+                 defaults["initial"] = self.get_default()
+         if self.choices is not None:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..6167e001cf
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++        'django.contrib.sessions',
++        'django.contrib.messages',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.contrib import admin
++from django.core.exceptions import ValidationError
++
++# Models
++class Thing(models.Model):
++    name = models.CharField(max_length=100, default="test")
++    
++    class Meta:
++        app_label = '__main__'
++
++class RelatedModel(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE)
++    plop = models.TextField(default=list)  # Callable default using built-in field
++    
++    class Meta:
++        app_label = '__main__'
++
++# Forms
++class RelatedModelForm(forms.ModelForm):
++    def clean(self):
++        raise ValidationError("whatever")
++    
++    class Meta:
++        model = RelatedModel
++        fields = '__all__'
++
++# Test the issue
++def test_callable_default_issue():
++    print("Testing callable default issue...")
++    
++    # Create a new instance (simulating admin add form)
++    thing = Thing()
++    related = RelatedModel(thing=thing)
++    
++    print(f"Related model plop field default: {related._meta.get_field('plop').default}")
++    print(f"Related model plop value: {related.plop}")
++    
++    # Create form with the instance
++    form = RelatedModelForm(instance=related)
++    
++    # Check the field's show_hidden_initial property
++    plop_field = form.fields['plop']
++    print(f"Form field show_hidden_initial: {plop_field.show_hidden_initial}")
++    
++    # Check initial value
++    print(f"Form initial data: {form.initial}")
++    
++    # Simulate form rendering to see if hidden initial is created
++    bound_field = form['plop']
++    print(f"Bound field value: {bound_field.value()}")
++    print(f"Bound field html: {str(bound_field)}")
++    
++    return form
++
++if __name__ == '__main__':
++    test_callable_default_issue()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..e892c28875
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,100 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++        'django.contrib.sessions',
++        'django.contrib.messages',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.contrib import admin
++from django.core.exceptions import ValidationError
++
++def default_list():
++    return []
++
++def default_string():
++    return "default"
++
++# Models
++class TestModel(models.Model):
++    # Field with callable default (should have show_hidden_initial=False)
++    callable_default_field = models.TextField(default=list)
++    
++    # Field with callable default function (should have show_hidden_initial=False)  
++    callable_func_field = models.CharField(max_length=100, default=default_string)
++    
++    # Field with non-callable default (should have show_hidden_initial=False by default)
++    static_default_field = models.CharField(max_length=100, default="static")
++    
++    # Field with no default (should have show_hidden_initial=False by default)
++    no_default_field = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Forms
++class TestModelForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = '__all__'
++
++def test_show_hidden_initial_behavior():
++    print("Testing show_hidden_initial behavior for different field types...")
++    
++    # Create a new instance
++    instance = TestModel()
++    
++    # Create form with the instance
++    form = TestModelForm(instance=instance)
++    
++    # Test each field
++    fields_to_test = [
++        ('callable_default_field', 'Field with callable default (list)'),
++        ('callable_func_field', 'Field with callable default function'),
++        ('static_default_field', 'Field with static default'),
++        ('no_default_field', 'Field with no default'),
++    ]
++    
++    for field_name, description in fields_to_test:
++        field = form.fields[field_name]
++        model_field = instance._meta.get_field(field_name)
++        
++        print(f"\n{description}:")
++        print(f"  Model field default: {getattr(model_field, 'default', 'NO_DEFAULT')}")
++        print(f"  Model field has_default(): {model_field.has_default()}")
++        if model_field.has_default():
++            print(f"  Model field default is callable: {callable(model_field.default)}")
++        print(f"  Form field show_hidden_initial: {field.show_hidden_initial}")
++        
++        # Check if hidden input is generated
++        bound_field = form[field_name]
++        html = str(bound_field)
++        has_hidden_initial = 'type="hidden"' in html and f'name="initial-{field_name}"' in html
++        print(f"  Hidden initial input generated: {has_hidden_initial}")
++
++if __name__ == '__main__':
++    test_show_hidden_initial_behavior()
+diff --git a/test_explicit_override.py b/test_explicit_override.py
+new file mode 100644
+index 0000000000..e8fc17c5a9
+--- /dev/null
++++ b/test_explicit_override.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++        'django.contrib.sessions',
++        'django.contrib.messages',
++        '__main__',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++class TestModel(models.Model):
++    callable_field = models.TextField(default=list)
++    
++    class Meta:
++        app_label = '__main__'
++
++class TestModelForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = '__all__'
++    
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        # Explicitly override show_hidden_initial if needed
++        self.fields['callable_field'].show_hidden_initial = True
++
++def test_explicit_override():
++    print("Testing explicit override of show_hidden_initial...")
++    
++    instance = TestModel()
++    form = TestModelForm(instance=instance)
++    
++    field = form.fields['callable_field']
++    print(f"Form field show_hidden_initial: {field.show_hidden_initial}")
++    
++    # Check if hidden input is generated when explicitly set to True
++    bound_field = form['callable_field']
++    html = str(bound_field)
++    has_hidden_initial = 'type="hidden"' in html and 'name="initial-callable_field"' in html
++    print(f"Hidden initial input generated: {has_hidden_initial}")
++    print(f"HTML: {html}")
++
++if __name__ == '__main__':
++    test_explicit_override()

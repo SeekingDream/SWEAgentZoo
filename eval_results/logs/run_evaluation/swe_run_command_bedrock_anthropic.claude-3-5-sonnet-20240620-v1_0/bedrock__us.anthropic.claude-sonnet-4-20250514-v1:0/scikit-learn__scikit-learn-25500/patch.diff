@@ -1,0 +1,209 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..3dee40127
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++print("Testing CalibratedClassifierCV with pandas output...")
++
++# Set pandas output
++set_config(transform_output="pandas")
++
++# Create model
++model = CalibratedClassifierCV(SGDClassifier(), method='isotonic')
++
++# Generate some test data
++X = np.arange(90).reshape(30, -1)
++y = np.arange(30) % 2
++
++print("Fitting model...")
++model.fit(X, y)
++
++print("Making predictions...")
++try:
++    predictions = model.predict(X)
++    print("Success! Predictions shape:", predictions.shape)
++except Exception as e:
++    print("Error occurred:", str(e))
++    print("Error type:", type(e).__name__)
+diff --git a/sklearn/calibration.py b/sklearn/calibration.py
+index 2c4a33616..34aadd2e9 100644
+--- a/sklearn/calibration.py
++++ b/sklearn/calibration.py
+@@ -760,7 +760,7 @@ class _CalibratedClassifier:
+                 # When binary, `predictions` consists only of predictions for
+                 # clf.classes_[1] but `pos_class_indices` = 0
+                 class_idx += 1
+-            proba[:, class_idx] = calibrator.predict(this_pred)
++            proba[:, class_idx] = np.asarray(calibrator.predict(this_pred)).ravel()
+ 
+         # Normalize the probabilities
+         if n_classes == 2:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..0f9ea7feb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,53 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++def test_calibration(method, pandas_output=False):
++    print(f"\nTesting {method} calibration with pandas_output={pandas_output}")
++    
++    # Set output configuration
++    if pandas_output:
++        set_config(transform_output="pandas")
++    else:
++        set_config(transform_output="default")
++    
++    # Create model
++    model = CalibratedClassifierCV(SGDClassifier(random_state=42), method=method, cv=3)
++    
++    # Generate some test data
++    X = np.random.rand(100, 3)
++    y = (X[:, 0] + X[:, 1] > 1.0).astype(int)
++    
++    try:
++        print("  Fitting model...")
++        model.fit(X, y)
++        
++        print("  Making predictions...")
++        predictions = model.predict(X)
++        
++        print("  Getting probabilities...")
++        probabilities = model.predict_proba(X)
++        
++        print(f"  Success! Predictions shape: {predictions.shape}")
++        print(f"  Probabilities shape: {probabilities.shape}")
++        print(f"  Probabilities sum (should be ~1.0): {probabilities.sum(axis=1)[:5]}")
++        
++    except Exception as e:
++        print(f"  Error occurred: {str(e)}")
++        print(f"  Error type: {type(e).__name__}")
++        return False
++    
++    return True
++
++# Test all combinations
++methods = ['isotonic', 'sigmoid']
++pandas_settings = [False, True]
++
++all_passed = True
++for method in methods:
++    for pandas_output in pandas_settings:
++        success = test_calibration(method, pandas_output)
++        all_passed = all_passed and success
++
++print(f"\nAll tests passed: {all_passed}")
+diff --git a/test_default_behavior.py b/test_default_behavior.py
+new file mode 100644
+index 000000000..d4e0b2b1a
+--- /dev/null
++++ b/test_default_behavior.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++print("Testing default behavior (no pandas output)...")
++
++# Explicitly set to default
++set_config(transform_output="default")
++
++model = CalibratedClassifierCV(SGDClassifier(random_state=42), method='isotonic')
++X = np.random.rand(50, 3)
++y = np.random.randint(0, 2, 50)
++
++try:
++    model.fit(X, y)
++    predictions = model.predict(X)
++    probabilities = model.predict_proba(X)
++    
++    print("Success! Default behavior works correctly.")
++    print(f"Predictions shape: {predictions.shape}")
++    print(f"Probabilities shape: {probabilities.shape}")
++    print(f"Probabilities sum correctly: {np.allclose(probabilities.sum(axis=1), 1.0)}")
++    
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"Error type: {type(e).__name__}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..34c8be978
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,40 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++def test_edge_case(description, X, y):
++    print(f"\nTesting: {description}")
++    print(f"  X shape: {X.shape}, y shape: {y.shape}")
++    
++    set_config(transform_output="pandas")
++    model = CalibratedClassifierCV(SGDClassifier(random_state=42), method='isotonic', cv=2)
++    
++    try:
++        model.fit(X, y)
++        predictions = model.predict(X)
++        probabilities = model.predict_proba(X)
++        
++        print(f"  Success! Predictions shape: {predictions.shape}")
++        print(f"  Probabilities shape: {probabilities.shape}")
++        print(f"  Probabilities are valid: {np.allclose(probabilities.sum(axis=1), 1.0)}")
++        return True
++        
++    except Exception as e:
++        print(f"  Error: {e}")
++        return False
++
++# Test various edge cases
++test_cases = [
++    ("Small dataset", np.random.rand(10, 2), np.random.randint(0, 2, 10)),
++    ("Single feature", np.random.rand(50, 1), np.random.randint(0, 2, 50)),
++    ("Many features", np.random.rand(100, 10), np.random.randint(0, 2, 100)),
++    ("Multiclass", np.random.rand(60, 3), np.random.randint(0, 3, 60)),
++]
++
++all_passed = True
++for description, X, y in test_cases:
++    success = test_edge_case(description, X, y)
++    all_passed = all_passed and success
++
++print(f"\nAll edge case tests passed: {all_passed}")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 000000000..1ddb3008c
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,19 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++print("Testing the exact scenario from the PR description...")
++
++set_config(transform_output="pandas")
++model = CalibratedClassifierCV(SGDClassifier(), method='isotonic')
++model.fit(np.arange(90).reshape(30, -1), np.arange(30) % 2)
++
++try:
++    result = model.predict(np.arange(90).reshape(30, -1))
++    print("Success! The original issue has been fixed.")
++    print(f"Result shape: {result.shape}")
++    print(f"Result type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"Error type: {type(e).__name__}")

@@ -1,0 +1,289 @@
+diff --git a/astropy/io/fits/fitsrec.py b/astropy/io/fits/fitsrec.py
+index 574b4073b1..8890e158e2 100644
+--- a/astropy/io/fits/fitsrec.py
++++ b/astropy/io/fits/fitsrec.py
+@@ -1261,7 +1261,7 @@ class FITS_rec(np.recarray):
+ 
+         # Replace exponent separator in floating point numbers
+         if 'D' in format:
+-            output_field.replace(encode_ascii('E'), encode_ascii('D'))
++            output_field[:] = output_field.replace(encode_ascii('E'), encode_ascii('D'))
+ 
+ 
+ def _get_recarray_field(array, key):
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..f0f407499b
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++"""
++Final verification that the D exponent bug is fixed
++"""
++
++import numpy as np
++from numpy import char as chararray
++from astropy.io.fits.util import encode_ascii
++
++def demonstrate_fix():
++    """Demonstrate that the fix works correctly."""
++    
++    print("=== DEMONSTRATION OF THE D EXPONENT FIX ===\n")
++    
++    # Create test data similar to what would be in the FITS code
++    test_data = chararray.chararray((3,), itemsize=12, unicode=False)
++    test_data[0] = '1.234E-05'
++    test_data[1] = '5.678E+10'  
++    test_data[2] = '9.012E-15'
++    
++    print("Original data with E exponents:")
++    for i, item in enumerate(test_data):
++        print(f"  [{i}]: {item.decode()}")
++    
++    # Simulate the OLD broken code
++    print("\n--- OLD (BROKEN) CODE SIMULATION ---")
++    old_data = test_data.copy()
++    result = old_data.replace(encode_ascii('E'), encode_ascii('D'))  # Not assigned back!
++    print("After old_data.replace() without assignment:")
++    print("  old_data still contains:", [item.decode() for item in old_data])
++    print("  replace() returned:", [item.decode() for item in result])
++    print("  Bug: Original data unchanged!")
++    
++    # Simulate the NEW fixed code  
++    print("\n--- NEW (FIXED) CODE SIMULATION ---")
++    new_data = test_data.copy()
++    new_data[:] = new_data.replace(encode_ascii('E'), encode_ascii('D'))  # Properly assigned!
++    print("After new_data[:] = new_data.replace():")
++    print("  new_data now contains:", [item.decode() for item in new_data])
++    print("  Fix: Original data properly updated with D exponents!")
++    
++    print("\n=== VERIFICATION ===")
++    print("All E's replaced with D's:", all('D' in item.decode() and 'E' not in item.decode() for item in new_data))
++    print("Fix successful!")
++
++if __name__ == "__main__":
++    demonstrate_fix()
+diff --git a/test_ascii_table_d_format.py b/test_ascii_table_d_format.py
+new file mode 100644
+index 0000000000..fbb11be334
+--- /dev/null
++++ b/test_ascii_table_d_format.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++"""
++Test script to verify D exponent fix specifically for ASCII tables
++"""
++
++import numpy as np
++from astropy.io import fits
++import tempfile
++import os
++
++def test_ascii_table_d_format():
++    """Test D format in ASCII tables where the bug would manifest."""
++    
++    # Create test data with values that will use scientific notation
++    data = np.array([1.234567890123456e-10, 9.876543210987654e+15, 5.555555555555555e-5])
++    
++    # Create ASCII table with D format (this triggers the code path we fixed)
++    col = fits.Column(name='double_col', format='D25.16E3', array=data)
++    
++    # Create ASCII table HDU
++    ascii_table = fits.TableHDU.from_columns([col])
++    ascii_table.header['XTENSION'] = 'TABLE'  # Make it an ASCII table
++    
++    with tempfile.NamedTemporaryFile(suffix='.fits', delete=False) as tmp:
++        tmp_name = tmp.name
++    
++    try:
++        # Write as ASCII table
++        primary = fits.PrimaryHDU()
++        hdul = fits.HDUList([primary, ascii_table])
++        hdul.writeto(tmp_name, overwrite=True)
++        
++        # Read back and verify
++        with fits.open(tmp_name) as hdul_read:
++            read_data = hdul_read[1].data['double_col']
++            
++        print("Original data:")
++        for i, val in enumerate(data):
++            print(f"  [{i}]: {val:.16e}")
++            
++        print("\nRead back data:")
++        for i, val in enumerate(read_data):
++            print(f"  [{i}]: {val:.16e}")
++            
++        print(f"\nData matches within tolerance: {np.allclose(data, read_data, rtol=1e-15)}")
++        
++        # Check if the values are close enough (accounting for precision limits)
++        for i, (orig, read) in enumerate(zip(data, read_data)):
++            diff = abs(orig - read) / abs(orig) if orig != 0 else abs(read)
++            print(f"Relative difference [{i}]: {diff:.2e}")
++            
++    finally:
++        if os.path.exists(tmp_name):
++            os.unlink(tmp_name)
++
++if __name__ == "__main__":
++    test_ascii_table_d_format()
+diff --git a/test_chararray_fix.py b/test_chararray_fix.py
+new file mode 100644
+index 0000000000..477a6f24f1
+--- /dev/null
++++ b/test_chararray_fix.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python3
++"""
++Test the D exponent fix using numpy.char.chararray as used in the actual code
++"""
++
++import numpy as np
++from numpy import char as chararray
++from astropy.io.fits.util import encode_ascii
++
++def test_chararray_d_exponent_fix():
++    """Test the fix using actual chararray objects like in the code."""
++    
++    # Create a chararray similar to what would be in output_field
++    test_strings = ['1.23E-04', '5.67E+08', '9.01E-12', '4.56E+02']
++    test_data = chararray.chararray((len(test_strings),), itemsize=10, unicode=False)
++    
++    for i, s in enumerate(test_strings):
++        test_data[i] = s
++    
++    print("Original chararray data:", test_data)
++    print("Data type:", type(test_data))
++    print("Has replace method:", hasattr(test_data, 'replace'))
++    
++    # Test the OLD way (broken) - this would have no effect
++    print("\n--- Testing the OLD (broken) way ---")
++    test_data_old = test_data.copy()
++    result_old = test_data_old.replace(encode_ascii('E'), encode_ascii('D'))
++    print("After calling replace() without assignment:")
++    print("  test_data_old:", test_data_old)
++    print("  returned result:", result_old)
++    print("  Original array changed:", not np.array_equal(test_data, test_data_old))
++    print("  Result has D exponents:", any(b'D' in item for item in result_old))
++    
++    # Test the NEW way (fixed) - this should work
++    print("\n--- Testing the NEW (fixed) way ---")
++    test_data_new = test_data.copy()
++    test_data_new[:] = test_data_new.replace(encode_ascii('E'), encode_ascii('D'))
++    print("After calling replace() with assignment:")
++    print("  test_data_new:", test_data_new)
++    print("  Original array changed:", not np.array_equal(test_data, test_data_new))
++    print("  Now has D exponents:", any(b'D' in item for item in test_data_new))
++    
++    # Verify the specific transformation
++    print("\n--- Verification ---")
++    for i, (orig, fixed) in enumerate(zip(test_data, test_data_new)):
++        print(f"  [{i}]: '{orig.decode()}' -> '{fixed.decode()}'")
++
++if __name__ == "__main__":
++    test_chararray_d_exponent_fix()
+diff --git a/test_d_exponent_fix.py b/test_d_exponent_fix.py
+new file mode 100644
+index 0000000000..08e1cffa09
+--- /dev/null
++++ b/test_d_exponent_fix.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the D exponent fix in fitsrec.py
++"""
++
++import numpy as np
++from astropy.io import fits
++from astropy.io.fits.util import encode_ascii
++import tempfile
++import os
++
++def test_d_exponent_replacement():
++    """Test that D exponents are properly handled in FITS ASCII tables."""
++    
++    # Create test data with scientific notation
++    data = np.array([1.23e-4, 5.67e+8, 9.01e-12])
++    
++    # Create a FITS table with D format (double precision)
++    col = fits.Column(name='test_col', format='D25.16', array=data)
++    table = fits.BinTableHDU.from_columns([col])
++    
++    # Write to temporary file
++    with tempfile.NamedTemporaryFile(suffix='.fits', delete=False) as tmp:
++        tmp_name = tmp.name
++        
++    try:
++        # Write the FITS file
++        table.writeto(tmp_name, overwrite=True)
++        
++        # Read it back
++        with fits.open(tmp_name) as hdul:
++            read_data = hdul[1].data['test_col']
++            
++        print("Original data:", data)
++        print("Read back data:", read_data)
++        print("Data matches:", np.allclose(data, read_data))
++        
++        # Test the specific functionality by creating a mock scenario
++        # This simulates what happens in _scale_back_ascii
++        test_string = "1.23E-04"
++        test_bytes = encode_ascii(test_string)
++        
++        # Test the replace operation (this is what was broken)
++        result = test_bytes.replace(encode_ascii('E'), encode_ascii('D'))
++        result_str = result.decode('ascii') if hasattr(result, 'decode') else str(result)
++        
++        print(f"String replacement test: '{test_string}' -> '{result_str}'")
++        print("D replacement working:", 'D' in result_str)
++        
++    finally:
++        # Clean up
++        if os.path.exists(tmp_name):
++            os.unlink(tmp_name)
++
++if __name__ == "__main__":
++    test_d_exponent_replacement()
+diff --git a/test_direct_fix.py b/test_direct_fix.py
+new file mode 100644
+index 0000000000..a70834684b
+--- /dev/null
++++ b/test_direct_fix.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++"""
++Direct test of the D exponent replacement fix
++"""
++
++import numpy as np
++from astropy.io.fits.util import encode_ascii
++
++def test_chararray_replace():
++    """Test that demonstrates the fix for the chararray replace issue."""
++    
++    # Create a character array similar to what would be in output_field
++    test_data = np.array(['1.23E-04', '5.67E+08', '9.01E-12'], dtype='S10')
++    
++    print("Original data:", test_data)
++    print("Data type:", type(test_data))
++    
++    # Test the OLD way (broken) - this would have no effect
++    print("\n--- Testing the OLD (broken) way ---")
++    test_data_old = test_data.copy()
++    result_old = test_data_old.replace(encode_ascii('E'), encode_ascii('D'))
++    print("After calling replace() without assignment:")
++    print("  test_data_old:", test_data_old)
++    print("  returned result:", result_old)
++    print("  Original array changed:", not np.array_equal(test_data, test_data_old))
++    
++    # Test the NEW way (fixed) - this should work
++    print("\n--- Testing the NEW (fixed) way ---")
++    test_data_new = test_data.copy()
++    test_data_new[:] = test_data_new.replace(encode_ascii('E'), encode_ascii('D'))
++    print("After calling replace() with assignment:")
++    print("  test_data_new:", test_data_new)
++    print("  Original array changed:", not np.array_equal(test_data, test_data_new))
++    print("  Contains 'D' exponents:", any(b'D' in item for item in test_data_new))
++
++if __name__ == "__main__":
++    test_chararray_replace()

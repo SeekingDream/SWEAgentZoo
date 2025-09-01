@@ -1,0 +1,344 @@
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..05403c17f8
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,31 @@
++import traceback
++from sympy import *
++from sympy.core.cache import clear_cache
++
++# Monkey patch to see when the error occurs
++original_parallel_poly_from_expr = None
++
++def debug_parallel_poly_from_expr(*args, **kwargs):
++    print("DEBUG: parallel_poly_from_expr called with:")
++    print(f"  args: {args}")
++    print(f"  kwargs: {kwargs}")
++    print("  Call stack:")
++    for line in traceback.format_stack()[-5:-1]:
++        print(f"    {line.strip()}")
++    return original_parallel_poly_from_expr(*args, **kwargs)
++
++# Patch the function
++from sympy.polys.polytools import parallel_poly_from_expr
++original_parallel_poly_from_expr = parallel_poly_from_expr
++import sympy.polys.polytools
++sympy.polys.polytools.parallel_poly_from_expr = debug_parallel_poly_from_expr
++
++print("Testing with real symbols:")
++clear_cache()
++x, y, z = symbols('x y z', real=True)
++expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..d656f9e1b6
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,77 @@
++from sympy import *
++from sympy.core.cache import clear_cache
++
++def test_multiple_runs():
++    """Test that the fix works consistently across multiple runs"""
++    print("Testing multiple runs with cache clearing...")
++    
++    for i in range(3):
++        print(f"\nRun {i+1}:")
++        clear_cache()
++        x, y, z = symbols('x y z', real=True)
++        expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++        
++        try:
++            result = expr.subs({1: 1.0})
++            print(f"  ✓ SUCCESS")
++        except Exception as e:
++            print(f"  ✗ ERROR: {type(e).__name__}: {e}")
++            return False
++    
++    return True
++
++def test_different_hyperbolic_functions():
++    """Test with different hyperbolic functions"""
++    functions = [sinh, cosh, tanh]
++    
++    for func in functions:
++        print(f"\nTesting with {func.__name__}:")
++        clear_cache()
++        x, y, z = symbols('x y z', real=True)
++        expr = exp(func(Piecewise((x, y > x), (y, True)) / z))
++        
++        try:
++            result = expr.subs({1: 1.0})
++            print(f"  ✓ SUCCESS with {func.__name__}")
++        except Exception as e:
++            print(f"  ✗ ERROR with {func.__name__}: {type(e).__name__}: {e}")
++            return False
++    
++    return True
++
++def test_edge_cases():
++    """Test various edge cases"""
++    print("\nTesting edge cases:")
++    
++    # Test 1: Complex nested Piecewise
++    clear_cache()
++    x, y, z = symbols('x y z', real=True)
++    expr = exp(sinh(Piecewise((Piecewise((x, x > 0), (y, True)), y > x), (y, True)) / z))
++    try:
++        result = expr.subs({1: 1.0})
++        print("  ✓ Nested Piecewise works")
++    except Exception as e:
++        print(f"  ✗ Nested Piecewise failed: {e}")
++        return False
++    
++    # Test 2: Multiple Piecewise expressions
++    clear_cache()
++    x, y, z, w = symbols('x y z w', real=True)
++    expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z) + cosh(Piecewise((z, w > z), (w, True))))
++    try:
++        result = expr.subs({1: 1.0})
++        print("  ✓ Multiple Piecewise expressions work")
++    except Exception as e:
++        print(f"  ✗ Multiple Piecewise expressions failed: {e}")
++        return False
++    
++    return True
++
++print("=== FINAL COMPREHENSIVE TEST ===")
++
++all_passed = True
++all_passed &= test_multiple_runs()
++all_passed &= test_different_hyperbolic_functions()
++all_passed &= test_edge_cases()
++
++print(f"\n=== FINAL RESULT: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'} ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..36f57f20a1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,32 @@
++from sympy import *
++from sympy.core.cache import clear_cache
++
++print("Testing the PolynomialError issue...")
++
++x, y, z = symbols('x y z')
++
++print("\n1. Testing with non-real symbols (should work):")
++clear_cache()
++expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS: Non-real symbols work fine")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\n2. Testing with real symbols (should fail):")
++clear_cache()
++x, y, z = symbols('x y z', real=True)
++expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS: Real symbols work fine")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++print("\n3. Testing with real symbols again (should work due to cache):")
++try:
++    result = expr.subs({1: 1.0})
++    print("SUCCESS: Real symbols work fine on second try")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/sympy/polys/polytools.py b/sympy/polys/polytools.py
+index bfec61de64..15415850aa 100644
+--- a/sympy/polys/polytools.py
++++ b/sympy/polys/polytools.py
+@@ -4396,7 +4396,7 @@ def _parallel_poly_from_expr(exprs, opt):
+ 
+     for k in opt.gens:
+         if isinstance(k, Piecewise):
+-            raise PolynomialError("Piecewise generators do not make sense")
++            raise PolificationFailed(opt, origs, exprs, True)
+ 
+     coeffs_list, lengths = [], []
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..ed8899653f
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,82 @@
++from sympy import *
++from sympy.core.cache import clear_cache
++
++def test_case(description, test_func):
++    print(f"\n{description}:")
++    try:
++        result = test_func()
++        print("SUCCESS")
++        return True
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++# Test the original issue
++def test_original_issue():
++    clear_cache()
++    x, y, z = symbols('x y z', real=True)
++    expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++    return expr.subs({1: 1.0})
++
++# Test with cosh instead of sinh
++def test_with_cosh():
++    clear_cache()
++    x, y, z = symbols('x y z', real=True)
++    expr = exp(cosh(Piecewise((x, y > x), (y, True)) / z))
++    return expr.subs({1: 1.0})
++
++# Test with tanh instead of sinh
++def test_with_tanh():
++    clear_cache()
++    x, y, z = symbols('x y z', real=True)
++    expr = exp(tanh(Piecewise((x, y > x), (y, True)) / z))
++    return expr.subs({1: 1.0})
++
++# Test without division by z
++def test_without_division():
++    clear_cache()
++    x, y, z = symbols('x y z', real=True)
++    expr = exp(sinh(Piecewise((x, y > x), (y, True))))
++    return expr.subs({1: 1.0})
++
++# Test without exp
++def test_without_exp():
++    clear_cache()
++    x, y, z = symbols('x y z', real=True)
++    expr = sinh(Piecewise((x, y > x), (y, True)) / z)
++    return expr.subs({1: 1.0})
++
++# Test with non-real symbols (should still work)
++def test_non_real_symbols():
++    clear_cache()
++    x, y, z = symbols('x y z')
++    expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++    return expr.subs({1: 1.0})
++
++# Test with sin instead of sinh
++def test_with_sin():
++    clear_cache()
++    x, y, z = symbols('x y z', real=True)
++    expr = exp(sin(Piecewise((x, y > x), (y, True)) / z))
++    return expr.subs({1: 1.0})
++
++# Test with log instead of exp
++def test_with_log():
++    clear_cache()
++    x, y, z = symbols('x y z', real=True)
++    expr = log(sinh(Piecewise((x, y > x), (y, True)) / z))
++    return expr.subs({1: 1.0})
++
++print("Testing comprehensive cases...")
++
++all_passed = True
++all_passed &= test_case("Original issue (real symbols + sinh)", test_original_issue)
++all_passed &= test_case("With cosh instead of sinh", test_with_cosh)
++all_passed &= test_case("With tanh instead of sinh", test_with_tanh)
++all_passed &= test_case("Without division by z", test_without_division)
++all_passed &= test_case("Without exp wrapper", test_without_exp)
++all_passed &= test_case("Non-real symbols (should still work)", test_non_real_symbols)
++all_passed &= test_case("With sin instead of sinh", test_with_sin)
++all_passed &= test_case("With log instead of exp", test_with_log)
++
++print(f"\nOverall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/test_polynomial_functionality.py b/test_polynomial_functionality.py
+new file mode 100644
+index 0000000000..af22ab4533
+--- /dev/null
++++ b/test_polynomial_functionality.py
+@@ -0,0 +1,42 @@
++from sympy import *
++
++def test_basic_polynomial_operations():
++    print("Testing basic polynomial operations...")
++    
++    x, y = symbols('x y')
++    
++    # Test basic gcd
++    try:
++        result = gcd(x**2 - 1, x - 1)
++        print(f"gcd(x^2-1, x-1) = {result}")
++        assert result == x - 1
++        print("✓ Basic gcd works")
++    except Exception as e:
++        print(f"✗ Basic gcd failed: {e}")
++        return False
++    
++    # Test polynomial creation
++    try:
++        p = Poly(x**2 + 2*x + 1, x)
++        print(f"Poly(x^2+2x+1) = {p}")
++        print("✓ Basic polynomial creation works")
++    except Exception as e:
++        print(f"✗ Polynomial creation failed: {e}")
++        return False
++    
++    # Test parallel_poly_from_expr with normal expressions
++    try:
++        from sympy.polys.polytools import parallel_poly_from_expr
++        polys, opt = parallel_poly_from_expr([x**2 + 1, x + 1])
++        print(f"parallel_poly_from_expr works: {len(polys)} polynomials created")
++        print("✓ parallel_poly_from_expr works with normal expressions")
++    except Exception as e:
++        print(f"✗ parallel_poly_from_expr failed: {e}")
++        return False
++    
++    return True
++
++if test_basic_polynomial_operations():
++    print("\n✓ All basic polynomial operations work correctly")
++else:
++    print("\n✗ Some basic polynomial operations failed")
+diff --git a/test_specific_case.py b/test_specific_case.py
+new file mode 100644
+index 0000000000..4caeb94b2e
+--- /dev/null
++++ b/test_specific_case.py
+@@ -0,0 +1,31 @@
++from sympy import *
++from sympy.core.cache import clear_cache
++from sympy.polys.polytools import gcd
++
++print("Testing the specific case that was causing the issue...")
++
++# This is the exact expression from the debug output that was causing problems
++x, y, z = symbols('x y z', real=True)
++expr1 = Piecewise((x, x < y), (y, True))*im(z**(-1.0))
++expr2 = pi
++
++print(f"expr1: {expr1}")
++print(f"expr2: {expr2}")
++
++try:
++    result = gcd(expr1, expr2)
++    print(f"gcd(expr1, expr2) = {result}")
++    print("✓ SUCCESS: gcd works with Piecewise expressions")
++except Exception as e:
++    print(f"✗ ERROR: {type(e).__name__}: {e}")
++
++# Test the original full expression
++print("\nTesting the original full expression...")
++clear_cache()
++x, y, z = symbols('x y z', real=True)
++expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++try:
++    result = expr.subs({1: 1.0})
++    print("✓ SUCCESS: Original expression works")
++except Exception as e:
++    print(f"✗ ERROR: {type(e).__name__}: {e}")

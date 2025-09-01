@@ -1,0 +1,422 @@
+diff --git a/fix_matmul.py b/fix_matmul.py
+new file mode 100644
+index 0000000000..6f56b4ac41
+--- /dev/null
++++ b/fix_matmul.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++
++# Read the file
++with open('sympy/matrices/common.py', 'r') as f:
++    content = f.read()
++
++# Replace the __matmul__ method
++old_matmul = '''    @call_highest_priority('__rmatmul__')
++    def __matmul__(self, other):
++        return self.__mul__(other)'''
++
++new_matmul = '''    @call_highest_priority('__rmatmul__')
++    def __matmul__(self, other):
++        # Matrix multiplication should only work with matrix-like objects
++        other = _matrixify(other)
++        if not (getattr(other, 'is_Matrix', False) or (hasattr(other, 'shape') and len(other.shape) == 2)):
++            raise ValueError("Scalar operands are not allowed, use '*' instead")
++        return self.__mul__(other)'''
++
++content = content.replace(old_matmul, new_matmul)
++
++# Replace the __rmatmul__ method
++old_rmatmul = '''    @call_highest_priority('__matmul__')
++    def __rmatmul__(self, other):
++        return self.__rmul__(other)'''
++
++new_rmatmul = '''    @call_highest_priority('__matmul__')
++    def __rmatmul__(self, other):
++        # Matrix multiplication should only work with matrix-like objects
++        other = _matrixify(other)
++        if not (getattr(other, 'is_Matrix', False) or (hasattr(other, 'shape') and len(other.shape) == 2)):
++            raise ValueError("Scalar operands are not allowed, use '*' instead")
++        return self.__rmul__(other)'''
++
++content = content.replace(old_rmatmul, new_rmatmul)
++
++# Write the file back
++with open('sympy/matrices/common.py', 'w') as f:
++    f.write(content)
++
++print("Fixed __matmul__ and __rmatmul__ methods")
+diff --git a/sympy/matrices/common.py b/sympy/matrices/common.py
+index 379a2917aa..402c9df7b1 100644
+--- a/sympy/matrices/common.py
++++ b/sympy/matrices/common.py
+@@ -1973,6 +1973,10 @@ def __div__(self, other):
+ 
+     @call_highest_priority('__rmatmul__')
+     def __matmul__(self, other):
++        # Matrix multiplication should only work with matrix-like objects
++        other = _matrixify(other)
++        if not (getattr(other, 'is_Matrix', False) or (hasattr(other, 'shape') and len(other.shape) == 2)):
++            raise ValueError("Scalar operands are not allowed, use '*' instead")
+         return self.__mul__(other)
+ 
+     @call_highest_priority('__rmul__')
+@@ -2068,6 +2072,10 @@ def __radd__(self, other):
+ 
+     @call_highest_priority('__matmul__')
+     def __rmatmul__(self, other):
++        # Matrix multiplication should only work with matrix-like objects
++        other = _matrixify(other)
++        if not (getattr(other, 'is_Matrix', False) or (hasattr(other, 'shape') and len(other.shape) == 2)):
++            raise ValueError("Scalar operands are not allowed, use '*' instead")
+         return self.__rmul__(other)
+ 
+     @call_highest_priority('__mul__')
+diff --git a/test_comprehensive_matmul.py b/test_comprehensive_matmul.py
+new file mode 100644
+index 0000000000..56bdd2ac9d
+--- /dev/null
++++ b/test_comprehensive_matmul.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++from sympy import Matrix
++
++print("=== Comprehensive Matrix Multiplication Tests ===")
++
++# Test basic matrix-matrix multiplication (should work)
++A = Matrix([[1, 2], [3, 4]])
++B = Matrix([[2, 3], [1, 2]])
++
++print("1. Matrix @ Matrix (should work):")
++try:
++    result = A @ B
++    print(f"   A @ B = {result}")
++    print("   ✓ PASS")
++except Exception as e:
++    print(f"   ✗ FAIL: {e}")
++
++# Test scalar @ matrix (should fail)
++print("\n2. Scalar @ Matrix (should fail):")
++try:
++    result = 2 @ B
++    print(f"   ✗ FAIL: Should have raised an error but got {result}")
++except ValueError as e:
++    print(f"   ✓ PASS: Correctly failed with '{e}'")
++except Exception as e:
++    print(f"   ✗ FAIL: Wrong exception type: {e}")
++
++# Test matrix @ scalar (should fail)
++print("\n3. Matrix @ Scalar (should fail):")
++try:
++    result = A @ 3
++    print(f"   ✗ FAIL: Should have raised an error but got {result}")
++except ValueError as e:
++    print(f"   ✓ PASS: Correctly failed with '{e}'")
++except Exception as e:
++    print(f"   ✗ FAIL: Wrong exception type: {e}")
++
++# Test that regular multiplication still works
++print("\n4. Regular multiplication (should still work):")
++try:
++    result1 = 2 * A
++    result2 = A * 2
++    print(f"   2 * A = {result1}")
++    print(f"   A * 2 = {result2}")
++    print("   ✓ PASS")
++except Exception as e:
++    print(f"   ✗ FAIL: {e}")
++
++# Test with numpy arrays if available
++print("\n5. Matrix @ numpy array (should work if numpy available):")
++try:
++    import numpy as np
++    np_array = np.array([[1, 0], [0, 1]])
++    result = A @ np_array
++    print(f"   A @ numpy_array = {result}")
++    print("   ✓ PASS")
++except ImportError:
++    print("   SKIP: numpy not available")
++except Exception as e:
++    print(f"   Result: {e}")
++
++# Test incompatible matrix dimensions
++print("\n6. Incompatible matrix dimensions (should fail with shape error):")
++try:
++    C = Matrix([[1, 2, 3]])  # 1x3 matrix
++    result = A @ C  # 2x2 @ 1x3 should fail
++    print(f"   ✗ FAIL: Should have raised a shape error but got {result}")
++except Exception as e:
++    print(f"   ✓ PASS: Correctly failed with '{e}'")
++
++print("\n=== All tests completed ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..1fd0cae155
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++from sympy import Matrix, symbols
++
++print("=== Edge Case Tests ===")
++
++A = Matrix([[1, 2], [3, 4]])
++
++# Test with different scalar types
++print("1. Testing different scalar types:")
++test_scalars = [2, 2.5, symbols('x'), complex(1, 2)]
++
++for i, scalar in enumerate(test_scalars):
++    print(f"   Test {i+1}: {type(scalar).__name__} @ Matrix")
++    try:
++        result = scalar @ A
++        print(f"      ✗ FAIL: Should have failed but got {result}")
++    except ValueError as e:
++        print(f"      ✓ PASS: {e}")
++    except Exception as e:
++        print(f"      ? UNKNOWN: {e}")
++
++# Test with lists (should work as they can be matrix-like)
++print("\n2. Testing with lists (should work as matrix-like):")
++try:
++    list_matrix = [[1, 0], [0, 1]]
++    result = A @ list_matrix
++    print(f"   A @ list = {result}")
++    print("   ✓ PASS: Lists work as matrix-like objects")
++except Exception as e:
++    print(f"   Result: {e}")
++
++# Test error message consistency
++print("\n3. Testing error message consistency:")
++try:
++    result = 2 @ A
++except ValueError as e:
++    expected_msg = "Scalar operands are not allowed, use '*' instead"
++    if str(e) == expected_msg:
++        print(f"   ✓ PASS: Error message matches expected: '{e}'")
++    else:
++        print(f"   ✗ FAIL: Error message mismatch. Got: '{e}', Expected: '{expected_msg}'")
++
++print("\n=== Edge case tests completed ===")
+diff --git a/test_list_multiplication.py b/test_list_multiplication.py
+new file mode 100644
+index 0000000000..41d2b22544
+--- /dev/null
++++ b/test_list_multiplication.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++from sympy import Matrix
++
++A = Matrix([[1, 2], [3, 4]])
++
++print("Testing regular multiplication with lists:")
++
++# Test with 2D list
++try:
++    result = A * [[1, 0], [0, 1]]
++    print(f"A * [[1, 0], [0, 1]] = {result}")
++except Exception as e:
++    print(f"A * 2D list failed: {e}")
++
++# Test with 1D list
++try:
++    result = A * [1, 2]
++    print(f"A * [1, 2] = {result}")
++except Exception as e:
++    print(f"A * 1D list failed: {e}")
++
++# Test what happens with @ operator currently
++print("\nTesting @ operator with lists:")
++try:
++    result = A @ [[1, 0], [0, 1]]
++    print(f"A @ [[1, 0], [0, 1]] = {result}")
++except Exception as e:
++    print(f"A @ 2D list failed: {e}")
+diff --git a/test_matmul_issue.py b/test_matmul_issue.py
+new file mode 100644
+index 0000000000..37057a46da
+--- /dev/null
++++ b/test_matmul_issue.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++
++from sympy import Matrix
++
++# Test the current behavior
++A = Matrix([[1, 2], [3, 4]])
++B = Matrix([[2, 3], [1, 2]])
++
++print("Matrix A:")
++print(A)
++print("\nMatrix B:")
++print(B)
++
++print("\nA @ B (should work):")
++try:
++    result = A @ B
++    print(result)
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n2 @ B (should fail but currently works):")
++try:
++    result = 2 @ B
++    print(result)
++    print("ERROR: This should have failed!")
++except Exception as e:
++    print(f"Correctly failed with: {e}")
++
++print("\nB @ 2 (should fail but currently works):")
++try:
++    result = B @ 2
++    print(result)
++    print("ERROR: This should have failed!")
++except Exception as e:
++    print(f"Correctly failed with: {e}")
+diff --git a/test_matrix_types.py b/test_matrix_types.py
+new file mode 100644
+index 0000000000..906e0b8d81
+--- /dev/null
++++ b/test_matrix_types.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++
++from sympy import Matrix
++from sympy.matrices import ImmutableMatrix
++
++print("=== Testing Different Matrix Types ===")
++
++# Test with regular Matrix
++A = Matrix([[1, 2], [3, 4]])
++B = Matrix([[2, 3], [1, 2]])
++
++print("1. Matrix @ Matrix:")
++try:
++    result = A @ B
++    print(f"   ✓ PASS: {result}")
++except Exception as e:
++    print(f"   ✗ FAIL: {e}")
++
++# Test with ImmutableMatrix
++print("\n2. ImmutableMatrix @ ImmutableMatrix:")
++try:
++    A_imm = ImmutableMatrix([[1, 2], [3, 4]])
++    B_imm = ImmutableMatrix([[2, 3], [1, 2]])
++    result = A_imm @ B_imm
++    print(f"   ✓ PASS: {result}")
++except Exception as e:
++    print(f"   ✗ FAIL: {e}")
++
++# Test mixed types
++print("\n3. Matrix @ ImmutableMatrix:")
++try:
++    result = A @ ImmutableMatrix([[2, 3], [1, 2]])
++    print(f"   ✓ PASS: {result}")
++except Exception as e:
++    print(f"   ✗ FAIL: {e}")
++
++print("\n4. ImmutableMatrix @ Matrix:")
++try:
++    result = ImmutableMatrix([[1, 2], [3, 4]]) @ B
++    print(f"   ✓ PASS: {result}")
++except Exception as e:
++    print(f"   ✗ FAIL: {e}")
++
++# Test that scalars still fail with different matrix types
++print("\n5. Scalar @ ImmutableMatrix (should fail):")
++try:
++    result = 2 @ ImmutableMatrix([[1, 2], [3, 4]])
++    print(f"   ✗ FAIL: Should have failed but got {result}")
++except ValueError as e:
++    print(f"   ✓ PASS: Correctly failed with '{e}'")
++except Exception as e:
++    print(f"   ✗ FAIL: Wrong exception: {e}")
++
++print("\n=== Matrix Types Test Complete ===")
+diff --git a/test_matrixify.py b/test_matrixify.py
+new file mode 100644
+index 0000000000..249852e6da
+--- /dev/null
++++ b/test_matrixify.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++
++from sympy.matrices.common import _matrixify
++
++# Test what _matrixify does with different inputs
++test_inputs = [
++    2,
++    2.5,
++    [[1, 2], [3, 4]],
++    [1, 2, 3],
++    "string"
++]
++
++for inp in test_inputs:
++    result = _matrixify(inp)
++    print(f"_matrixify({inp}) = {result}")
++    print(f"  Type: {type(result)}")
++    print(f"  is_Matrix: {getattr(result, 'is_Matrix', False)}")
++    print(f"  has shape: {hasattr(result, 'shape')}")
++    if hasattr(result, 'shape'):
++        print(f"  shape: {result.shape}")
++        print(f"  shape length: {len(result.shape)}")
++    print()
+diff --git a/test_pr_examples.py b/test_pr_examples.py
+new file mode 100644
+index 0000000000..20633e7360
+--- /dev/null
++++ b/test_pr_examples.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python3
++
++from sympy import Matrix
++
++print("=== Testing PR Examples ===")
++
++# Test the exact examples from the PR description
++A = Matrix([[1, 2], [3, 4]])
++B = Matrix([[2, 3], [1, 2]])
++
++print("A = Matrix([[1, 2], [3, 4]])")
++print("B = Matrix([[2, 3], [1, 2]])")
++
++print("\n1. A@B (should work):")
++try:
++    result = A @ B
++    print(f"   Result: {result}")
++    expected = Matrix([[4, 7], [10, 17]])
++    if result == expected:
++        print("   ✓ PASS: Matches expected result")
++    else:
++        print(f"   ✗ FAIL: Expected {expected}")
++except Exception as e:
++    print(f"   ✗ FAIL: {e}")
++
++print("\n2. 2@B (should fail):")
++try:
++    result = 2 @ B
++    print(f"   ✗ FAIL: Should have failed but got {result}")
++except ValueError as e:
++    if "Scalar operands are not allowed, use '*' instead" in str(e):
++        print(f"   ✓ PASS: Correctly failed with NumPy-like message")
++    else:
++        print(f"   ? PARTIAL: Failed but with different message: {e}")
++except Exception as e:
++    print(f"   ✗ FAIL: Wrong exception type: {e}")
++
++print("\n3. Verify that 2*B still works:")
++try:
++    result = 2 * B
++    print(f"   Result: {result}")
++    expected = Matrix([[4, 6], [2, 4]])
++    if result == expected:
++        print("   ✓ PASS: Regular multiplication still works")
++    else:
++        print(f"   ✗ FAIL: Expected {expected}")
++except Exception as e:
++    print(f"   ✗ FAIL: {e}")
++
++print("\n=== PR Examples Test Complete ===")

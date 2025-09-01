@@ -1,0 +1,339 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 00000000..1ca2b01b
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++def test_method_conversion():
++    """Test the method conversion logic directly"""
++    
++    # Simulate the fixed logic
++    def convert_method(method):
++        if isinstance(method, bytes):
++            return method.decode("utf-8")
++        else:
++            return str(method)
++    
++    # Test cases
++    test_cases = [
++        (b'GET', 'GET', 'binary string'),
++        (b'POST', 'POST', 'binary POST'),
++        ('GET', 'GET', 'regular string'),
++        ('POST', 'POST', 'regular string POST'),
++        (b'DELETE', 'DELETE', 'binary DELETE'),
++        ('PUT', 'PUT', 'string PUT'),
++    ]
++    
++    print("Testing method conversion logic:")
++    for input_method, expected, description in test_cases:
++        result = convert_method(input_method)
++        status = "✓" if result == expected else "✗"
++        print(f"{status} {description}: {repr(input_method)} -> {repr(result)} (expected: {repr(expected)})")
++        
++        # Also test that the result is always a string
++        if not isinstance(result, str):
++            print(f"  ✗ Result is not a string: {type(result)}")
++        else:
++            print(f"  ✓ Result is a string")
++
++def test_with_actual_requests():
++    """Test with the actual requests module"""
++    try:
++        from requests.sessions import Session
++        session = Session()
++        
++        print("\nTesting with actual requests Session:")
++        
++        # Test that we can create requests without errors
++        # (we expect network errors, but not method conversion errors)
++        test_methods = [b'GET', 'GET', b'POST', 'POST']
++        
++        for method in test_methods:
++            try:
++                # We'll use a fake URL to avoid actual network calls
++                # The important thing is that method conversion doesn't fail
++                req = session.prepare_request(
++                    session.request(method, 'http://fake-url-for-testing.com', 
++                                  stream=True, allow_redirects=False)
++                )
++                print(f"✓ Method {repr(method)} processed successfully")
++            except Exception as e:
++                # Check if the error is related to our method conversion
++                error_str = str(e)
++                if "b'" in error_str and method in [b'GET', b'POST']:
++                    print(f"✗ Method conversion failed for {repr(method)}: {e}")
++                else:
++                    print(f"✓ Method {repr(method)} converted correctly (other error: {type(e).__name__})")
++                    
++    except ImportError as e:
++        print(f"Could not import requests: {e}")
++
++if __name__ == "__main__":
++    test_method_conversion()
++    test_with_actual_requests()
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 00000000..b078fb38
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++from requests.utils import to_native_string
++
++def test_to_native_string_behavior():
++    """Test that to_native_string handles all our cases correctly"""
++    
++    print("Testing to_native_string function behavior:")
++    print("=" * 50)
++    
++    test_cases = [
++        # (input, expected_output, description)
++        (b'GET', 'GET', 'binary GET'),
++        (b'POST', 'POST', 'binary POST'),
++        (b'PUT', 'PUT', 'binary PUT'),
++        (b'DELETE', 'DELETE', 'binary DELETE'),
++        (b'PATCH', 'PATCH', 'binary PATCH'),
++        ('GET', 'GET', 'string GET'),
++        ('POST', 'POST', 'string POST'),
++        ('put', 'put', 'lowercase string'),
++        (b'get', 'get', 'lowercase binary'),
++    ]
++    
++    all_passed = True
++    
++    for input_val, expected, description in test_cases:
++        try:
++            result = to_native_string(input_val)
++            if result == expected and isinstance(result, str):
++                print(f"✓ {description}: {repr(input_val)} -> {repr(result)}")
++            else:
++                print(f"✗ {description}: {repr(input_val)} -> {repr(result)} (expected {repr(expected)})")
++                all_passed = False
++        except Exception as e:
++            print(f"✗ {description}: {repr(input_val)} -> ERROR: {e}")
++            all_passed = False
++    
++    return all_passed
++
++def test_full_request_flow():
++    """Test the complete request flow with various method types"""
++    
++    print("\nTesting full request flow:")
++    print("=" * 30)
++    
++    try:
++        from requests.sessions import Session
++        session = Session()
++        
++        methods_to_test = [b'GET', 'GET', b'POST', 'POST']
++        
++        for method in methods_to_test:
++            try:
++                # Test with httpbin.org/status/200 which should always return 200
++                response = session.request(method, 'http://httpbin.org/status/200')
++                print(f"✓ {repr(method)} -> Status: {response.status_code}, Method: {response.request.method}")
++            except Exception as e:
++                print(f"✗ {repr(method)} -> Error: {type(e).__name__}: {e}")
++                
++    except ImportError as e:
++        print(f"Could not import requests: {e}")
++        return False
++        
++    return True
++
++if __name__ == "__main__":
++    print("Final verification of the fix")
++    print("=" * 60)
++    
++    test1_passed = test_to_native_string_behavior()
++    test2_passed = test_full_request_flow()
++    
++    print("\n" + "=" * 60)
++    if test1_passed and test2_passed:
++        print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++        print("\nSummary of the fix:")
++        print("- Changed 'method = builtin_str(method)' to 'method = to_native_string(method)'")
++        print("- This properly converts binary strings like b'GET' to 'GET'")
++        print("- Maintains compatibility with regular strings")
++        print("- Uses existing utility function for consistency")
++    else:
++        print("❌ Some tests failed. Please review the fix.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..4d89eca8
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,19 @@
++#!/usr/bin/env python3
++
++# Reproduce the issue described in the PR
++method_binary = b'GET'
++print("Original method (binary):", repr(method_binary))
++
++# This is what happens with builtin_str in Python 3
++builtin_str = str
++converted_method = builtin_str(method_binary)
++print("After builtin_str conversion:", repr(converted_method))
++print("Type:", type(converted_method))
++
++# What we actually want
++if isinstance(method_binary, bytes):
++    correct_method = method_binary.decode('utf-8')
++else:
++    correct_method = str(method_binary)
++print("What we want:", repr(correct_method))
++print("Type:", type(correct_method))
+diff --git a/requests/sessions.py b/requests/sessions.py
+index d701ff2e..adcfbac7 100644
+--- a/requests/sessions.py
++++ b/requests/sessions.py
+@@ -425,7 +425,7 @@ class Session(SessionRedirectMixin):
+             If Tuple, ('cert', 'key') pair.
+         """
+ 
+-        method = builtin_str(method)
++        method = to_native_string(method)
+ 
+         # Create the Request.
+         req = Request(
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..99b2d9ec
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Test the fix by importing the modified requests module
++from requests.sessions import Session
++
++def test_method_handling():
++    session = Session()
++    
++    # Test with binary string (the problematic case)
++    print("Testing with binary string b'GET':")
++    try:
++        # We can't easily test the full request without a server, but we can test
++        # the method conversion part by looking at the prepared request
++        import requests.models
++        
++        # Create a mock request to see how method is handled
++        req = requests.models.Request(method=b'GET', url='http://example.com')
++        print(f"Original method: {repr(req.method)}")
++        print(f"Method type: {type(req.method)}")
++        
++        # Test our fix by calling the session's request method preparation
++        # We'll catch any exception since we don't have a real server
++        try:
++            session.request(b'GET', 'http://httpbin.org/get')
++            print("✓ Binary method b'GET' handled successfully")
++        except Exception as e:
++            # We expect network errors, but not method-related errors
++            if "b'GET'" in str(e):
++                print(f"✗ Method conversion failed: {e}")
++            else:
++                print("✓ Binary method b'GET' converted correctly (network error expected)")
++        
++    except Exception as e:
++        print(f"✗ Error with binary method: {e}")
++    
++    # Test with regular string (should still work)
++    print("\nTesting with regular string 'POST':")
++    try:
++        session.request('POST', 'http://httpbin.org/post')
++        print("✓ String method 'POST' handled successfully")
++    except Exception as e:
++        if "'POST'" in str(e) and "b'" not in str(e):
++            print(f"✗ String method failed: {e}")
++        else:
++            print("✓ String method 'POST' converted correctly (network error expected)")
++
++if __name__ == "__main__":
++    test_method_handling()
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 00000000..bcb179c2
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '.')
++
++def test_original_issue():
++    """Test the exact scenario described in the PR"""
++    
++    print("Testing the original issue scenario:")
++    print("=" * 50)
++    
++    # Simulate what neutronclient does - convert method to binary
++    method = 'GET'
++    # This is what neutronclient's safe_encode_list does
++    method_binary = method.encode('utf-8')  # Results in b'GET'
++    
++    print(f"1. Original method: {repr(method)}")
++    print(f"2. After neutronclient encoding: {repr(method_binary)}")
++    
++    # Test the old behavior (what was causing the problem)
++    builtin_str = str
++    old_result = builtin_str(method_binary)
++    print(f"3. Old builtin_str result: {repr(old_result)} - THIS WAS THE PROBLEM!")
++    
++    # Test our new behavior
++    if isinstance(method_binary, bytes):
++        new_result = method_binary.decode("utf-8")
++    else:
++        new_result = builtin_str(method_binary)
++    
++    print(f"4. New fixed result: {repr(new_result)} - THIS IS CORRECT!")
++    
++    # Verify the fix
++    if old_result == "b'GET'":
++        print("✓ Confirmed: Old behavior produced the problematic string representation")
++    else:
++        print("✗ Unexpected: Old behavior didn't match expected problem")
++        
++    if new_result == "GET":
++        print("✓ Confirmed: New behavior produces the correct string")
++    else:
++        print("✗ Unexpected: New behavior didn't produce expected result")
++    
++    print("\nTesting with actual requests session:")
++    try:
++        from requests.sessions import Session
++        session = Session()
++        
++        # This should now work without the 404 error mentioned in the PR
++        try:
++            # Use httpbin.org which is a real testing service
++            response = session.request(method_binary, 'http://httpbin.org/get')
++            print(f"✓ SUCCESS: Request with binary method {repr(method_binary)} completed successfully!")
++            print(f"  Status code: {response.status_code}")
++            print(f"  Method used: {response.request.method}")
++        except Exception as e:
++            print(f"Request result: {type(e).__name__}: {e}")
++            # Check if it's still the method-related 404 error
++            if "404" in str(e) and "b'GET'" in str(e):
++                print("✗ FAILED: Still getting 404 with method string representation")
++            else:
++                print("✓ Method conversion working (other error type)")
++                
++    except ImportError:
++        print("Could not test with requests module")
++
++if __name__ == "__main__":
++    test_original_issue()

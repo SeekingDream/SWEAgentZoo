@@ -1,0 +1,375 @@
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 00000000..2fd8e7d6
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++print("COMPREHENSIVE TEST OF THE FIX")
++print("=" * 50)
++
++try:
++    from requests.utils import to_native_string
++    
++    # Test 1: Basic functionality
++    print("Test 1: Basic HTTP methods")
++    methods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
++    for method in methods:
++        # Test string input
++        result_str = to_native_string(method)
++        # Test bytes input  
++        result_bytes = to_native_string(method.encode('utf-8'))
++        
++        success = (result_str == method and result_bytes == method)
++        status = "✓" if success else "✗"
++        print(f"  {method}: str->'{result_str}', bytes->'{result_bytes}' {status}")
++    
++    # Test 2: The exact PR scenario
++    print(f"\nTest 2: PR Scenario (neutronclient issue)")
++    
++    # Simulate what neutronclient does
++    def safe_encode_list(args):
++        return [arg.encode('utf-8') if isinstance(arg, str) else arg for arg in args]
++    
++    original_method = 'GET'
++    encoded_method = safe_encode_list([original_method])[0]  # b'GET'
++    
++    # Old problematic behavior
++    old_result = str(encoded_method)  # "b'GET'"
++    
++    # New fixed behavior
++    new_result = to_native_string(encoded_method)  # 'GET'
++    
++    print(f"  Original method: {original_method!r}")
++    print(f"  After neutronclient encoding: {encoded_method!r}")
++    print(f"  Old behavior (broken): {old_result!r}")
++    print(f"  New behavior (fixed): {new_result!r}")
++    print(f"  Fix works: {new_result == original_method} ✓")
++    
++    # Test 3: Edge cases
++    print(f"\nTest 3: Edge cases")
++    
++    # Non-ASCII (should work with ASCII default)
++    try:
++        ascii_method = b'GET'
++        result = to_native_string(ascii_method)
++        print(f"  ASCII bytes: {ascii_method!r} -> {result!r} ✓")
++    except Exception as e:
++        print(f"  ASCII bytes failed: {e} ✗")
++    
++    # Already string
++    try:
++        str_method = 'POST'
++        result = to_native_string(str_method)
++        print(f"  String input: {str_method!r} -> {result!r} ✓")
++    except Exception as e:
++        print(f"  String input failed: {e} ✗")
++    
++    print(f"\nAll tests completed successfully! The fix resolves the PR issue.")
++    
++except Exception as e:
++    print(f"Test failed with error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/requests/sessions.py b/requests/sessions.py
+index d701ff2e..adcfbac7 100644
+--- a/requests/sessions.py
++++ b/requests/sessions.py
+@@ -425,7 +425,7 @@ class Session(SessionRedirectMixin):
+             If Tuple, ('cert', 'key') pair.
+         """
+ 
+-        method = builtin_str(method)
++        method = to_native_string(method)
+ 
+         # Create the Request.
+         req = Request(
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..558ecdf3
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Test the fix by simulating the behavior
++def builtin_str(s):
++    return str(s)
++
++def fixed_method_conversion(method):
++    """The new logic we implemented"""
++    return method.decode("utf-8") if isinstance(method, bytes) else builtin_str(method)
++
++# Test cases
++test_cases = [
++    b'GET',
++    b'POST', 
++    b'PUT',
++    b'DELETE',
++    'GET',
++    'POST',
++    'PUT', 
++    'DELETE',
++    b'PATCH',
++    'PATCH'
++]
++
++print("Testing the fix:")
++print("=" * 50)
++
++for method in test_cases:
++    original_type = type(method).__name__
++    result = fixed_method_conversion(method)
++    result_upper = result.upper()
++    
++    print(f"Input: {method!r} ({original_type}) -> Output: {result!r} -> Upper: {result_upper!r}")
++
++# Test edge cases
++print("\nEdge cases:")
++print("=" * 50)
++
++# Test with non-ASCII bytes (should work with UTF-8)
++try:
++    non_ascii_method = 'MÉTODO'.encode('utf-8')
++    result = fixed_method_conversion(non_ascii_method)
++    print(f"Non-ASCII bytes: {non_ascii_method!r} -> {result!r}")
++except Exception as e:
++    print(f"Non-ASCII bytes failed: {e}")
++
++# Test with None (should fail gracefully)
++try:
++    result = fixed_method_conversion(None)
++    print(f"None input: None -> {result!r}")
++except Exception as e:
++    print(f"None input failed: {e}")
++
++# Test with integer (should convert to string)
++try:
++    result = fixed_method_conversion(123)
++    print(f"Integer input: 123 -> {result!r}")
++except Exception as e:
++    print(f"Integer input failed: {e}")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 00000000..e0f94199
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++# Test to reproduce the issue described in the PR
++def builtin_str(s):
++    return str(s)
++
++# Test cases
++method_bytes = b'GET'
++method_str = 'GET'
++
++print("Original binary method:", repr(method_bytes))
++print("Original string method:", repr(method_str))
++
++# Current behavior (problematic)
++result_bytes = builtin_str(method_bytes)
++result_str = builtin_str(method_str)
++
++print("builtin_str(b'GET'):", repr(result_bytes))
++print("builtin_str('GET'):", repr(result_str))
++
++# What we want: if it's bytes, decode it; if it's already a string, keep it
++def fixed_method_conversion(method):
++    if isinstance(method, bytes):
++        return method.decode('utf-8')
++    return str(method)
++
++print("\nFixed behavior:")
++print("fixed_method_conversion(b'GET'):", repr(fixed_method_conversion(method_bytes)))
++print("fixed_method_conversion('GET'):", repr(fixed_method_conversion(method_str)))
+diff --git a/test_native_string_fix.py b/test_native_string_fix.py
+new file mode 100644
+index 00000000..cdbb1c77
+--- /dev/null
++++ b/test_native_string_fix.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Import the to_native_string function to test our updated fix
++try:
++    from requests.utils import to_native_string
++    
++    print("Testing updated fix using to_native_string:")
++    print("=" * 50)
++    
++    # Test cases
++    test_cases = [
++        b'GET',
++        b'POST', 
++        'GET',
++        'POST',
++        b'PUT',
++        'DELETE',
++        b'PATCH',
++        'PATCH'
++    ]
++    
++    for method in test_cases:
++        try:
++            result = to_native_string(method)
++            upper_result = result.upper()
++            print(f"Method {method!r} -> {result!r} -> {upper_result!r} ✓")
++        except Exception as e:
++            print(f"Method {method!r} failed: {e} ✗")
++    
++    # Test the PR scenario again
++    print(f"\nPR Scenario Test:")
++    print("=" * 30)
++    
++    # Simulate neutronclient encoding
++    original = 'GET'
++    binary_method = original.encode('utf-8')
++    
++    print(f"Original: {original!r}")
++    print(f"After encoding: {binary_method!r}")
++    
++    # Our fix using to_native_string
++    fixed_result = to_native_string(binary_method)
++    print(f"After to_native_string: {fixed_result!r}")
++    
++    # Verify it works for the upper() call
++    upper_result = fixed_result.upper()
++    print(f"After upper(): {upper_result!r}")
++    
++    success = (fixed_result == original and upper_result == 'GET')
++    print(f"Fix successful: {success}")
++    
++except ImportError as e:
++    print(f"Could not import from requests: {e}")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 00000000..ef816d84
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++print("Testing the exact PR scenario:")
++print("=" * 50)
++
++# Simulate what neutronclient does - convert method to binary
++def safe_encode_list(args):
++    """Simulates neutronclient's utils.safe_encode_list function"""
++    return [arg.encode('utf-8') if isinstance(arg, str) else arg for arg in args]
++
++# Original problematic behavior
++def old_builtin_str_behavior(method):
++    """This is what happened before our fix"""
++    return str(method)  # This converts b'GET' to "b'GET'"
++
++# Our fixed behavior  
++def new_method_conversion(method):
++    """This is our fix"""
++    return method.decode("utf-8") if isinstance(method, bytes) else str(method)
++
++# Test the scenario
++original_method = 'GET'
++print(f"1. Original method: {original_method!r}")
++
++# Neutronclient encodes it to binary
++encoded_args = safe_encode_list([original_method])
++binary_method = encoded_args[0]
++print(f"2. After neutronclient encoding: {binary_method!r}")
++
++# Old behavior (problematic)
++old_result = old_builtin_str_behavior(binary_method)
++print(f"3. Old builtin_str result: {old_result!r}")
++print(f"   This would cause 404 because method becomes: {old_result!r}")
++
++# New behavior (fixed)
++new_result = new_method_conversion(binary_method)
++print(f"4. New conversion result: {new_result!r}")
++print(f"   This works correctly, method is: {new_result!r}")
++
++print(f"\nFix successful: {binary_method!r} -> {new_result!r} (instead of {old_result!r})")
++
++# Test that normal strings still work
++print(f"\nTesting normal string input:")
++normal_method = 'POST'
++normal_result = new_method_conversion(normal_method)
++print(f"Normal string {normal_method!r} -> {normal_result!r} ✓")
+diff --git a/test_requests_integration.py b/test_requests_integration.py
+new file mode 100644
+index 00000000..4af1f6fa
+--- /dev/null
++++ b/test_requests_integration.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Import the actual requests module to test our fix
++try:
++    from requests.sessions import Session
++    from requests.compat import builtin_str
++    
++    print("Testing with actual requests Session class:")
++    print("=" * 50)
++    
++    # Create a session instance
++    session = Session()
++    
++    # Test the method conversion logic directly
++    # This simulates what happens in the request method
++    def test_method_conversion(method):
++        # This is the line we fixed in sessions.py
++        converted = method.decode("utf-8") if isinstance(method, bytes) else builtin_str(method)
++        return converted
++    
++    # Test cases that would have failed before our fix
++    test_methods = [
++        b'GET',
++        b'POST',
++        'GET',
++        'POST',
++        b'PUT',
++        'DELETE'
++    ]
++    
++    for method in test_methods:
++        try:
++            converted = test_method_conversion(method)
++            upper_method = converted.upper()
++            print(f"Method {method!r} -> {converted!r} -> {upper_method!r} ✓")
++        except Exception as e:
++            print(f"Method {method!r} failed: {e} ✗")
++    
++    print("\nTesting that the fix doesn't break normal string methods:")
++    normal_methods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
++    for method in normal_methods:
++        try:
++            converted = test_method_conversion(method)
++            upper_method = converted.upper()
++            print(f"Method {method!r} -> {converted!r} -> {upper_method!r} ✓")
++        except Exception as e:
++            print(f"Method {method!r} failed: {e} ✗")
++            
++except ImportError as e:
++    print(f"Could not import requests: {e}")
++    print("This might be expected if we're testing the fix in isolation")

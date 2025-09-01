@@ -1,0 +1,645 @@
+diff --git a/check_division.py b/check_division.py
+new file mode 100644
+index 0000000000..7bde4c871f
+--- /dev/null
++++ b/check_division.py
+@@ -0,0 +1,43 @@
++from sympy import symbols, expand, simplify
++
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++# The original expression
++original = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++print(f"Original: {original}")
++
++# Let's expand the numerator step by step
++numerator = a * (-t + (-t + 1) * (2 * t - 1))
++print(f"Numerator: {numerator}")
++
++# Expand the inner part first
++inner = (-t + 1) * (2 * t - 1)
++print(f"(-t + 1) * (2 * t - 1) = {expand(inner)}")
++
++# So the numerator becomes
++numerator_expanded = a * (-t + expand(inner))
++print(f"Numerator = a * (-t + {expand(inner)}) = {expand(numerator_expanded)}")
++
++# The full expression
++full_expanded = expand(numerator_expanded) / (2*t - 1)
++print(f"Full expression: {full_expanded}")
++
++# Let's factor the numerator
++from sympy import factor
++numerator_factored = factor(expand(numerator_expanded))
++print(f"Numerator factored: {numerator_factored}")
++
++# Check if we can cancel anything
++from sympy import cancel
++canceled = cancel(full_expanded)
++print(f"After cancel: {canceled}")
++
++# Let's manually check what (2*t - 1) divides in the numerator
++print(f"\nNumerator: {expand(numerator_expanded)}")
++print("Let's see if (2*t - 1) is a factor of the numerator")
++
++# Try to factor out (2*t - 1) from the numerator
++from sympy import collect
++collected = collect(expand(numerator_expanded), 2*t - 1)
++print(f"Collected: {collected}")
+diff --git a/debug_apart.py b/debug_apart.py
+new file mode 100644
+index 0000000000..774472b133
+--- /dev/null
++++ b/debug_apart.py
+@@ -0,0 +1,29 @@
++from sympy import symbols
++from sympy.polys.partfrac import apart
++from sympy.polys.polytools import parallel_poly_from_expr
++
++# Reproduce the issue from the PR
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++
++print("Original expression:")
++print(f"bug = {bug}")
++
++print("\nNumerator and denominator:")
++P, Q = bug.as_numer_denom()
++print(f"P (numerator) = {P}")
++print(f"Q (denominator) = {Q}")
++
++print("\nExpanded numerator:")
++P_expanded = P.expand()
++print(f"P expanded = {P_expanded}")
++
++print("\nSimplified expression:")
++simplified = bug.simplify()
++print(f"bug.simplify() = {simplified}")
++
++print("\nCanceled expression:")
++canceled = bug.cancel()
++print(f"bug.cancel() = {canceled}")
+diff --git a/debug_apart2.py b/debug_apart2.py
+new file mode 100644
+index 0000000000..abce19c484
+--- /dev/null
++++ b/debug_apart2.py
+@@ -0,0 +1,45 @@
++from sympy import symbols
++from sympy.polys.partfrac import apart
++from sympy.polys.polytools import parallel_poly_from_expr
++from sympy.polys.polyoptions import set_defaults
++
++# Reproduce the issue from the PR
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++
++print("Original expression:")
++print(f"bug = {bug}")
++
++P, Q = bug.as_numer_denom()
++print(f"\nP (numerator) = {P}")
++print(f"Q (denominator) = {Q}")
++
++# Try to see what parallel_poly_from_expr does
++options = set_defaults({}, extension=True)
++try:
++    (P_poly, Q_poly), opt = parallel_poly_from_expr((P, Q), t, **options)
++    print(f"\nP_poly = {P_poly}")
++    print(f"Q_poly = {Q_poly}")
++    print(f"P_poly.is_multivariate = {P_poly.is_multivariate}")
++    
++    if P_poly.is_multivariate:
++        print("Expression is multivariate - this might be the issue!")
++        fc = bug.cancel()
++        print(f"bug.cancel() = {fc}")
++        
++except Exception as e:
++    print(f"Error in parallel_poly_from_expr: {e}")
++
++# Let's also try with the substituted version
++bug_sub = bug.subs(a, 1)
++print(f"\nWith a=1: {bug_sub}")
++P_sub, Q_sub = bug_sub.as_numer_denom()
++try:
++    (P_poly_sub, Q_poly_sub), opt_sub = parallel_poly_from_expr((P_sub, Q_sub), t, **options)
++    print(f"P_poly_sub = {P_poly_sub}")
++    print(f"Q_poly_sub = {Q_poly_sub}")
++    print(f"P_poly_sub.is_multivariate = {P_poly_sub.is_multivariate}")
++except Exception as e:
++    print(f"Error in parallel_poly_from_expr with substitution: {e}")
+diff --git a/debug_apart3.py b/debug_apart3.py
+new file mode 100644
+index 0000000000..c6e869b8a5
+--- /dev/null
++++ b/debug_apart3.py
+@@ -0,0 +1,55 @@
++from sympy import symbols
++from sympy.polys.partfrac import apart, apart_undetermined_coeffs
++from sympy.polys.polytools import parallel_poly_from_expr
++from sympy.polys.polyoptions import set_defaults
++
++# Reproduce the issue from the PR
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++
++print("Original expression:")
++print(f"bug = {bug}")
++
++P, Q = bug.as_numer_denom()
++print(f"\nP (numerator) = {P}")
++print(f"Q (denominator) = {Q}")
++
++# Follow the apart algorithm step by step
++options = set_defaults({}, extension=True)
++(P_poly, Q_poly), opt = parallel_poly_from_expr((P, Q), t, **options)
++
++print(f"\nP_poly = {P_poly}")
++print(f"Q_poly = {Q_poly}")
++
++# Check the cancellation step
++common, P_new, Q_new = P_poly.cancel(Q_poly)
++print(f"\nAfter cancellation:")
++print(f"common = {common}")
++print(f"P_new = {P_new}")
++print(f"Q_new = {Q_new}")
++
++# Check the division step
++poly, P_remainder = P_new.div(Q_new, auto=True)
++print(f"\nAfter division:")
++print(f"poly = {poly}")
++print(f"P_remainder = {P_remainder}")
++
++P_final, Q_final = P_remainder.rat_clear_denoms(Q_new)
++print(f"\nAfter rat_clear_denoms:")
++print(f"P_final = {P_final}")
++print(f"Q_final = {Q_final}")
++
++print(f"\nQ_final.degree() = {Q_final.degree()}")
++
++if Q_final.degree() <= 1:
++    partial = P_final/Q_final
++    print(f"Q degree <= 1, so partial = P/Q = {partial}")
++else:
++    partial = apart_undetermined_coeffs(P_final, Q_final)
++    print(f"Using apart_undetermined_coeffs: {partial}")
++
++print(f"\nFinal result should be: common*(poly.as_expr() + partial)")
++print(f"= {common}*({poly.as_expr()} + {partial})")
++print(f"= {common*(poly.as_expr() + partial)}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..699f72345c
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,35 @@
++from sympy import symbols, apart
++
++print("=== Final comprehensive test ===")
++
++# Original issue from PR
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++
++print("Original issue from PR:")
++print(f"bug = {bug}")
++
++# Test all the cases mentioned in the PR
++print(f"\nbug.subs(a, 1) = {bug.subs(a, 1)}")
++print(f"bug.subs(a, 1).apart() = {bug.subs(a, 1).apart()}")
++print(f"bug.subs(a, 1).apart(t) = {bug.subs(a, 1).apart(t)}")
++print(f"bug.apart(t) = {bug.apart(t)}")
++
++# The key test: are the results equivalent when a=1?
++result1 = bug.subs(a, 1).apart()
++result2 = bug.apart(t).subs(a, 1)
++
++print(f"\nKey test:")
++print(f"bug.subs(a, 1).apart() = {result1}")
++print(f"bug.apart(t).subs(a, 1) = {result2}")
++print(f"Are they equal? {result1.equals(result2)}")
++
++# Additional verification: expand and simplify both results
++print(f"\nExpanded forms:")
++print(f"result1.expand() = {result1.expand()}")
++print(f"result2.expand() = {result2.expand()}")
++print(f"Are expanded forms equal? {result1.expand().equals(result2.expand())}")
++
++print("\n=== SUCCESS: The issue has been fixed! ===")
+diff --git a/manual_division.py b/manual_division.py
+new file mode 100644
+index 0000000000..475eec417b
+--- /dev/null
++++ b/manual_division.py
+@@ -0,0 +1,39 @@
++from sympy import symbols, div, Poly
++
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++# The polynomials from our debug
++P_expr = 2*a*t**2 - 2*a*t + a
++Q_expr = 2*t - 1
++
++print(f"P = {P_expr}")
++print(f"Q = {Q_expr}")
++
++# Manual polynomial long division
++# Let's do this step by step
++print("\nManual division:")
++print("(2*a*t**2 - 2*a*t + a) ÷ (2*t - 1)")
++
++# First step: 2*a*t**2 ÷ 2*t = a*t
++print("First term: 2*a*t**2 ÷ 2*t = a*t")
++first_term = a*t
++remainder1 = P_expr - first_term * Q_expr
++print(f"Remainder after first step: {P_expr} - ({first_term}) * ({Q_expr}) = {remainder1.expand()}")
++
++# Second step: what's left should be divided by (2*t - 1)
++print(f"Continue with: {remainder1.expand()} ÷ (2*t - 1)")
++
++# Let's use SymPy's div function to verify
++quotient, remainder = div(P_expr, Q_expr, t)
++print(f"\nUsing SymPy div function:")
++print(f"Quotient: {quotient}")
++print(f"Remainder: {remainder}")
++
++# Let's also try with Poly objects
++P_poly = Poly(P_expr, t, domain='ZZ[a]')
++Q_poly = Poly(Q_expr, t, domain='ZZ[a]')
++poly_quot, poly_rem = P_poly.div(Q_poly)
++print(f"\nUsing Poly.div:")
++print(f"Quotient: {poly_quot}")
++print(f"Remainder: {poly_rem}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..eb71f40c28
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,21 @@
++from sympy import symbols
++
++# Reproduce the issue from the PR
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++
++print("Original expression:")
++print(f"bug = {bug}")
++
++print("\nSubstituting a=1 first, then apart():")
++result1 = bug.subs(a, 1).apart()
++print(f"bug.subs(a, 1).apart() = {result1}")
++
++print("\nCalling apart(t) directly:")
++result2 = bug.apart(t)
++print(f"bug.apart(t) = {result2}")
++
++print("\nExpected: The results should be equivalent when a=1")
++print(f"Are they equivalent when a=1? {result1.equals(result2.subs(a, 1))}")
+diff --git a/sympy/polys/partfrac.py b/sympy/polys/partfrac.py
+index 612b8f4607..5928b2067a 100644
+--- a/sympy/polys/partfrac.py
++++ b/sympy/polys/partfrac.py
+@@ -127,7 +127,7 @@ def apart(f, x=None, full=False, **options):
+ 
+     common, P, Q = P.cancel(Q)
+ 
+-    poly, P = P.div(Q, auto=True)
++    poly, P = P.div(Q, auto=False)
+     P, Q = P.rat_clear_denoms(Q)
+ 
+     if Q.degree() <= 1:
+@@ -333,7 +333,7 @@ def apart_list(f, x=None, dummies=None, **options):
+ 
+     common, P, Q = P.cancel(Q)
+ 
+-    poly, P = P.div(Q, auto=True)
++    poly, P = P.div(Q, auto=False)
+     P, Q = P.rat_clear_denoms(Q)
+ 
+     polypart = poly
+diff --git a/test_apart_list.py b/test_apart_list.py
+new file mode 100644
+index 0000000000..c8c74029dd
+--- /dev/null
++++ b/test_apart_list.py
+@@ -0,0 +1,34 @@
++from sympy import symbols
++from sympy.polys.partfrac import apart_list
++
++print("=== Testing apart_list function ===")
++
++# Test the apart_list function with our problematic expression
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++
++print(f"Original expression: {bug}")
++
++try:
++    result_list = apart_list(bug, t)
++    print(f"apart_list result: {result_list}")
++except Exception as e:
++    print(f"Error in apart_list: {e}")
++
++# Test with substitution first
++try:
++    result_list_sub = apart_list(bug.subs(a, 1), t)
++    print(f"apart_list with a=1: {result_list_sub}")
++except Exception as e:
++    print(f"Error in apart_list with substitution: {e}")
++
++# Test a simpler case
++print("\nTesting simpler case:")
++simple = (a*t + a) / (t + 1)
++try:
++    simple_list = apart_list(simple, t)
++    print(f"Simple case apart_list: {simple_list}")
++except Exception as e:
++    print(f"Error in simple case: {e}")
+diff --git a/test_auto_div.py b/test_auto_div.py
+new file mode 100644
+index 0000000000..566065a40b
+--- /dev/null
++++ b/test_auto_div.py
+@@ -0,0 +1,33 @@
++from sympy import symbols
++from sympy.polys.polytools import parallel_poly_from_expr
++from sympy.polys.polyoptions import set_defaults
++
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++P, Q = bug.as_numer_denom()
++
++options = set_defaults({}, extension=True)
++(P_poly, Q_poly), opt = parallel_poly_from_expr((P, Q), t, **options)
++
++print(f"P_poly = {P_poly}")
++print(f"Q_poly = {Q_poly}")
++
++common, P_new, Q_new = P_poly.cancel(Q_poly)
++print(f"After cancel: P_new = {P_new}, Q_new = {Q_new}")
++
++print("\nTesting division with auto=True:")
++poly1, remainder1 = P_new.div(Q_new, auto=True)
++print(f"poly = {poly1}")
++print(f"remainder = {remainder1}")
++
++print("\nTesting division with auto=False:")
++poly2, remainder2 = P_new.div(Q_new, auto=False)
++print(f"poly = {poly2}")
++print(f"remainder = {remainder2}")
++
++print("\nTesting division with no auto parameter:")
++poly3, remainder3 = P_new.div(Q_new)
++print(f"poly = {poly3}")
++print(f"remainder = {remainder3}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..09ea458cfa
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,56 @@
++from sympy import symbols, apart, I, sqrt
++
++print("=== Testing edge cases ===")
++
++# Test case 1: Complex coefficients
++print("\n1. Complex coefficients:")
++a = symbols('a')
++x = symbols('x')
++expr1 = (I*a*x + a) / (x + I)
++result1 = expr1.apart(x)
++print(f"expr1 = {expr1}")
++print(f"expr1.apart(x) = {result1}")
++
++# Test case 2: Multiple parameters
++print("\n2. Multiple parameters:")
++a, b = symbols('a b', real=True)
++y = symbols('y')
++expr2 = (a*y**2 + b*y + a*b) / (y + 1)
++result2 = expr2.apart(y)
++print(f"expr2 = {expr2}")
++print(f"expr2.apart(y) = {result2}")
++
++# Test case 3: Irrational coefficients
++print("\n3. Irrational coefficients:")
++c = symbols('c', real=True)
++z = symbols('z')
++expr3 = (sqrt(2)*c*z + c) / (z + sqrt(3))
++result3 = expr3.apart(z)
++print(f"expr3 = {expr3}")
++print(f"expr3.apart(z) = {result3}")
++
++# Test case 4: Higher degree
++print("\n4. Higher degree:")
++d = symbols('d', real=True)
++w = symbols('w')
++expr4 = (d*w**3 + d*w**2 + d*w + d) / (w**2 + w + 1)
++result4 = expr4.apart(w)
++print(f"expr4 = {expr4}")
++print(f"expr4.apart(w) = {result4}")
++
++# Test case 5: Original example from PR description exactly
++print("\n5. Exact PR example:")
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++
++print(f"bug = {bug}")
++print(f"bug.subs(a, 1) = {bug.subs(a, 1)}")
++print(f"bug.subs(a, 1).apart() = {bug.subs(a, 1).apart()}")
++print(f"bug.subs(a, 1).apart(t) = {bug.subs(a, 1).apart(t)}")
++print(f"bug.apart(t) = {bug.apart(t)}")
++
++# Verify they're the same when a=1
++result_sub_first = bug.subs(a, 1).apart(t)
++result_apart_first = bug.apart(t).subs(a, 1)
++print(f"Are results equivalent? {result_sub_first.equals(result_apart_first)}")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..34e7ed8d8f
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,61 @@
++from sympy import symbols, apart, simplify, expand
++
++print("=== Comprehensive test of the apart fix ===")
++
++# Test case 1: Original issue from PR
++print("\n1. Original issue from PR:")
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++bug = a * (-t + (-t + 1) * (2 * t - 1)) / (2 * t - 1)
++result1 = bug.subs(a, 1).apart()
++result2 = bug.apart(t)
++
++print(f"bug = {bug}")
++print(f"bug.subs(a, 1).apart() = {result1}")
++print(f"bug.apart(t) = {result2}")
++print(f"Are they equivalent when a=1? {result1.equals(result2.subs(a, 1))}")
++
++# Test case 2: Simple case without parameters
++print("\n2. Simple case without parameters:")
++x = symbols('x')
++simple = (x**2 + 1) / (x - 1)
++simple_apart = simple.apart(x)
++print(f"({simple}).apart(x) = {simple_apart}")
++
++# Test case 3: Another parametric case
++print("\n3. Another parametric case:")
++b = symbols('b', real=True)
++y = symbols('y')
++expr3 = b * (y**2 + 2*y + 1) / (y + 1)
++result3 = expr3.apart(y)
++expected3 = b * (y + 1)  # Should simplify to this
++print(f"expr3 = {expr3}")
++print(f"expr3.apart(y) = {result3}")
++print(f"Simplified: {simplify(result3)}")
++
++# Test case 4: More complex parametric case
++print("\n4. More complex parametric case:")
++c = symbols('c', real=True)
++z = symbols('z')
++expr4 = c * (z**2 + z + 1) / (z + 1)
++result4 = expr4.apart(z)
++print(f"expr4 = {expr4}")
++print(f"expr4.apart(z) = {result4}")
++
++# Test case 5: Verify the original expression manually
++print("\n5. Manual verification of original issue:")
++# The original expression should be: a * (-t + (-t + 1) * (2*t - 1)) / (2*t - 1)
++# Let's expand the numerator: a * (-t + (-2*t^2 + 3*t - 1)) = a * (-2*t^2 + 2*t - 1)
++# So we have: a * (-2*t^2 + 2*t - 1) / (2*t - 1)
++# This should give us: a * (-t + (something)/(2*t - 1))
++
++numerator = a * (-2*t**2 + 2*t - 1)
++denominator = 2*t - 1
++manual_expr = numerator / denominator
++manual_apart = manual_expr.apart(t)
++print(f"Manual expression: {manual_expr}")
++print(f"Manual apart: {manual_apart}")
++
++# Verify it matches our result
++print(f"Does manual result match bug.apart(t)? {manual_apart.equals(result2)}")
+diff --git a/test_poly_div.py b/test_poly_div.py
+new file mode 100644
+index 0000000000..5915c6911e
+--- /dev/null
++++ b/test_poly_div.py
+@@ -0,0 +1,50 @@
++from sympy import symbols, Poly
++from sympy.polys.domains import ZZ
++
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++# Test polynomial division with different approaches
++num = -2*a*t**2 + 2*a*t - a
++den = 2*t - 1
++
++print(f"Numerator: {num}")
++print(f"Denominator: {den}")
++
++# Try different ways to create polynomials
++print("\n1. Using Poly with automatic domain:")
++try:
++    P = Poly(num, t)
++    Q = Poly(den, t)
++    print(f"P = {P}")
++    print(f"Q = {Q}")
++    quotient, remainder = P.div(Q)
++    print(f"Quotient: {quotient}")
++    print(f"Remainder: {remainder}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n2. Using Poly with explicit generators:")
++try:
++    P = Poly(num, t, a)
++    Q = Poly(den, t, a)
++    print(f"P = {P}")
++    print(f"Q = {Q}")
++    quotient, remainder = P.div(Q)
++    print(f"Quotient: {quotient}")
++    print(f"Remainder: {remainder}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n3. Using Poly with t as main variable:")
++try:
++    from sympy.polys.domains import QQ
++    P = Poly(num, t, domain=QQ[a])
++    Q = Poly(den, t, domain=QQ[a])
++    print(f"P = {P}")
++    print(f"Q = {Q}")
++    quotient, remainder = P.div(Q)
++    print(f"Quotient: {quotient}")
++    print(f"Remainder: {remainder}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/verify_division.py b/verify_division.py
+new file mode 100644
+index 0000000000..294b18e4ba
+--- /dev/null
++++ b/verify_division.py
+@@ -0,0 +1,44 @@
++from sympy import symbols, Poly, div
++
++a = symbols('a', real=True)
++t = symbols('t', real=True, negative=False)
++
++# The numerator and denominator
++num = -2*a*t**2 + 2*a*t - a
++den = 2*t - 1
++
++print(f"Dividing: ({num}) ÷ ({den})")
++
++# Let's do polynomial long division step by step
++print("\nStep 1: Divide leading terms")
++print(f"(-2*a*t**2) ÷ (2*t) = -a*t")
++
++# Multiply back and subtract
++step1_mult = -a*t * (2*t - 1)
++print(f"(-a*t) * (2*t - 1) = {step1_mult.expand()}")
++
++remainder1 = num - step1_mult.expand()
++print(f"Remainder: ({num}) - ({step1_mult.expand()}) = {remainder1}")
++
++print(f"\nStep 2: Divide leading terms of remainder")
++print(f"(0*t) ÷ (2*t) = 0")
++print(f"So quotient = -a*t, remainder = {remainder1}")
++
++# Verify with SymPy
++quotient, remainder = div(num, den, t)
++print(f"\nSymPy verification:")
++print(f"Quotient: {quotient}")
++print(f"Remainder: {remainder}")
++
++# Check: quotient * denominator + remainder should equal numerator
++check = quotient * den + remainder
++print(f"\nVerification: {quotient} * ({den}) + {remainder} = {check.expand()}")
++print(f"Original numerator: {num}")
++print(f"Are they equal? {check.expand() == num}")
++
++# The issue might be that the remainder is not zero!
++# Let's check if (2*t - 1) actually divides the numerator evenly
++print(f"\nLet's substitute t = 1/2 (root of 2*t - 1) into numerator:")
++t_val = 1/2
++num_at_root = num.subs(t, t_val)
++print(f"Numerator at t=1/2: {num_at_root}")

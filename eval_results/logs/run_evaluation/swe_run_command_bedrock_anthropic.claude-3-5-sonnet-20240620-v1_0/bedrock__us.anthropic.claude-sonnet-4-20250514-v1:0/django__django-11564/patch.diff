@@ -1,0 +1,796 @@
+diff --git a/django/templatetags/static.py b/django/templatetags/static.py
+index 39712aaba0..dabbcad71f 100644
+--- a/django/templatetags/static.py
++++ b/django/templatetags/static.py
+@@ -48,6 +48,19 @@ class PrefixNode(template.Node):
+ 
+     def render(self, context):
+         prefix = self.handle_simple(self.name)
++        
++        # Add SCRIPT_NAME support
++        request = context.get('request')
++        if request and hasattr(request, 'META'):
++            script_name = request.META.get('SCRIPT_NAME', '')
++            if script_name and not prefix.startswith(script_name):
++                # Ensure script_name ends with / and prefix starts with /
++                if script_name and not script_name.endswith('/'):
++                    script_name += '/'
++                if prefix and prefix.startswith('/'):
++                    prefix = prefix[1:]
++                prefix = script_name + prefix
++        
+         if self.varname is None:
+             return prefix
+         context[self.varname] = prefix
+@@ -100,7 +113,7 @@ class StaticNode(template.Node):
+ 
+     def url(self, context):
+         path = self.path.resolve(context)
+-        return self.handle_simple(path)
++        return self.handle_simple(path, context)
+ 
+     def render(self, context):
+         url = self.url(context)
+@@ -112,12 +125,27 @@ class StaticNode(template.Node):
+         return ''
+ 
+     @classmethod
+-    def handle_simple(cls, path):
++    def handle_simple(cls, path, context=None):
+         if apps.is_installed('django.contrib.staticfiles'):
+             from django.contrib.staticfiles.storage import staticfiles_storage
+-            return staticfiles_storage.url(path)
++            url = staticfiles_storage.url(path)
+         else:
+-            return urljoin(PrefixNode.handle_simple("STATIC_URL"), quote(path))
++            url = urljoin(PrefixNode.handle_simple("STATIC_URL"), quote(path))
++        
++        # Add SCRIPT_NAME support
++        if context:
++            request = context.get('request')
++            if request and hasattr(request, 'META'):
++                script_name = request.META.get('SCRIPT_NAME', '')
++                if script_name and not url.startswith(script_name):
++                    # Ensure script_name ends with / and url starts with /
++                    if script_name and not script_name.endswith('/'):
++                        script_name += '/'
++                    if url and url.startswith('/'):
++                        url = url[1:]
++                    url = script_name + url
++        
++        return url
+ 
+     @classmethod
+     def handle_token(cls, parser, token):
+diff --git a/django/templatetags/static.py.backup b/django/templatetags/static.py.backup
+new file mode 100644
+index 0000000000..39712aaba0
+--- /dev/null
++++ b/django/templatetags/static.py.backup
+@@ -0,0 +1,167 @@
++from urllib.parse import quote, urljoin
++
++from django import template
++from django.apps import apps
++from django.utils.encoding import iri_to_uri
++from django.utils.html import conditional_escape
++
++register = template.Library()
++
++
++class PrefixNode(template.Node):
++
++    def __repr__(self):
++        return "<PrefixNode for %r>" % self.name
++
++    def __init__(self, varname=None, name=None):
++        if name is None:
++            raise template.TemplateSyntaxError(
++                "Prefix nodes must be given a name to return.")
++        self.varname = varname
++        self.name = name
++
++    @classmethod
++    def handle_token(cls, parser, token, name):
++        """
++        Class method to parse prefix node and return a Node.
++        """
++        # token.split_contents() isn't useful here because tags using this method don't accept variable as arguments
++        tokens = token.contents.split()
++        if len(tokens) > 1 and tokens[1] != 'as':
++            raise template.TemplateSyntaxError(
++                "First argument in '%s' must be 'as'" % tokens[0])
++        if len(tokens) > 1:
++            varname = tokens[2]
++        else:
++            varname = None
++        return cls(varname, name)
++
++    @classmethod
++    def handle_simple(cls, name):
++        try:
++            from django.conf import settings
++        except ImportError:
++            prefix = ''
++        else:
++            prefix = iri_to_uri(getattr(settings, name, ''))
++        return prefix
++
++    def render(self, context):
++        prefix = self.handle_simple(self.name)
++        if self.varname is None:
++            return prefix
++        context[self.varname] = prefix
++        return ''
++
++
++@register.tag
++def get_static_prefix(parser, token):
++    """
++    Populate a template variable with the static prefix,
++    ``settings.STATIC_URL``.
++
++    Usage::
++
++        {% get_static_prefix [as varname] %}
++
++    Examples::
++
++        {% get_static_prefix %}
++        {% get_static_prefix as static_prefix %}
++    """
++    return PrefixNode.handle_token(parser, token, "STATIC_URL")
++
++
++@register.tag
++def get_media_prefix(parser, token):
++    """
++    Populate a template variable with the media prefix,
++    ``settings.MEDIA_URL``.
++
++    Usage::
++
++        {% get_media_prefix [as varname] %}
++
++    Examples::
++
++        {% get_media_prefix %}
++        {% get_media_prefix as media_prefix %}
++    """
++    return PrefixNode.handle_token(parser, token, "MEDIA_URL")
++
++
++class StaticNode(template.Node):
++    def __init__(self, varname=None, path=None):
++        if path is None:
++            raise template.TemplateSyntaxError(
++                "Static template nodes must be given a path to return.")
++        self.path = path
++        self.varname = varname
++
++    def url(self, context):
++        path = self.path.resolve(context)
++        return self.handle_simple(path)
++
++    def render(self, context):
++        url = self.url(context)
++        if context.autoescape:
++            url = conditional_escape(url)
++        if self.varname is None:
++            return url
++        context[self.varname] = url
++        return ''
++
++    @classmethod
++    def handle_simple(cls, path):
++        if apps.is_installed('django.contrib.staticfiles'):
++            from django.contrib.staticfiles.storage import staticfiles_storage
++            return staticfiles_storage.url(path)
++        else:
++            return urljoin(PrefixNode.handle_simple("STATIC_URL"), quote(path))
++
++    @classmethod
++    def handle_token(cls, parser, token):
++        """
++        Class method to parse prefix node and return a Node.
++        """
++        bits = token.split_contents()
++
++        if len(bits) < 2:
++            raise template.TemplateSyntaxError(
++                "'%s' takes at least one argument (path to file)" % bits[0])
++
++        path = parser.compile_filter(bits[1])
++
++        if len(bits) >= 2 and bits[-2] == 'as':
++            varname = bits[3]
++        else:
++            varname = None
++
++        return cls(varname, path)
++
++
++@register.tag('static')
++def do_static(parser, token):
++    """
++    Join the given path with the STATIC_URL setting.
++
++    Usage::
++
++        {% static path [as varname] %}
++
++    Examples::
++
++        {% static "myapp/css/base.css" %}
++        {% static variable_with_path %}
++        {% static "myapp/css/base.css" as admin_base_css %}
++        {% static variable_with_path as varname %}
++    """
++    return StaticNode.handle_token(parser, token)
++
++
++def static(path):
++    """
++    Given a relative path to a static asset, return the absolute path to the
++    asset.
++    """
++    return StaticNode.handle_simple(path)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..872e3306f6
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Context, Template
++from django.test import RequestFactory
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        STATIC_URL='/static/',
++        MEDIA_URL='/media/',
++        INSTALLED_APPS=[
++            'django.contrib.staticfiles',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.request',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++def test_static_tag_scenarios():
++    """Test various static tag scenarios"""
++    factory = RequestFactory()
++    
++    # Test 1: No SCRIPT_NAME
++    print("=== Test 1: No SCRIPT_NAME ===")
++    template = Template("{% load static %}{% static 'css/style.css' %}")
++    context = Context({})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test 2: With SCRIPT_NAME
++    print("\n=== Test 2: With SCRIPT_NAME '/myapp' ===")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/myapp'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test 3: With SCRIPT_NAME ending with slash
++    print("\n=== Test 3: With SCRIPT_NAME '/myapp/' ===")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/myapp/'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test 4: get_static_prefix tag
++    print("\n=== Test 4: get_static_prefix with SCRIPT_NAME ===")
++    template = Template("{% load static %}{% get_static_prefix %}")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/myapp'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test 5: get_media_prefix tag
++    print("\n=== Test 5: get_media_prefix with SCRIPT_NAME ===")
++    template = Template("{% load static %}{% get_media_prefix %}")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/myapp'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++
++def test_static_function():
++    """Test the static() function directly"""
++    print("\n=== Test 6: static() function (no context) ===")
++    from django.templatetags.static import static
++    result = static('css/style.css')
++    print(f"Result: {result}")
++
++if __name__ == '__main__':
++    test_static_tag_scenarios()
++    test_static_function()
+diff --git a/test_debug_false.py b/test_debug_false.py
+new file mode 100644
+index 0000000000..39b85b44f6
+--- /dev/null
++++ b/test_debug_false.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Context, Template
++from django.test import RequestFactory
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=False,  # This will use staticfiles_storage.url()
++        STATIC_URL='/static/',
++        MEDIA_URL='/media/',
++        STATIC_ROOT='/tmp/static/',
++        INSTALLED_APPS=[
++            'django.contrib.staticfiles',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.request',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++def test_static_tag_debug_false():
++    """Test static tag with DEBUG=False (uses staticfiles_storage)"""
++    factory = RequestFactory()
++    
++    print("=== Test with DEBUG=False and SCRIPT_NAME ===")
++    template = Template("{% load static %}{% static 'css/style.css' %}")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/myapp'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    return result
++
++if __name__ == '__main__':
++    test_static_tag_debug_false()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..c678ce69d8
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Context, Template
++from django.test import RequestFactory
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        STATIC_URL='/static/',
++        MEDIA_URL='/media/',
++        INSTALLED_APPS=[
++            'django.contrib.staticfiles',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.request',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++def test_edge_cases():
++    """Test edge cases for SCRIPT_NAME handling"""
++    factory = RequestFactory()
++    template = Template("{% load static %}{% static 'css/style.css' %}")
++    
++    # Test 1: Empty SCRIPT_NAME
++    print("=== Test 1: Empty SCRIPT_NAME ===")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = ''
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test 2: SCRIPT_NAME is just '/'
++    print("\n=== Test 2: SCRIPT_NAME is '/' ===")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test 3: No request in context
++    print("\n=== Test 3: No request in context ===")
++    context = Context({})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test 4: Request without META
++    print("\n=== Test 4: Request without META ===")
++    request = factory.get('/')
++    delattr(request, 'META')
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test 5: Complex SCRIPT_NAME
++    print("\n=== Test 5: Complex SCRIPT_NAME '/app/subpath' ===")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/app/subpath'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++
++if __name__ == '__main__':
++    test_edge_cases()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..23686e9656
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Context, Template
++from django.test import RequestFactory
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        STATIC_URL='/static/',
++        MEDIA_URL='/media/',
++        INSTALLED_APPS=[
++            'django.contrib.staticfiles',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.request',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++def run_final_tests():
++    """Run final comprehensive tests"""
++    factory = RequestFactory()
++    
++    print("=== FINAL COMPREHENSIVE TEST ===")
++    
++    # Test the main use case from the PR description
++    print("\n1. Main use case: {% static %} with SCRIPT_NAME")
++    template = Template("{% load static %}{% static 'css/base.css' %}")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/mysubpath'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"   Input: SCRIPT_NAME='/mysubpath', static 'css/base.css'")
++    print(f"   Output: {result}")
++    print(f"   Expected: /mysubpath/static/css/base.css")
++    print(f"   Status: {'PASS' if result == '/mysubpath/static/css/base.css' else 'FAIL'}")
++    
++    # Test backward compatibility
++    print("\n2. Backward compatibility: {% static %} without SCRIPT_NAME")
++    context = Context({})
++    result = template.render(context)
++    print(f"   Input: No SCRIPT_NAME, static 'css/base.css'")
++    print(f"   Output: {result}")
++    print(f"   Expected: /static/css/base.css")
++    print(f"   Status: {'PASS' if result == '/static/css/base.css' else 'FAIL'}")
++    
++    # Test prefix tags
++    print("\n3. Prefix tags with SCRIPT_NAME")
++    template = Template("{% load static %}{% get_static_prefix %}")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/mysubpath'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"   Input: SCRIPT_NAME='/mysubpath', get_static_prefix")
++    print(f"   Output: {result}")
++    print(f"   Expected: /mysubpath/static/")
++    print(f"   Status: {'PASS' if result == '/mysubpath/static/' else 'FAIL'}")
++    
++    # Test static() function
++    print("\n4. static() function (no context)")
++    from django.templatetags.static import static
++    result = static('js/app.js')
++    print(f"   Input: static('js/app.js')")
++    print(f"   Output: {result}")
++    print(f"   Expected: /static/js/app.js")
++    print(f"   Status: {'PASS' if result == '/static/js/app.js' else 'FAIL'}")
++    
++    print("\n=== ALL TESTS COMPLETED ===")
++
++if __name__ == '__main__':
++    run_final_tests()
+diff --git a/test_relative_urls.py b/test_relative_urls.py
+new file mode 100644
+index 0000000000..86a69ce088
+--- /dev/null
++++ b/test_relative_urls.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Context, Template
++from django.test import RequestFactory
++
++# Configure Django settings with relative URLs
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        STATIC_URL='static/',  # Relative URL
++        MEDIA_URL='media/',    # Relative URL
++        INSTALLED_APPS=[
++            'django.contrib.staticfiles',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.request',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++def test_relative_urls():
++    """Test SCRIPT_NAME with relative STATIC_URL and MEDIA_URL"""
++    factory = RequestFactory()
++    
++    # Test static tag with relative URL
++    print("=== Test 1: Static tag with relative STATIC_URL ===")
++    template = Template("{% load static %}{% static 'css/style.css' %}")
++    request = factory.get('/')
++    request.META['SCRIPT_NAME'] = '/myapp'
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test get_static_prefix with relative URL
++    print("\n=== Test 2: get_static_prefix with relative STATIC_URL ===")
++    template = Template("{% load static %}{% get_static_prefix %}")
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++    
++    # Test get_media_prefix with relative URL
++    print("\n=== Test 3: get_media_prefix with relative MEDIA_URL ===")
++    template = Template("{% load static %}{% get_media_prefix %}")
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"Result: {result}")
++
++if __name__ == '__main__':
++    test_relative_urls()
+diff --git a/test_script_name.py b/test_script_name.py
+new file mode 100644
+index 0000000000..476346249c
+--- /dev/null
++++ b/test_script_name.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.template import Context, Template
++from django.test import RequestFactory
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        STATIC_URL='/static/',
++        MEDIA_URL='/media/',
++        INSTALLED_APPS=[
++            'django.contrib.staticfiles',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.request',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++def test_static_tag_without_script_name():
++    """Test static tag without SCRIPT_NAME"""
++    template = Template("{% load static %}{% static 'css/style.css' %}")
++    context = Context({})
++    result = template.render(context)
++    print(f"Without SCRIPT_NAME: {result}")
++    return result
++
++def test_static_tag_with_script_name():
++    """Test static tag with SCRIPT_NAME in request context"""
++    factory = RequestFactory()
++    request = factory.get('/', HTTP_HOST='example.com')
++    request.META['SCRIPT_NAME'] = '/myapp'
++    
++    template = Template("{% load static %}{% static 'css/style.css' %}")
++    context = Context({'request': request})
++    result = template.render(context)
++    print(f"With SCRIPT_NAME '/myapp': {result}")
++    return result
++
++if __name__ == '__main__':
++    print("Testing current behavior:")
++    result1 = test_static_tag_without_script_name()
++    result2 = test_static_tag_with_script_name()
++    
++    print(f"\nExpected with SCRIPT_NAME: /myapp/static/css/style.css")
++    print(f"Actual with SCRIPT_NAME: {result2}")
++    
++    if result1 == result2:
++        print("ISSUE CONFIRMED: SCRIPT_NAME is not being considered")
++    else:
++        print("SCRIPT_NAME is already being handled")
+diff --git a/test_static_function.py b/test_static_function.py
+new file mode 100644
+index 0000000000..f42f6c17e8
+--- /dev/null
++++ b/test_static_function.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        STATIC_URL='/static/',
++        MEDIA_URL='/media/',
++        INSTALLED_APPS=[
++            'django.contrib.staticfiles',
++        ],
++    )
++
++django.setup()
++
++def test_static_function():
++    """Test the static() function directly"""
++    from django.templatetags.static import static
++    
++    url = static('css/style.css')
++    print(f"static() function result: {url}")
++    return url
++
++if __name__ == '__main__':
++    print("Testing static() function:")
++    test_static_function()
++    
++    print("\nNote: The static() function doesn't have access to request context,")
++    print("so it cannot handle SCRIPT_NAME automatically.")
+diff --git a/test_storage_script_name.py b/test_storage_script_name.py
+new file mode 100644
+index 0000000000..122d3a1382
+--- /dev/null
++++ b/test_storage_script_name.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import RequestFactory
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=False,  # Set to False to test storage behavior
++        STATIC_URL='/static/',
++        MEDIA_URL='/media/',
++        STATIC_ROOT='/tmp/static/',
++        INSTALLED_APPS=[
++            'django.contrib.staticfiles',
++        ],
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'APP_DIRS': True,
++            'OPTIONS': {
++                'context_processors': [
++                    'django.template.context_processors.request',
++                ],
++            },
++        }],
++    )
++
++django.setup()
++
++def test_staticfiles_storage():
++    """Test staticfiles storage URL generation"""
++    from django.contrib.staticfiles.storage import staticfiles_storage
++    
++    url = staticfiles_storage.url('css/style.css')
++    print(f"StaticFilesStorage URL: {url}")
++    return url
++
++def test_filesystem_storage():
++    """Test filesystem storage URL generation"""
++    from django.core.files.storage import FileSystemStorage
++    
++    storage = FileSystemStorage(location='/tmp/media/', base_url='/media/')
++    url = storage.url('images/photo.jpg')
++    print(f"FileSystemStorage URL: {url}")
++    return url
++
++if __name__ == '__main__':
++    print("Testing storage behavior:")
++    test_staticfiles_storage()
++    test_filesystem_storage()
++    
++    print("\nNote: Storage classes don't have access to request context,")
++    print("so SCRIPT_NAME handling needs to be done at the template tag level.")

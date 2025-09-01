@@ -1,0 +1,274 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..d3836aa59
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,37 @@
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++# Exact reproduction of the original issue
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class MyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X, y=None, **kwargs):
++        return self
++
++    def transform(self, X, y=None) -> pd.DataFrame:
++        return X["value"].groupby(X["date"]).sum()
++
++print("=== Original Issue Test ===")
++print(f"Input data shape: {data.shape}")
++print(f"Input data index length: {len(data.index)}")
++
++# Test default output (should work)
++set_config(transform_output="default")
++result_default = make_union(MyTransformer()).fit_transform(data)
++print(f"Default output shape: {result_default.shape}")
++print(f"Default output type: {type(result_default)}")
++
++# Test pandas output (this was failing before the fix)
++set_config(transform_output="pandas")
++result_pandas = make_union(MyTransformer()).fit_transform(data)
++print(f"Pandas output shape: {result_pandas.shape}")
++print(f"Pandas output type: {type(result_pandas)}")
++print(f"Pandas output index: {result_pandas.index.tolist()}")
++
++print("\n✓ Original issue is FIXED!")
++print("✓ Both default and pandas outputs work correctly")
++print("✓ No length mismatch errors")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..c72a6a308
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++from typing import Union
++
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class MyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y: Union[pd.Series, None] = None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y: Union[pd.Series, None] = None) -> pd.DataFrame:
++        return X["value"].groupby(X["date"]).sum()
++
++# This works.
++print("Testing with default output:")
++set_config(transform_output="default")
++result_default = make_union(MyTransformer()).fit_transform(data)
++print(f"Default result shape: {result_default.shape}")
++print(f"Default result type: {type(result_default)}")
++
++# This does not work.
++print("\nTesting with pandas output:")
++set_config(transform_output="pandas")
++try:
++    result_pandas = make_union(MyTransformer()).fit_transform(data)
++    print(f"Pandas result shape: {result_pandas.shape}")
++    print(f"Pandas result type: {type(result_pandas)}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/sklearn/utils/_set_output.py b/sklearn/utils/_set_output.py
+index 335773c6a..7e1265494 100644
+--- a/sklearn/utils/_set_output.py
++++ b/sklearn/utils/_set_output.py
+@@ -56,9 +56,14 @@ def _wrap_in_pandas_container(
+         if columns is not None:
+             data_to_wrap.columns = columns
+         if index is not None:
+-            data_to_wrap.index = index
++            # Only set index if lengths match, otherwise skip to avoid length mismatch
++            if len(index) == len(data_to_wrap):
++                data_to_wrap.index = index
+         return data_to_wrap
+ 
++    # Only pass index if lengths match, otherwise let pandas create default index
++    if index is not None and len(index) != len(data_to_wrap):
++        index = None
+     return pd.DataFrame(data_to_wrap, index=index, columns=columns)
+ 
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..7cdab960b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,72 @@
++import pandas as pd
++import numpy as np
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++# Test case 1: Aggregating transformer (original issue)
++print("=== Test 1: Aggregating transformer ===")
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class AggregatingTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X, y=None):
++        return self
++    
++    def transform(self, X):
++        return X["value"].groupby(X["date"]).sum()
++
++set_config(transform_output="pandas")
++result = make_union(AggregatingTransformer()).fit_transform(data)
++print(f"Input shape: {data.shape}, Output shape: {result.shape}")
++print(f"Output type: {type(result)}")
++print("✓ Aggregating transformer works")
++
++# Test case 2: Expanding transformer (more rows than input)
++print("\n=== Test 2: Expanding transformer ===")
++class ExpandingTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X, y=None):
++        return self
++    
++    def transform(self, X):
++        # Create more rows than input
++        expanded = pd.concat([X] * 3, ignore_index=True)
++        return expanded[["value"]]
++
++small_data = data.head(5)  # Use smaller dataset
++result2 = make_union(ExpandingTransformer()).fit_transform(small_data)
++print(f"Input shape: {small_data.shape}, Output shape: {result2.shape}")
++print(f"Output type: {type(result2)}")
++print("✓ Expanding transformer works")
++
++# Test case 3: Same size transformer (should preserve index)
++print("\n=== Test 3: Same size transformer ===")
++class SameSizeTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X, y=None):
++        return self
++    
++    def transform(self, X):
++        return X[["value"]] * 2  # Same shape, different values
++
++result3 = make_union(SameSizeTransformer()).fit_transform(small_data)
++print(f"Input shape: {small_data.shape}, Output shape: {result3.shape}")
++print(f"Output type: {type(result3)}")
++print(f"Index preserved: {result3.index.equals(small_data.index)}")
++print("✓ Same size transformer works and preserves index")
++
++# Test case 4: Numpy array output (should work with new DataFrame creation)
++print("\n=== Test 4: Numpy array output ===")
++class NumpyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X, y=None):
++        return self
++    
++    def transform(self, X):
++        return np.array([[1, 2], [3, 4]])  # Fixed size numpy array
++
++result4 = make_union(NumpyTransformer()).fit_transform(small_data)
++print(f"Input shape: {small_data.shape}, Output shape: {result4.shape}")
++print(f"Output type: {type(result4)}")
++print("✓ Numpy array transformer works")
++
++print("\n=== All tests passed! ===")
+diff --git a/test_default_output.py b/test_default_output.py
+new file mode 100644
+index 000000000..f46ad7a90
+--- /dev/null
++++ b/test_default_output.py
+@@ -0,0 +1,23 @@
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++# Test with default output to ensure we didn't break anything
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class MyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X, y=None):
++        return self
++    
++    def transform(self, X):
++        return X["value"].groupby(X["date"]).sum()
++
++print("Testing default output (should still work):")
++set_config(transform_output="default")
++result = make_union(MyTransformer()).fit_transform(data)
++print(f"Result shape: {result.shape}")
++print(f"Result type: {type(result)}")
++print("✓ Default output still works")
+diff --git a/test_length_mismatch_fix.py b/test_length_mismatch_fix.py
+new file mode 100644
+index 000000000..9343e8fd4
+--- /dev/null
++++ b/test_length_mismatch_fix.py
+@@ -0,0 +1,59 @@
++import pandas as pd
++import pytest
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++from sklearn.utils._set_output import _wrap_in_pandas_container
++
++def test_wrap_in_pandas_container_length_mismatch():
++    """Test that _wrap_in_pandas_container handles length mismatches gracefully."""
++    pd = pytest.importorskip("pandas")
++    
++    # Create a DataFrame with different length than the index we'll try to set
++    data = pd.DataFrame([[1, 2], [3, 4]], columns=['a', 'b'])  # 2 rows
++    original_index = pd.RangeIndex(0, 5)  # 5 elements
++    
++    # This should not raise an error and should not set the mismatched index
++    result = _wrap_in_pandas_container(
++        data_to_wrap=data,
++        columns=None,
++        index=original_index
++    )
++    
++    # The result should be the original DataFrame with its original index
++    assert result.shape == (2, 2)
++    assert not result.index.equals(original_index)  # Index should not be set
++    assert result.index.equals(data.index)  # Should keep original index
++
++def test_feature_union_aggregating_transformer_pandas_output():
++    """Test that FeatureUnion works with aggregating transformers and pandas output."""
++    pd = pytest.importorskip("pandas")
++    
++    # Create test data
++    index = pd.date_range(start="2020-01-01", end="2020-01-03", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    data["date"] = index.date
++    
++    class AggregatingTransformer(BaseEstimator, TransformerMixin):
++        def fit(self, X, y=None):
++            return self
++        
++        def transform(self, X):
++            return X["value"].groupby(X["date"]).sum()
++    
++    # This should not raise an error
++    set_config(transform_output="pandas")
++    try:
++        result = make_union(AggregatingTransformer()).fit_transform(data)
++        
++        # Check that result is a DataFrame with correct shape
++        assert isinstance(result, pd.DataFrame)
++        assert result.shape[0] < data.shape[0]  # Aggregated, so fewer rows
++        
++    finally:
++        set_config(transform_output="default")  # Reset to default
++
++if __name__ == "__main__":
++    test_wrap_in_pandas_container_length_mismatch()
++    test_feature_union_aggregating_transformer_pandas_output()
++    print("All length mismatch tests passed!")

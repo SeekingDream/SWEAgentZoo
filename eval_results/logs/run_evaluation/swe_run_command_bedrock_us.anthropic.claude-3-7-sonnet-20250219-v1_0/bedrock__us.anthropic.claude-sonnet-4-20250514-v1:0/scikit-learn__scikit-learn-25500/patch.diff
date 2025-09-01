@@ -1,0 +1,397 @@
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 000000000..98105a727
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,88 @@
++"""
++Final comprehensive test to verify the fix works in all scenarios.
++"""
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++from sklearn.datasets import make_classification
++
++def test_all_scenarios():
++    """Test all scenarios to ensure the fix is comprehensive."""
++    
++    print("=== COMPREHENSIVE TEST FOR CALIBRATED CLASSIFIER CV PANDAS OUTPUT FIX ===\n")
++    
++    scenarios = [
++        ("default", "Default output"),
++        ("pandas", "Pandas output (the fixed issue)"),
++    ]
++    
++    methods = ["isotonic", "sigmoid"]
++    
++    for transform_output, desc in scenarios:
++        print(f"Testing {desc}:")
++        set_config(transform_output=transform_output)
++        
++        for method in methods:
++            print(f"  Method: {method}")
++            
++            # Binary classification
++            X_bin, y_bin = make_classification(n_samples=100, n_features=5, n_classes=2, random_state=42)
++            model_bin = CalibratedClassifierCV(SGDClassifier(random_state=42), method=method)
++            model_bin.fit(X_bin, y_bin)
++            
++            try:
++                result_bin = model_bin.predict_proba(X_bin)
++                print(f"    Binary: ✓ Shape {result_bin.shape}, Type {type(result_bin).__name__}")
++                assert np.allclose(np.sum(result_bin, axis=1), 1.0), "Binary probabilities should sum to 1"
++            except Exception as e:
++                print(f"    Binary: ✗ Error: {e}")
++                return False
++            
++            # Multiclass classification
++            X_multi, y_multi = make_classification(n_samples=100, n_features=10, n_informative=5, n_classes=3, random_state=42)
++            model_multi = CalibratedClassifierCV(SGDClassifier(random_state=42), method=method)
++            model_multi.fit(X_multi, y_multi)
++            
++            try:
++                result_multi = model_multi.predict_proba(X_multi)
++                print(f"    Multiclass: ✓ Shape {result_multi.shape}, Type {type(result_multi).__name__}")
++                assert np.allclose(np.sum(result_multi, axis=1), 1.0), "Multiclass probabilities should sum to 1"
++            except Exception as e:
++                print(f"    Multiclass: ✗ Error: {e}")
++                return False
++            
++            # Single sample prediction
++            try:
++                single_result = model_bin.predict_proba(X_bin[:1])
++                print(f"    Single sample: ✓ Shape {single_result.shape}")
++                assert np.allclose(np.sum(single_result), 1.0), "Single sample probabilities should sum to 1"
++            except Exception as e:
++                print(f"    Single sample: ✗ Error: {e}")
++                return False
++        
++        print()
++    
++    # Test the original failing case from the PR
++    print("Testing original failing case from PR:")
++    set_config(transform_output="pandas")
++    
++    try:
++        model = CalibratedClassifierCV(SGDClassifier(), method='isotonic')
++        model.fit(np.arange(90).reshape(30, -1), np.arange(30) % 2)
++        result = model.predict_proba(np.arange(90).reshape(30, -1))
++        print(f"  Original PR case: ✓ Shape {result.shape}, Type {type(result).__name__}")
++    except Exception as e:
++        print(f"  Original PR case: ✗ Error: {e}")
++        return False
++    
++    # Reset config
++    set_config(transform_output="default")
++    
++    print("\n=== ALL TESTS PASSED! THE FIX IS WORKING CORRECTLY ===")
++    return True
++
++if __name__ == "__main__":
++    success = test_all_scenarios()
++    if not success:
++        exit(1)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..1ef71917d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++print("Testing the issue...")
++set_config(transform_output="pandas")
++model = CalibratedClassifierCV(SGDClassifier(), method='isotonic')
++model.fit(np.arange(90).reshape(30, -1), np.arange(30) % 2)
++try:
++    result = model.predict_proba(np.arange(90).reshape(30, -1))
++    print("Success! No error occurred.")
++    print(f"Result shape: {result.shape}")
++    print(f"Result type: {type(result)}")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/sklearn/calibration.py b/sklearn/calibration.py
+index 2c4a33616..34aadd2e9 100644
+--- a/sklearn/calibration.py
++++ b/sklearn/calibration.py
+@@ -760,7 +760,7 @@ class _CalibratedClassifier:
+                 # When binary, `predictions` consists only of predictions for
+                 # clf.classes_[1] but `pos_class_indices` = 0
+                 class_idx += 1
+-            proba[:, class_idx] = calibrator.predict(this_pred)
++            proba[:, class_idx] = np.asarray(calibrator.predict(this_pred)).ravel()
+ 
+         # Normalize the probabilities
+         if n_classes == 2:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..b3662e730
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,53 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++def test_calibration(transform_output=None):
++    print(f"\nTesting with transform_output={transform_output}")
++    
++    # Reset config first
++    set_config(transform_output="default")
++    
++    if transform_output:
++        set_config(transform_output=transform_output)
++    
++    # Test with isotonic method
++    model_isotonic = CalibratedClassifierCV(SGDClassifier(random_state=42), method='isotonic')
++    X = np.arange(90).reshape(30, -1)
++    y = np.arange(30) % 2
++    
++    model_isotonic.fit(X, y)
++    
++    try:
++        result_isotonic = model_isotonic.predict_proba(X)
++        print(f"  Isotonic - Success! Result shape: {result_isotonic.shape}, type: {type(result_isotonic)}")
++        
++        # Check that probabilities sum to 1
++        prob_sums = np.sum(result_isotonic, axis=1)
++        print(f"  Isotonic - Probability sums close to 1: {np.allclose(prob_sums, 1.0)}")
++        
++    except Exception as e:
++        print(f"  Isotonic - Error: {e}")
++    
++    # Test with sigmoid method
++    model_sigmoid = CalibratedClassifierCV(SGDClassifier(random_state=42), method='sigmoid')
++    model_sigmoid.fit(X, y)
++    
++    try:
++        result_sigmoid = model_sigmoid.predict_proba(X)
++        print(f"  Sigmoid - Success! Result shape: {result_sigmoid.shape}, type: {type(result_sigmoid)}")
++        
++        # Check that probabilities sum to 1
++        prob_sums = np.sum(result_sigmoid, axis=1)
++        print(f"  Sigmoid - Probability sums close to 1: {np.allclose(prob_sums, 1.0)}")
++        
++    except Exception as e:
++        print(f"  Sigmoid - Error: {e}")
++
++# Test different configurations
++test_calibration(None)  # Default
++test_calibration("default")  # Explicit default
++test_calibration("pandas")  # The problematic case
++
++print("\nAll tests completed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..7d1b089a3
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,45 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++def test_edge_cases():
++    print("Testing edge cases...")
++    
++    set_config(transform_output="pandas")
++    
++    # Test with very small dataset
++    print("\n1. Testing with small dataset (5 samples):")
++    X_small = np.random.rand(5, 2)
++    y_small = np.array([0, 1, 0, 1, 0])
++    
++    model = CalibratedClassifierCV(SGDClassifier(random_state=42), method='isotonic', cv=2)
++    model.fit(X_small, y_small)
++    
++    try:
++        result = model.predict_proba(X_small)
++        print(f"  Success! Result shape: {result.shape}")
++        print(f"  Probability sums close to 1: {np.allclose(np.sum(result, axis=1), 1.0)}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    # Test with single sample prediction
++    print("\n2. Testing with single sample prediction:")
++    try:
++        single_result = model.predict_proba(X_small[:1])
++        print(f"  Success! Single sample result shape: {single_result.shape}")
++        print(f"  Single sample prob sum: {np.sum(single_result):.6f}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    # Test with different data types
++    print("\n3. Testing with float32 data:")
++    X_float32 = X_small.astype(np.float32)
++    try:
++        result_float32 = model.predict_proba(X_float32)
++        print(f"  Success! Result shape: {result_float32.shape}, dtype: {result_float32.dtype}")
++    except Exception as e:
++        print(f"  Error: {e}")
++
++test_edge_cases()
++print("\nEdge case tests completed!")
+diff --git a/test_multiclass.py b/test_multiclass.py
+new file mode 100644
+index 000000000..dd446b2b3
+--- /dev/null
++++ b/test_multiclass.py
+@@ -0,0 +1,48 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++def test_multiclass_calibration():
++    print("Testing multiclass calibration with pandas output...")
++    
++    set_config(transform_output="pandas")
++    
++    # Create multiclass data
++    X = np.random.rand(100, 5)
++    y = np.random.randint(0, 3, 100)  # 3 classes
++    
++    # Test with isotonic method
++    model_isotonic = CalibratedClassifierCV(SGDClassifier(random_state=42), method='isotonic')
++    model_isotonic.fit(X, y)
++    
++    try:
++        result_isotonic = model_isotonic.predict_proba(X)
++        print(f"  Isotonic - Success! Result shape: {result_isotonic.shape}, type: {type(result_isotonic)}")
++        
++        # Check that probabilities sum to 1
++        prob_sums = np.sum(result_isotonic, axis=1)
++        print(f"  Isotonic - Probability sums close to 1: {np.allclose(prob_sums, 1.0)}")
++        print(f"  Isotonic - Min prob sum: {np.min(prob_sums):.6f}, Max prob sum: {np.max(prob_sums):.6f}")
++        
++    except Exception as e:
++        print(f"  Isotonic - Error: {e}")
++    
++    # Test with sigmoid method
++    model_sigmoid = CalibratedClassifierCV(SGDClassifier(random_state=42), method='sigmoid')
++    model_sigmoid.fit(X, y)
++    
++    try:
++        result_sigmoid = model_sigmoid.predict_proba(X)
++        print(f"  Sigmoid - Success! Result shape: {result_sigmoid.shape}, type: {type(result_sigmoid)}")
++        
++        # Check that probabilities sum to 1
++        prob_sums = np.sum(result_sigmoid, axis=1)
++        print(f"  Sigmoid - Probability sums close to 1: {np.allclose(prob_sums, 1.0)}")
++        print(f"  Sigmoid - Min prob sum: {np.min(prob_sums):.6f}, Max prob sum: {np.max(prob_sums):.6f}")
++        
++    except Exception as e:
++        print(f"  Sigmoid - Error: {e}")
++
++test_multiclass_calibration()
++print("\nMulticlass test completed!")
+diff --git a/test_original_behavior.py b/test_original_behavior.py
+new file mode 100644
+index 000000000..abcda4c26
+--- /dev/null
++++ b/test_original_behavior.py
+@@ -0,0 +1,25 @@
++import numpy as np
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++print("Testing original behavior (without pandas output)...")
++
++# Reset to default
++set_config(transform_output="default")
++
++model = CalibratedClassifierCV(SGDClassifier(random_state=42), method='isotonic')
++X = np.arange(90).reshape(30, -1)
++y = np.arange(30) % 2
++
++model.fit(X, y)
++
++try:
++    result = model.predict_proba(X)
++    print("Success! No error occurred.")
++    print(f"Result shape: {result.shape}")
++    print(f"Result type: {type(result)}")
++    print(f"Probability sums close to 1: {np.allclose(np.sum(result, axis=1), 1.0)}")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print(f"Error type: {type(e)}")
+diff --git a/test_pandas_output_fix.py b/test_pandas_output_fix.py
+new file mode 100644
+index 000000000..cd0ada174
+--- /dev/null
++++ b/test_pandas_output_fix.py
+@@ -0,0 +1,66 @@
++"""
++Test to verify that the fix for pandas output configuration works correctly.
++This test specifically addresses the issue described in the GitHub issue where
++CalibratedClassifierCV with isotonic regression fails when set_config(transform_output="pandas") is set.
++"""
++import numpy as np
++import pytest
++from sklearn import set_config
++from sklearn.calibration import CalibratedClassifierCV
++from sklearn.linear_model import SGDClassifier
++
++def test_calibrated_classifier_cv_with_pandas_output():
++    """Test that CalibratedClassifierCV works with set_config(transform_output="pandas")."""
++    
++    try:
++        # Set pandas output
++        set_config(transform_output="pandas")
++        
++        # Create test data
++        X = np.arange(90).reshape(30, -1)
++        y = np.arange(30) % 2
++        
++        # Test isotonic method (the problematic case)
++        model_isotonic = CalibratedClassifierCV(SGDClassifier(random_state=42), method='isotonic')
++        model_isotonic.fit(X, y)
++        
++        # This should not raise an error
++        result_isotonic = model_isotonic.predict_proba(X)
++        
++        # Verify result properties
++        assert isinstance(result_isotonic, np.ndarray), "Result should be numpy array"
++        assert result_isotonic.shape == (30, 2), f"Expected shape (30, 2), got {result_isotonic.shape}"
++        assert np.allclose(np.sum(result_isotonic, axis=1), 1.0), "Probabilities should sum to 1"
++        
++        # Test sigmoid method as well
++        model_sigmoid = CalibratedClassifierCV(SGDClassifier(random_state=42), method='sigmoid')
++        model_sigmoid.fit(X, y)
++        
++        result_sigmoid = model_sigmoid.predict_proba(X)
++        
++        # Verify result properties
++        assert isinstance(result_sigmoid, np.ndarray), "Result should be numpy array"
++        assert result_sigmoid.shape == (30, 2), f"Expected shape (30, 2), got {result_sigmoid.shape}"
++        assert np.allclose(np.sum(result_sigmoid, axis=1), 1.0), "Probabilities should sum to 1"
++        
++        # Test multiclass case
++        X_multi = np.random.rand(50, 3)
++        y_multi = np.random.randint(0, 3, 50)
++        
++        model_multi = CalibratedClassifierCV(SGDClassifier(random_state=42), method='isotonic')
++        model_multi.fit(X_multi, y_multi)
++        
++        result_multi = model_multi.predict_proba(X_multi)
++        
++        assert isinstance(result_multi, np.ndarray), "Multiclass result should be numpy array"
++        assert result_multi.shape == (50, 3), f"Expected shape (50, 3), got {result_multi.shape}"
++        assert np.allclose(np.sum(result_multi, axis=1), 1.0), "Multiclass probabilities should sum to 1"
++        
++        print("All pandas output tests passed!")
++        
++    finally:
++        # Restore default config
++        set_config(transform_output="default")
++
++if __name__ == "__main__":
++    test_calibrated_classifier_cv_with_pandas_output()

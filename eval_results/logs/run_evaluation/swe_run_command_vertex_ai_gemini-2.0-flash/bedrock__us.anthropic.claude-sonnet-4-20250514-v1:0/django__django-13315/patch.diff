@@ -1,0 +1,634 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 5d115458a1..f993bb9c98 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -100,7 +100,7 @@ def apply_limit_choices_to_to_formfield(formfield):
+     if hasattr(formfield, 'queryset') and hasattr(formfield, 'get_limit_choices_to'):
+         limit_choices_to = formfield.get_limit_choices_to()
+         if limit_choices_to is not None:
+-            formfield.queryset = formfield.queryset.complex_filter(limit_choices_to)
++            formfield.queryset = formfield.queryset.complex_filter(limit_choices_to).distinct()
+ 
+ 
+ def fields_for_model(model, fields=None, exclude=None, widgets=None,
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..ec01b0e159
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,170 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++from django.db.models import Q
++
++# Define test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    def __str__(self):
++        return self.name
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Review(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    rating = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test different limit_choices_to scenarios
++class TestModel1(models.Model):
++    # Join that could cause duplicates
++    author = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(book__review__rating__gte=4)
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class TestModel2(models.Model):
++    # Multiple joins that could cause even more duplicates
++    author = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(book__review__rating__gte=3) & Q(book__title__icontains='test')
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class TestModel3(models.Model):
++    # Simple filter without joins (should work as before)
++    author = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(name__icontains='author')
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class TestForm1(ModelForm):
++    class Meta:
++        model = TestModel1
++        fields = ['author']
++
++class TestForm2(ModelForm):
++    class Meta:
++        model = TestModel2
++        fields = ['author']
++
++class TestForm3(ModelForm):
++    class Meta:
++        model = TestModel3
++        fields = ['author']
++
++def test_scenario(form_class, scenario_name):
++    print(f"\n=== {scenario_name} ===")
++    form = form_class()
++    choices = list(form.fields['author'].choices)
++    
++    print("Form choices:")
++    for choice in choices:
++        print(f"  {choice}")
++    
++    # Count unique authors (excluding empty choice)
++    author_pks = [choice[0] for choice in choices if choice[0] != '']
++    unique_authors = set(author_pks)
++    
++    print(f"Total choices: {len(choices)}")
++    print(f"Author choices: {len(author_pks)}")
++    print(f"Unique authors: {len(unique_authors)}")
++    
++    if len(author_pks) != len(unique_authors):
++        print("BUG: Duplicate options detected!")
++        return False
++    else:
++        print("No duplicates found - PASS")
++        return True
++
++if __name__ == '__main__':
++    # Create tables
++    from django.core.management import execute_from_command_line
++    from django.db import connection
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++        schema_editor.create_model(Review)
++        schema_editor.create_model(TestModel1)
++        schema_editor.create_model(TestModel2)
++        schema_editor.create_model(TestModel3)
++    
++    # Create test data
++    author1 = Author.objects.create(name="Test Author 1")
++    author2 = Author.objects.create(name="Test Author 2")
++    author3 = Author.objects.create(name="Other Writer")
++    
++    # Create books
++    book1 = Book.objects.create(title="Test Book 1", author=author1)
++    book2 = Book.objects.create(title="Test Book 2", author=author1)
++    book3 = Book.objects.create(title="Another Book", author=author2)
++    book4 = Book.objects.create(title="Test Book 3", author=author2)
++    
++    # Create reviews
++    Review.objects.create(book=book1, rating=5)  # High rating for author1
++    Review.objects.create(book=book2, rating=4)  # High rating for author1
++    Review.objects.create(book=book3, rating=2)  # Low rating for author2
++    Review.objects.create(book=book4, rating=4)  # High rating for author2
++    
++    # Run tests
++    all_passed = True
++    
++    all_passed &= test_scenario(TestForm1, "Join with rating filter")
++    all_passed &= test_scenario(TestForm2, "Multiple joins with complex filter")
++    all_passed &= test_scenario(TestForm3, "Simple filter without joins")
++    
++    print(f"\n=== SUMMARY ===")
++    if all_passed:
++        print("All tests PASSED!")
++    else:
++        print("Some tests FAILED!")
+diff --git a/test_comprehensive_fixed.py b/test_comprehensive_fixed.py
+new file mode 100644
+index 0000000000..f17352fca0
+--- /dev/null
++++ b/test_comprehensive_fixed.py
+@@ -0,0 +1,178 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++from django.db.models import Q
++
++# Define test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    def __str__(self):
++        return self.name
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Review(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    rating = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test different limit_choices_to scenarios
++class TestModel1(models.Model):
++    # Join that could cause duplicates
++    author = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(book__review__rating__gte=4)
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class TestModel2(models.Model):
++    # Multiple joins that could cause even more duplicates
++    author = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(book__review__rating__gte=3) & Q(book__title__icontains='test')
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class TestModel3(models.Model):
++    # Simple filter without joins (should work as before)
++    author = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(name__icontains='author')
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class TestForm1(ModelForm):
++    class Meta:
++        model = TestModel1
++        fields = ['author']
++
++class TestForm2(ModelForm):
++    class Meta:
++        model = TestModel2
++        fields = ['author']
++
++class TestForm3(ModelForm):
++    class Meta:
++        model = TestModel3
++        fields = ['author']
++
++def test_scenario(form_class, scenario_name):
++    print(f"\n=== {scenario_name} ===")
++    form = form_class()
++    choices = list(form.fields['author'].choices)
++    
++    print("Form choices:")
++    for choice in choices:
++        print(f"  {choice}")
++    
++    # Count unique authors (excluding empty choice)
++    author_pks = []
++    for choice in choices:
++        if choice[0] != '':
++            # Extract the actual pk value from ModelChoiceIteratorValue
++            if hasattr(choice[0], 'value'):
++                author_pks.append(choice[0].value)
++            else:
++                author_pks.append(choice[0])
++    
++    unique_authors = set(author_pks)
++    
++    print(f"Total choices: {len(choices)}")
++    print(f"Author choices: {len(author_pks)}")
++    print(f"Unique authors: {len(unique_authors)}")
++    
++    if len(author_pks) != len(unique_authors):
++        print("BUG: Duplicate options detected!")
++        return False
++    else:
++        print("No duplicates found - PASS")
++        return True
++
++if __name__ == '__main__':
++    # Create tables
++    from django.core.management import execute_from_command_line
++    from django.db import connection
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++        schema_editor.create_model(Review)
++        schema_editor.create_model(TestModel1)
++        schema_editor.create_model(TestModel2)
++        schema_editor.create_model(TestModel3)
++    
++    # Create test data
++    author1 = Author.objects.create(name="Test Author 1")
++    author2 = Author.objects.create(name="Test Author 2")
++    author3 = Author.objects.create(name="Other Writer")
++    
++    # Create books
++    book1 = Book.objects.create(title="Test Book 1", author=author1)
++    book2 = Book.objects.create(title="Test Book 2", author=author1)
++    book3 = Book.objects.create(title="Another Book", author=author2)
++    book4 = Book.objects.create(title="Test Book 3", author=author2)
++    
++    # Create reviews
++    Review.objects.create(book=book1, rating=5)  # High rating for author1
++    Review.objects.create(book=book2, rating=4)  # High rating for author1
++    Review.objects.create(book=book3, rating=2)  # Low rating for author2
++    Review.objects.create(book=book4, rating=4)  # High rating for author2
++    
++    # Run tests
++    all_passed = True
++    
++    all_passed &= test_scenario(TestForm1, "Join with rating filter")
++    all_passed &= test_scenario(TestForm2, "Multiple joins with complex filter")
++    all_passed &= test_scenario(TestForm3, "Simple filter without joins")
++    
++    print(f"\n=== SUMMARY ===")
++    if all_passed:
++        print("All tests PASSED!")
++    else:
++        print("Some tests FAILED!")
+diff --git a/test_duplicate_issue.py b/test_duplicate_issue.py
+new file mode 100644
+index 0000000000..00f8995c6e
+--- /dev/null
++++ b/test_duplicate_issue.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++from django.db.models import Q
++
++# Define test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Review(models.Model):
++    book = models.ForeignKey(Book, on_delete=models.CASCADE)
++    rating = models.IntegerField()
++    
++    # This ForeignKey with limit_choices_to involving a join can cause duplicates
++    author = models.ForeignKey(
++        Author, 
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(book__review__rating__gte=4)  # Join through book and review
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class ReviewForm(ModelForm):
++    class Meta:
++        model = Review
++        fields = ['author']
++
++if __name__ == '__main__':
++    # Create tables
++    from django.core.management import execute_from_command_line
++    from django.db import connection
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++        schema_editor.create_model(Review)
++    
++    # Create test data
++    author1 = Author.objects.create(name="Author 1")
++    author2 = Author.objects.create(name="Author 2")
++    
++    book1 = Book.objects.create(title="Book 1", author=author1)
++    book2 = Book.objects.create(title="Book 2", author=author1)
++    book3 = Book.objects.create(title="Book 3", author=author2)
++    
++    # Create reviews with high ratings for author1's books
++    Review.objects.create(book=book1, rating=5, author=author1)
++    Review.objects.create(book=book2, rating=4, author=author1)
++    Review.objects.create(book=book3, rating=2, author=author2)  # Low rating
++    
++    # Test the form - this should show author1 only once, but might show duplicates
++    form = ReviewForm()
++    choices = list(form.fields['author'].choices)
++    
++    print("Form choices:")
++    for choice in choices:
++        print(f"  {choice}")
++    
++    # Count how many times author1 appears
++    author1_count = sum(1 for choice in choices if choice[0] == author1.pk)
++    print(f"\nAuthor 1 appears {author1_count} times in choices")
++    
++    if author1_count > 1:
++        print("BUG: Duplicate options detected!")
++    else:
++        print("No duplicates found")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..e54a727d7b
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,146 @@
++#!/usr/bin/env python3
++"""
++Test for the specific scenario described in the PR:
++"limit_choices_to on a ForeignKey can render duplicate options in formfield"
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++from django.db.models import Q
++
++# Models that reproduce the exact scenario from the PR
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    def __str__(self):
++        return self.name
++    
++    class Meta:
++        app_label = '__main__'
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE)
++    published = models.BooleanField(default=False)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Comment(models.Model):
++    article = models.ForeignKey(Article, on_delete=models.CASCADE)
++    approved = models.BooleanField(default=False)
++    
++    # This is the problematic field from the PR:
++    # ForeignKey with limit_choices_to involving a join
++    category = models.ForeignKey(
++        Category,
++        on_delete=models.CASCADE,
++        limit_choices_to=Q(article__published=True) & Q(article__comment__approved=True)
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++class CommentForm(ModelForm):
++    class Meta:
++        model = Comment
++        fields = ['category']
++
++def test_pr_regression():
++    """Test that the PR issue is fixed - no duplicate options in formfield"""
++    
++    # Create test data that would cause duplicates
++    cat1 = Category.objects.create(name="Tech")
++    cat2 = Category.objects.create(name="Science")
++    
++    # Create articles
++    article1 = Article.objects.create(title="Tech Article 1", category=cat1, published=True)
++    article2 = Article.objects.create(title="Tech Article 2", category=cat1, published=True)
++    article3 = Article.objects.create(title="Science Article", category=cat2, published=True)
++    article4 = Article.objects.create(title="Unpublished", category=cat1, published=False)
++    
++    # Create approved comments - this creates the join that could cause duplicates
++    Comment.objects.create(article=article1, approved=True, category=cat1)
++    Comment.objects.create(article=article2, approved=True, category=cat1)  # Same category, different article
++    Comment.objects.create(article=article3, approved=True, category=cat2)
++    Comment.objects.create(article=article4, approved=False, category=cat1)  # Not approved
++    
++    # Test the form
++    form = CommentForm()
++    choices = list(form.fields['category'].choices)
++    
++    print("=== PR Regression Test ===")
++    print("Form choices:")
++    for choice in choices:
++        print(f"  {choice}")
++    
++    # Extract category PKs (excluding empty choice)
++    category_pks = []
++    for choice in choices:
++        if choice[0] != '':
++            if hasattr(choice[0], 'value'):
++                category_pks.append(choice[0].value)
++            else:
++                category_pks.append(choice[0])
++    
++    unique_categories = set(category_pks)
++    
++    print(f"\nTotal choices: {len(choices)}")
++    print(f"Category choices: {len(category_pks)}")
++    print(f"Unique categories: {len(unique_categories)}")
++    
++    # Verify results
++    expected_categories = 2  # cat1 and cat2 should both appear (both have published articles with approved comments)
++    
++    if len(category_pks) != len(unique_categories):
++        print("FAILED: FAILED: Duplicate options detected!")
++        return False
++    elif len(unique_categories) != expected_categories:
++        print(f"FAILED: FAILED: Expected {expected_categories} categories, got {len(unique_categories)}")
++        return False
++    else:
++        print("PASSED: PASSED: No duplicates, correct number of options")
++        return True
++
++if __name__ == '__main__':
++    # Create tables
++    from django.db import connection
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Category)
++        schema_editor.create_model(Article)
++        schema_editor.create_model(Comment)
++    
++    # Run the test
++    success = test_pr_regression()
++    
++    if success:
++        print("\nSUCCESS: PR regression test PASSED! The duplicate options issue is fixed.")
++    else:
++        print("\nERROR: PR regression test FAILED! The issue still exists.")
++        sys.exit(1)

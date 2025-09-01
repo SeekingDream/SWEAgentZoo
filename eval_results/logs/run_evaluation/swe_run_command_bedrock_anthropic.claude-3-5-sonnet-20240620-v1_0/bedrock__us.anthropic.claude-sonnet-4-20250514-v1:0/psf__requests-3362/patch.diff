@@ -1,0 +1,154 @@
+diff --git a/requests/utils.py b/requests/utils.py
+index 8d17b6b2..56c40e7b 100644
+--- a/requests/utils.py
++++ b/requests/utils.py
+@@ -360,11 +360,16 @@ def stream_decode_response_unicode(iterator, r):
+     """Stream decodes a iterator."""
+ 
+     if r.encoding is None:
+-        for item in iterator:
+-            yield item
+-        return
++        # Fallback to auto-detected encoding like the text property does
++        encoding = r.apparent_encoding
++        if encoding is None:
++            for item in iterator:
++                yield item
++            return
++    else:
++        encoding = r.encoding
+ 
+-    decoder = codecs.getincrementaldecoder(r.encoding)(errors='replace')
++    decoder = codecs.getincrementaldecoder(encoding)(errors='replace')
+     for chunk in iterator:
+         rv = decoder.decode(chunk)
+         if rv:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..1d34c6ab
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import requests
++import json
++from requests.models import Response
++from requests.utils import stream_decode_response_unicode, iter_slices
++
++def test_edge_cases():
++    """Test various edge cases for the fix"""
++    print("Testing edge cases...")
++    
++    # Test 1: encoding is None, apparent_encoding is available
++    print("Test 1: encoding=None, apparent_encoding='utf-8'")
++    response = Response()
++    response.encoding = None
++    # Mock apparent_encoding property
++    response._apparent_encoding = 'utf-8'
++    type(response).apparent_encoding = property(lambda self: self._apparent_encoding)
++    
++    json_data = {"test": "unicode_ñ"}
++    json_bytes = json.dumps(json_data).encode('utf-8')
++    response._content = json_bytes
++    response._content_consumed = True
++    
++    chunks = list(response.iter_content(chunk_size=1024, decode_unicode=True))
++    print(f"  Result type: {type(chunks[0]) if chunks else 'No chunks'}")
++    print(f"  Result: {chunks[0] if chunks else 'No chunks'}")
++    
++    # Test 2: encoding is None, apparent_encoding is also None
++    print("\nTest 2: encoding=None, apparent_encoding=None")
++    response2 = Response()
++    response2.encoding = None
++    response2._apparent_encoding = None
++    type(response2).apparent_encoding = property(lambda self: self._apparent_encoding)
++    
++    response2._content = json_bytes
++    response2._content_consumed = True
++    
++    chunks2 = list(response2.iter_content(chunk_size=1024, decode_unicode=True))
++    print(f"  Result type: {type(chunks2[0]) if chunks2 else 'No chunks'}")
++    print(f"  Result: {chunks2[0] if chunks2 else 'No chunks'}")
++    
++    # Test 3: encoding is explicitly set
++    print("\nTest 3: encoding='utf-8'")
++    response3 = Response()
++    response3.encoding = 'utf-8'
++    response3._content = json_bytes
++    response3._content_consumed = True
++    
++    chunks3 = list(response3.iter_content(chunk_size=1024, decode_unicode=True))
++    print(f"  Result type: {type(chunks3[0]) if chunks3 else 'No chunks'}")
++    print(f"  Result: {chunks3[0] if chunks3 else 'No chunks'}")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 00000000..e1783418
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++
++import requests
++import json
++
++def test_with_real_request():
++    """Test with a real HTTP request to demonstrate the issue"""
++    print("Testing with a real HTTP request...")
++    
++    # Make a request to a JSON API
++    try:
++        response = requests.get('https://httpbin.org/json', timeout=10)
++        
++        print(f"Response encoding: {response.encoding}")
++        print(f"Response apparent_encoding: {response.apparent_encoding}")
++        
++        # Test text property
++        text_result = response.text
++        print(f"response.text type: {type(text_result)}")
++        print(f"response.text (first 100 chars): {text_result[:100]}")
++        
++        # Test iter_content with decode_unicode=True
++        response_copy = requests.get('https://httpbin.org/json', timeout=10)
++        chunks = list(response_copy.iter_content(chunk_size=1024, decode_unicode=True))
++        if chunks:
++            print(f"iter_content chunk type: {type(chunks[0])}")
++            print(f"iter_content chunk (first 100 chars): {str(chunks[0])[:100]}")
++        
++    except Exception as e:
++        print(f"Network request failed: {e}")
++        test_with_mock()
++
++def test_with_mock():
++    """Test with mock data to simulate the issue"""
++    print("Testing with mock data...")
++    
++    from requests.models import Response
++    from requests.utils import stream_decode_response_unicode, iter_slices
++    
++    # Create a response with no encoding
++    response = Response()
++    response.encoding = None
++    
++    json_data = {"test": "unicode_content_ñ"}
++    json_bytes = json.dumps(json_data).encode('utf-8')
++    response._content = json_bytes
++    response._content_consumed = True
++    
++    # Simulate iter_content behavior
++    chunks = iter_slices(response._content, 1024)
++    decoded_chunks = list(stream_decode_response_unicode(chunks, response))
++    
++    if decoded_chunks:
++        print(f"stream_decode_response_unicode result type: {type(decoded_chunks[0])}")
++        print(f"stream_decode_response_unicode result: {decoded_chunks[0]}")
++    
++    print("This demonstrates the issue: when encoding is None, bytes are returned instead of unicode")
++
++if __name__ == "__main__":
++    test_with_real_request()
++    print("---")
++    test_with_mock()
