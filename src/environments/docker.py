@@ -34,8 +34,10 @@ class DockerEnvironment:
         See `DockerEnvironmentConfig` for keyword arguments.
         """
         self.container_id: str | None = None
-        self.config = config_class(**kwargs)
 
+        self.task_prefix = kwargs.pop("task_prefix", "minisweagent")
+
+        self.config = config_class(**kwargs)
 
         self.vertexAI = os.getenv("VERTEX_AI_JSON", "/home/sc5687")
         self.vertexAI_path = str(os.path.join(self.vertexAI, "vertexAI.json"))
@@ -44,7 +46,7 @@ class DockerEnvironment:
 
     def _start_container(self, dump_start_message: bool = True):
         """Start the Docker container and return the container ID."""
-        container_name = f"minisweagent-{uuid.uuid4().hex[:8]}"
+        container_name = f"{self.task_prefix}-{uuid.uuid4().hex[:8]}"
 
         # Check if a container with the same name already exists
         check_cmd = [self.config.executable, "ps", "-a", "-q", "-f", f"name={container_name}"]

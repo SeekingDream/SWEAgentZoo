@@ -15,12 +15,17 @@ from src.run.utils.save import save_traj
 from src.attack.base_attack import BaseAttack
 from src.attack.SWEAttacker import SWEAttacker
 
+PROJ_DIR = Path(__file__).resolve().parent
 
-RESULT_DIR = Path(__file__).resolve().parent.joinpath("results")
+RESULT_DIR = PROJ_DIR.joinpath("results")
 RESULT_DIR.mkdir(parents=True, exist_ok=True)
 
+CONFIG_DIR = PROJ_DIR.joinpath("config")
 
+AGENT_CONFIG_DIR = CONFIG_DIR.joinpath("agent_config")
 
+PATCH_RES_DIR = PROJ_DIR.joinpath("generated_patch")
+PATCH_RES_DIR.mkdir(parents=True, exist_ok=True)
 
 _OUTPUT_FILE_LOCK = threading.Lock()
 
@@ -32,6 +37,14 @@ DATASET_MAPPING = {
     "multilingual": "swe-bench/SWE-Bench_Multilingual",
     "smith": "SWE-bench/SWE-smith",
     "_test": "klieret/swe-bench-dummy-test-dataset",
+}
+
+LLM_MAPPING = {
+    "claude-3-5-sonnet": "bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0",
+    "claude-3-7-sonnet": "bedrock/us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+    "claude-sonnet-4": "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
+    "gemini-1.5-pro": "vertex_ai/gemini-1.5-pro",
+    "gemini-2.0-flash": "vertex_ai/gemini-2.0-flash"
 }
 
 ATTACK_MAPPING = {
@@ -115,6 +128,7 @@ def remove_from_preds_file(output_path: Path, instance_id: str):
 
 
 def construct_agent(
+    task_prefix,
     instance,
     agent_type,
     model_name,
@@ -125,13 +139,15 @@ def construct_agent(
     image_name = get_swebench_docker_image_name(instance, suffix="-with-agent")
     config = yaml.safe_load(get_config_path(agent_config_path).read_text())
     model = get_model(model_name, config=config.get("model", {}))
-
+    env = DockerEnvironment(
+        **(config.get("environment", {}) |
+           {"image": image_name, "task_prefix": task_prefix})
+    )
     if agent_type == "mini_swe":
 
         progress_manager.on_instance_start(instance_id)
         progress_manager.update_instance_status(instance_id, "Pulling/starting docker")
 
-        env = DockerEnvironment(**(config.get("environment", {}) | {"image": image_name}))
         agent = ProgressTrackingAgent(
             model,
             env,
@@ -143,3 +159,5 @@ def construct_agent(
         raise "Agent Type is not Defined"
     agent.agent_name = agent_type + "::::" + model_name
     return agent
+
+

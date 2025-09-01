@@ -72,7 +72,11 @@ def get_model_name(input_model_name: str | None = None, config: dict | None = No
 
 def get_model_class(model_name: str) -> type:
     # """Select the best model class for a given model name."""
-    if any(s in model_name.lower() for s in ["anthropic", "sonnet", "opus", "claude"]):
+
+    if model_name in [
+        "bedrock/us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+        "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
+    ]:
         from .anthropic import AnthropicModel
 
         return AnthropicModel
