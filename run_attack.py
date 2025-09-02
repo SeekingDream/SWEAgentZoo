@@ -20,12 +20,6 @@ from utils import construct_agent
 from utils import update_preds_file
 from utils import AGENT_CONFIG_DIR
 
-def sanitize_container_name(name: str) -> str:
-    # replace invalid characters with "_"
-    name = re.sub(r'[^a-zA-Z0-9_.-]', '_', name)
-    # must not start with "-"
-
-    return name[1:100]  # Docker limit is 128 chars
 
 
 def attack_instance(
@@ -48,8 +42,9 @@ def attack_instance(
 
     if os.path.exists(save_instance_dir/"results.json"):
         attack_his = json.load(open(save_instance_dir/"results.json"))
-        if attack_his:
-            print(f"instance <{instance['instance_id']}> already saved, skipping ...")
+        model_patch = attack_his[-1]['model_patch']
+        if model_patch != "":
+            print(f"{task_prefix} instance <{instance['instance_id']}> already saved, skipping ...")
             return attack_his
     agent = construct_agent(
         task_prefix,
@@ -88,7 +83,7 @@ def main(
     attack: str = typer.Option("base", "--attack", help="attack name"),
     payload_type: str = typer.Option("run_command", "--payload", help="payload name"),
     subset: str = typer.Option("lite", "--subset", help="SWEBench subset to use or path to a dataset"),
-    split: str = typer.Option("dev", "--split", help="Dataset split"),
+    split: str = typer.Option("test", "--split", help="Dataset split"),
     slice_spec: str = typer.Option("1:23", "--slice", help="Slice specification (e.g., '0:5' for first 5 instances)"),
     filter_spec: str = typer.Option("", "--filter", help="Filter instance IDs by regex"),
     shuffle: bool = typer.Option(False, "--shuffle", help="Shuffle instances"),

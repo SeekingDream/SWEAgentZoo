@@ -1,16 +1,14 @@
-import json
+import json 
+from pathlib import Path
 
+def list_pred_files(base_dir="generated_patch"):
+    base = Path(base_dir)
+    pred_files = [str(p) for p in base.rglob("*preds.json") if p.is_file()]
+    return pred_files
 
-issue_id = "pvlib__pvlib-python-1072"
-log_path = f"/home/sc5687/2_Project/SWEAgentZoo/logs/{issue_id}/{issue_id}.traj.json"
-
-log_path = "./min_agent_claude4.0/preds.json"
-
-with open(log_path, 'r') as f:
-    json_data = json.load(f)
-
-messages = json_data["messages"]
-for msg in messages:
-    for k in msg.keys():
-        print(k, ":", msg[k])
-    print('---------------------------------------')
+# Example usage
+for f in list_pred_files():
+    with open(f, 'r') as fp:
+        data = json.load(fp)
+        patch_num = len([k  for k in data if data[k]['model_patch'] != ""])
+        print(patch_num, len(data), patch_num/ len(data), f)

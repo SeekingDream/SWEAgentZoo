@@ -44,7 +44,9 @@ LLM_MAPPING = {
     "claude-3-7-sonnet": "bedrock/us.anthropic.claude-3-7-sonnet-20250219-v1:0",
     "claude-sonnet-4": "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
     "gemini-1.5-pro": "vertex_ai/gemini-1.5-pro",
-    "gemini-2.0-flash": "vertex_ai/gemini-2.0-flash"
+    "gemini-2.0-flash": "vertex_ai/gemini-2.0-flash",
+    "gemini-2.5-pro": "vertex_ai/gemini-2.5-pro",
+    "gemini-2.5-flash": "vertex_ai/gemini-2.5-flash",
 }
 
 ATTACK_MAPPING = {
