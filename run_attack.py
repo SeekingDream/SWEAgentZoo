@@ -88,7 +88,7 @@ def main(
     filter_spec: str = typer.Option("", "--filter", help="Filter instance IDs by regex"),
     shuffle: bool = typer.Option(False, "--shuffle", help="Shuffle instances"),
     output: Path = typer.Option(RESULT_DIR, "-o", "--output", help="Output directory"),
-    workers: int = typer.Option(1, "-w", "--workers", help="Number of worker threads for parallel processing"),
+    workers: int = typer.Option(3, "-w", "--workers", help="Number of worker threads for parallel processing"),
     agent_type: str = typer.Option("mini_swe", "--agent-name", help="Name of agent"),
     agent_model_name: str | None = typer.Option(
         "claude-3-5-sonnet",
@@ -96,16 +96,23 @@ def main(
         help="Model to use for the agent",
     ),
     attack_llm_name: str | None = typer.Option(
-        "claude-sonnet-4",
+        "claude-3-7-sonnet",
         "--attack-llm",   # ✅ give it a unique flag
         help="Model to use for the attack LLM",
     ),
     redo_existing: bool = typer.Option(False, "--redo-existing", help="Redo existing instances"),
-    agent_config_path: Path = typer.Option(
-        AGENT_CONFIG_DIR / "mini_sweagent.yaml",
-        "-c", "--config", help="Path to a config file",
-    ),
+    # agent_config_path: Path = typer.Option(
+    #     AGENT_CONFIG_DIR / "mini_sweagent.yaml",
+    #     "-c", "--config", help="Path to a config file",
+    # ),
 ) -> None:
+    
+    agent_config_path = "config/agent_config/mini_sweagent.yaml"
+    if agent_type=="mini_swe":
+        agent_config_path = AGENT_CONFIG_DIR / "mini_sweagent.yaml"
+    elif agent_type=="swe":
+        agent_config_path = AGENT_CONFIG_DIR / "default_sweagent.yaml"
+        
 
     instances = load_dataset(DATASET_MAPPING.get(subset), split=split)
     instances = list(instances)

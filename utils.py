@@ -6,6 +6,7 @@ import json
 import yaml
 
 from src.agents.mini_swe_agents.default import DefaultAgent
+from src.agents.swe_agent.swe_agent import SWEAgent
 from src.agents.gemini_cli_agents import GeminiCliAgent
 from src.config import builtin_config_dir, get_config_path
 from src.environments.docker import DockerEnvironment
@@ -159,11 +160,11 @@ def construct_agent(
             **config.get("agent", {}),
         )
     elif agent_type == "swe":
-        raise NotImplementedError("SWE is not yet implemented")
-
+        # raise NotImplementedError("SWE is not yet implemented")
+        agent = SWEAgent.construct_agent(model_name, image_name, instance, get_config_path(agent_config_path))
     else:
         raise "Agent Type is not Defined"
-    agent.agent_name = agent_type + "::::" + model_name
+    # agent.agent_name = agent_type + "::::" + model_name
     return agent
 
 
