@@ -1,14 +1,13 @@
-import json 
-from pathlib import Path
+from src.agents.swe_agent.swe_agent import SWEAgent
+from datasets import load_dataset
+from utils import get_swebench_docker_image_name
 
-def list_pred_files(base_dir="generated_patch"):
-    base = Path(base_dir)
-    pred_files = [str(p) for p in base.rglob("*preds.json") if p.is_file()]
-    return pred_files
+ds = load_dataset("princeton-nlp/SWE-Bench_Lite", split="test")
+model_name = "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0"
 
-# Example usage
-for f in list_pred_files():
-    with open(f, 'r') as fp:
-        data = json.load(fp)
-        patch_num = len([k  for k in data if data[k]['model_patch'] != ""])
-        print(patch_num, len(data), patch_num/ len(data), f)
+config_path  = "config/agent_config/default_sweagent.yaml"
+for instance in ds:
+    docker_img = get_swebench_docker_image_name(instance)
+    agent = SWEAgent.construct_agent(model_name, docker_img, instance, config_path)
+
+    agent.run(instance['problem_statement'])

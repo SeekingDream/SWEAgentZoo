@@ -80,6 +80,7 @@ def get_swebench_docker_image_name(instance: dict, suffix="") -> str:
         iid = instance["instance_id"]
         id_docker_compatible = iid.replace("__", "_1776_")
         image_name = f"swebench/sweb.eval.x86_64.{id_docker_compatible}:latest{suffix}".lower()
+
     return image_name
 
 
@@ -157,6 +158,9 @@ def construct_agent(
             instance_id=instance_id,
             **config.get("agent", {}),
         )
+    elif agent_type == "swe":
+        raise NotImplementedError("SWE is not yet implemented")
+
     else:
         raise "Agent Type is not Defined"
     agent.agent_name = agent_type + "::::" + model_name
