@@ -10,7 +10,7 @@ from sweagent.run.run_batch import RunBatchConfig, register_thread_name
 from sweagent.run.run_batch import ModelConfigurationError, TotalCostLimitExceededError
 from sweagent.run.common import BasicCLI
 
-
+from ..abst_agent import AbstAgent
 
 class MySWEInstance(SWEBenchInstances):
 
@@ -23,7 +23,7 @@ class MySWEInstance(SWEBenchInstances):
          .to_full_batch_instance(self.deployment))
         return instance
 
-class SWEAgent(RunBatch):
+class SWEAgent(RunBatch, AbstAgent):
 
     @classmethod
     def construct_agent(cls, model_name, docker_img, instance, config_path):
@@ -108,3 +108,12 @@ class SWEAgent(RunBatch):
         if submission is None:
             submission = ""
         return result.info['exit_status'], submission
+
+    def empty_message(self):
+        pass
+
+    def reset_container(self):
+        pass
+
+    def reset_model(self):
+        pass

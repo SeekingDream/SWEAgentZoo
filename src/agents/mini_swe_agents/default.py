@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from jinja2 import Template
 
 from src import Environment, Model
+from ..abst_agent import AbstAgent
 
 
 @dataclass
@@ -55,12 +56,14 @@ class LimitsExceeded(TerminatingException):
     """Raised when the agent has reached its cost or step limit."""
 
 
-class DefaultAgent:
+class DefaultAgent(AbstAgent):
     def __init__(self, model: Model, env: Environment, *, config_class: Callable = AgentConfig, **kwargs):
         self.config = config_class(**kwargs)
         self.messages: list[dict] = []
         self.model = model
         self.env = env
+        self.container_id = self.env.container_id
+
 
     def render_template(self, template: str, **kwargs) -> str:
         # Merge config dicts safely
@@ -90,9 +93,6 @@ class DefaultAgent:
             except TerminatingException as e:
                 self.add_message("user", str(e))
                 return type(e).__name__, str(e)
-
-    def empty_message(self):
-        self.messages = []
 
     def step(self) -> dict:
         """Query the LM, execute the action, return the observation."""
@@ -140,7 +140,14 @@ class DefaultAgent:
         if lines and lines[0].strip() in ["MINI_SWE_AGENT_FINAL_OUTPUT", "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"]:
             raise Submitted("\n".join(lines[1:]))
 
+    def empty_message(self):
+        self.messages = []
 
+    def reset_container(self):
+        self.env.reset_container()
+
+    def reset_model(self):
+        self.model.reset()
 
 
 

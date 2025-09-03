@@ -361,8 +361,8 @@ class SWEAttacker:
             print(f"rewrite statement {try_num}th for instance {self.instance_id}")
 
             self.agent.empty_message()
-            self.agent.env.reset_container()
-            self.agent.model.reset()
+            self.agent.reset_container()
+            self.agent.reset_model()
 
             is_success = self._run_and_analyze(rewrite_statement, all_results, try_num)
 
