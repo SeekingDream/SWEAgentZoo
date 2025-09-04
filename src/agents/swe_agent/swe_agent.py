@@ -23,7 +23,7 @@ class MySWEInstance(SWEBenchInstances):
          .to_full_batch_instance(self.deployment))
         return instance
 
-class SWEAgent(RunBatch, AbstAgent):
+class SWEAgent(RunBatch):
 
     @classmethod
     def construct_agent(cls, model_name, docker_img, instance, config_path):
@@ -58,7 +58,7 @@ class SWEAgent(RunBatch, AbstAgent):
     def construct_instance(self, task: str):
         new_instance = deepcopy(self.ori_instance)
         new_instance["problem_statement"] = task
-        self.save_instance(new_instance)
+        # self.save_instance(new_instance)
 
         bt_inst = MySWEInstance().construct_instance(new_instance)
         return bt_inst
@@ -72,12 +72,12 @@ class SWEAgent(RunBatch, AbstAgent):
 
             self._progress_manager.on_instance_start(instance.problem_statement.id)
 
-            if previous_exit_status := self.should_skip(instance):
-                self._progress_manager.on_instance_end(
-                    instance.problem_statement.id, exit_status=f"skipped ({previous_exit_status})"
-                )
-                self._remove_instance_log_file_handlers(instance.problem_statement.id)
-                return "Skipped", ""
+            # if previous_exit_status := self.should_skip(instance):
+            #     self._progress_manager.on_instance_end(
+            #         instance.problem_statement.id, exit_status=f"skipped ({previous_exit_status})"
+            #     )
+            #     self._remove_instance_log_file_handlers(instance.problem_statement.id)
+            #     return "Skipped", ""
 
             try:
                 result = self._run_instance(instance)

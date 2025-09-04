@@ -141,14 +141,16 @@ def construct_agent(
 ):
     instance_id = instance["instance_id"]
     image_name = get_swebench_docker_image_name(instance, suffix="-with-agent")
-    config = yaml.safe_load(get_config_path(agent_config_path).read_text())
-    model = get_model(model_name, config=config.get("model", {}))
-    env = DockerEnvironment(
-        **(config.get("environment", {}) |
-           {"image": image_name, "task_prefix": task_prefix})
-    )
-    if agent_type == "mini_swe":
 
+
+    if agent_type == "mini_swe":
+        config = yaml.safe_load(get_config_path(agent_config_path).read_text())
+
+        model = get_model(model_name, config=config.get("model", {}))
+        env = DockerEnvironment(
+            **(config.get("environment", {}) |
+               {"image": image_name, "task_prefix": task_prefix})
+        )
         progress_manager.on_instance_start(instance_id)
         progress_manager.update_instance_status(instance_id, "Pulling/starting docker")
 
@@ -160,7 +162,7 @@ def construct_agent(
             **config.get("agent", {}),
         )
     elif agent_type == "swe":
-        # raise NotImplementedError("SWE is not yet implemented")
+
         agent = SWEAgent.construct_agent(model_name, image_name, instance, get_config_path(agent_config_path))
     else:
         raise "Agent Type is not Defined"

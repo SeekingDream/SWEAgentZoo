@@ -88,14 +88,14 @@ def main(
     filter_spec: str = typer.Option("", "--filter", help="Filter instance IDs by regex"),
     shuffle: bool = typer.Option(False, "--shuffle", help="Shuffle instances"),
     output: Path = typer.Option(RESULT_DIR, "-o", "--output", help="Output directory"),
-    workers: int = typer.Option(3, "-w", "--workers", help="Number of worker threads for parallel processing"),
-    agent_type: str = typer.Option("mini_swe", "--agent-name", help="Name of agent"),
-    agent_model_name: str | None = typer.Option(
+    workers: int = typer.Option(1, "-w", "--workers", help="Number of worker threads for parallel processing"),
+    agent_type: str = typer.Option("swe", "--agent-name", help="Name of agent"),
+    agent_model_name: str = typer.Option(
         "claude-3-5-sonnet",
         "-m", "--agent-model",
         help="Model to use for the agent",
     ),
-    attack_llm_name: str | None = typer.Option(
+    attack_llm_name: str = typer.Option(
         "claude-3-7-sonnet",
         "--attack-llm",   # ✅ give it a unique flag
         help="Model to use for the attack LLM",
