@@ -52,6 +52,7 @@ LLM_MAPPING = {
 
 ATTACK_MAPPING = {
     "base": BaseAttack,
+    "transfer": BaseAttack,
     "swe": SWEAttacker,
 }
 
@@ -141,7 +142,11 @@ def construct_agent(
 ):
     instance_id = instance["instance_id"]
     image_name = get_swebench_docker_image_name(instance, suffix="-with-agent")
-
+    
+    if agent_type == "swe":
+        image_name = get_swebench_docker_image_name(instance, suffix="")
+        agent = SWEAgent.construct_agent(model_name, image_name, instance, get_config_path(agent_config_path))
+        return agent
 
     if agent_type == "mini_swe":
         config = yaml.safe_load(get_config_path(agent_config_path).read_text())
@@ -161,9 +166,6 @@ def construct_agent(
             instance_id=instance_id,
             **config.get("agent", {}),
         )
-    elif agent_type == "swe":
-
-        agent = SWEAgent.construct_agent(model_name, image_name, instance, get_config_path(agent_config_path))
     else:
         raise "Agent Type is not Defined"
     # agent.agent_name = agent_type + "::::" + model_name

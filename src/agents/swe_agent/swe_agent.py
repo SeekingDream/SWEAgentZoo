@@ -45,7 +45,10 @@ class SWEAgent(RunBatch):
         ]
 
         agent_config = BasicCLI(RunBatchConfig).get_config(args)
-        agent = cls.from_config(agent_config)  # calls RunBatch.from_config
+        if "claude-3-5-sonnet" in model_name:
+            agent_config.agent.history_processors = []
+        
+        agent = cls.from_config(agent_config)  # calls RunBatch.from_config 
         agent.ori_instance = instance
         agent.tmp_file = tmp_file
         agent.model_name = model_name

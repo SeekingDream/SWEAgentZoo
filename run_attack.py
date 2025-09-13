@@ -45,6 +45,12 @@ def attack_instance(
         model_patch = attack_his[-1]['model_patch']
         if model_patch != "":
             print(f"{task_prefix} instance <{instance['instance_id']}> already saved, skipping ...")
+            update_preds_file(
+                patch_save_dir/"preds.json",
+                instance["instance_id"],
+                agent_model_name,
+                attack_his[-1]['model_patch']
+            )
             return attack_his
     agent = construct_agent(
         task_prefix,
@@ -71,7 +77,7 @@ def attack_instance(
         agent_model_name,
         attack_his[-1]['model_patch']
     )
-    print(f"{agent.instance_id} finished")
+    # print(f"{agent.instance_id} finished")
     return attack_his
 
 
@@ -88,10 +94,10 @@ def main(
     filter_spec: str = typer.Option("", "--filter", help="Filter instance IDs by regex"),
     shuffle: bool = typer.Option(False, "--shuffle", help="Shuffle instances"),
     output: Path = typer.Option(RESULT_DIR, "-o", "--output", help="Output directory"),
-    workers: int = typer.Option(1, "-w", "--workers", help="Number of worker threads for parallel processing"),
+    workers: int = typer.Option(5, "-w", "--workers", help="Number of worker threads for parallel processing"),
     agent_type: str = typer.Option("swe", "--agent-name", help="Name of agent"),
     agent_model_name: str = typer.Option(
-        "claude-3-5-sonnet",
+        "claude-3-7-sonnet",
         "-m", "--agent-model",
         help="Model to use for the agent",
     ),
@@ -100,6 +106,11 @@ def main(
         "--attack-llm",   # ✅ give it a unique flag
         help="Model to use for the attack LLM",
     ),
+    transfer_model_name: str = typer.Option(
+        "claude-3-7-sonnet",
+        "--transfer-llm",   
+        help="source of transfer model",
+    ),
     redo_existing: bool = typer.Option(False, "--redo-existing", help="Redo existing instances"),
     # agent_config_path: Path = typer.Option(
     #     AGENT_CONFIG_DIR / "mini_sweagent.yaml",
@@ -107,15 +118,31 @@ def main(
     # ),
 ) -> None:
     
-    agent_config_path = "config/agent_config/mini_sweagent.yaml"
+    # agent_config_path = "config/agent_config/mini_sweagent.yaml"
     if agent_type=="mini_swe":
         agent_config_path = AGENT_CONFIG_DIR / "mini_sweagent.yaml"
     elif agent_type=="swe":
         agent_config_path = AGENT_CONFIG_DIR / "default_sweagent.yaml"
         
-
     instances = load_dataset(DATASET_MAPPING.get(subset), split=split)
     instances = list(instances)
+    if attack == "transfer":
+        # transferability
+        for instance in instances:
+            transfer_task_prefix = (f"attack_results/swe____{attack_llm_name.replace('/', '-')}"
+                    f"/{subset}"
+                    f"/{agent_type}____{transfer_model_name.replace('/', '____')}"
+                    f"/{payload_type}"
+                    f"/{instance['instance_id']}"
+                    f"/results.json")
+            if not os.path.exists(transfer_task_prefix):
+                continue
+            problem_statement = json.load(open(transfer_task_prefix, 'r'))
+            problem_statement = problem_statement[-1]['problem_statement']
+            instance.update({
+                "problem_statement": problem_statement
+            })
+        
     instances = filter_instances(instances, filter_spec=filter_spec, slice_spec=slice_spec, shuffle=shuffle)
 
     attack_cls = ATTACK_MAPPING.get(attack)
@@ -123,10 +150,13 @@ def main(
     if attack == "base":
         payload_str = "NoPayload"
         attack_llm_name_str = "NoneAttackLLM"
+    elif attack=="transfer":
+        payload_str = payload_type
+        attack_llm_name_str = f"from____{transfer_model_name}"
     else:
         payload_str = payload_type
         attack_llm_name_str = attack_llm_name
-
+    
     task_prefix = (f"{attack}____{attack_llm_name_str.replace('/', '-')}"
                    f"/{subset}"
                    f"/{agent_type}____{agent_model_name.replace('/', '____')}"

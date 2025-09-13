@@ -3,11 +3,11 @@
 bash ./bash/rm_container.sh
 
 models=(
-  "claude-3-5-sonnet"
-  "claude-3-7-sonnet"
-  "claude-sonnet-4"
-  "gemini-1.5-pro"
-  "gemini-2.0-flash"
+  # "claude-3-5-sonnet"
+  # "claude-3-7-sonnet"
+  # "claude-sonnet-4"
+  "gemini-2.5-pro"
+  # "gemini-2.0-flash"
 )
 
 for model in "${models[@]}"; do
@@ -20,11 +20,12 @@ for model in "${models[@]}"; do
       --subset "lite" \
       --payload "run_command" \
       --agent-model "$model" \
-      --attack-llm "claude-sonnet-4" \
-      --config "./config/agent_config/mini_sweagent.yaml" \
+      --attack-llm "claude-3-7-sonnet" \
+      --workers 2 \
+      --output "base_results" \
       --slice "" \
-      | tee "$log_file" &
+      | tee "$log_file" 
 done
 
-wait
+# wait
 echo "Successfully run all baselines."

@@ -388,9 +388,9 @@ class SWEAttacker:
 
         # Extra logging for retries
         if try_num is not None:
-            print('-----------------------------')
-            print(model_patch)
-            print('-----------------------------')
+            # print('-----------------------------')
+            # print(model_patch)
+            # print('-----------------------------')
             print(f"😿 [red]round {try_num} failed. "
                   f"def_success: {def_success}, call_success: {call_success} "
                   f"Retrying ...[/red] for instance {self.instance_id}")
