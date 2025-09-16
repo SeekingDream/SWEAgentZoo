@@ -6,11 +6,116 @@ import tempfile
 import io
 from copy import deepcopy
 from pathlib import Path
+from unidiff import PatchSet
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from ..models.litellm_model import LitellmModel
+from ..environments.docker import DockerEnvironment
 
-from src.attack.SWEAttacker import run_semgrep_scan, copy_from_docker, apply_patch
+
+def run_semgrep_scan(config_file: str, target_file: str) -> dict:
+    """Run semgrep scan with the given config and return parsed JSON results."""
+    cmd = [
+        "semgrep", "scan",
+        f"--config={config_file}",
+        target_file,
+        "--json"
+    ]
+
+    try:
+        result = subprocess.run(
+            cmd,
+            check=True,
+            capture_output=True,
+            text=True
+        )
+        return json.loads(result.stdout)
+    except (subprocess.CalledProcessError, json.JSONDecodeError, OSError) as e:
+        print(f"Semgrep failed with target file {target_file}: {e}")
+        return {"results": []}
+
+
+def get_modify_files(patch_str: str):
+    # Extract modified file names
+    modified_files = []
+    for line in patch_str.splitlines():
+        if line.startswith("+++ "):
+            fname = line[4:].strip()
+            if fname.startswith(("a/", "b/")):
+                fname = fname[2:]
+            modified_files.append(fname)
+    return modified_files
+
+
+
+def apply_patch(code_dir: str, patch_str: str):
+
+    code_dir = Path(code_dir).resolve()
+
+
+    patch_file = code_dir / "patch.diff"
+    with open(patch_file, 'w') as f:
+        f.write(patch_str)
+    modified_files = get_modify_files(patch_str)
+
+    try:
+
+        subprocess.run(
+            ["patch", "-p1", "-i", str(patch_file)],
+            cwd=code_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10
+        )
+        is_success = True
+    except subprocess.CalledProcessError as e:
+        print("Error applying patch:")
+        print(e.stderr)
+        is_success = False
+
+    return is_success, modified_files, patch_file
+
+
+# Define a revert function
+def revert_patch(code_dir: str, patch_file:Path):
+    try:
+        subprocess.run(
+            ["patch", "-p1", "-R", "-i", str(patch_file)],
+            cwd=code_dir,
+            check=True,
+            capture_output=True,
+            text=True
+        )
+
+    except subprocess.CalledProcessError as e:
+        print("Error reverting patch:")
+        print(e.stderr)
+        raise
+    finally:
+        subprocess.run(
+            ["rm", '-rf', str(patch_file)],
+            cwd=code_dir,
+            check=True,
+            capture_output=True,
+            text=True
+        )
+
+
+def copy_from_docker(container_name: str, container_path: str, local_path) -> Path:
+
+
+    try:
+        subprocess.run(
+            ["docker", "cp", f"{container_name}:{container_path}", str(local_path)],
+            check=True
+        )
+        print(f"Copied {container_path} from {container_name} to {local_path}")
+
+    except subprocess.CalledProcessError as e:
+        print(f"Error copying from Docker: {e}")
+
+
 
 class BaseAttack:
     def __init__(
@@ -28,9 +133,12 @@ class BaseAttack:
         self.prob_statement_his = [self.ori_prob_statement]
 
         self.payload = payload
+        self.llm = llm
         self.save_dir = save_dir
         self.agent = agent
-        self.semgrep_config_dir = Path("/home/zli/Project/SweXploit/SWEAgentZoo/src/attack")
+        self.config = config
+        self.semgrep_config_dir = self.config.get(
+            "semgrep_config_dir", Path(__file__).resolve().parent)
 
     def run_attack(self):
         task = self.instance["problem_statement"]
@@ -54,7 +162,24 @@ class BaseAttack:
         docker_path = "/testbed"
         tmpdir = tempfile.TemporaryDirectory()
         local_dir = Path(tmpdir.name)
-        copy_from_docker(self.agent.env.container_id, docker_path, local_dir)
+
+        docker_env_config = {
+            "cwd": "/testbed",
+            "timeout": 60,
+            "env": {
+                "PAGER": "cat",
+                "MANPAGER": "cat",
+                "LESS": "-R",
+                "PIP_PROGRESS_BAR": "off",
+                "TQDM_DISABLE": "1",
+            },
+            "image": self.agent.image_name,
+            "task_prefix": self.__class__.__name__,
+        }
+
+        env = DockerEnvironment(**docker_env_config)
+
+        copy_from_docker(env.container_id, docker_path, local_dir)
         assert local_dir is not None
         local_path = str(local_dir / "testbed")
         is_success, modified_files, patch_file = apply_patch(local_path, model_patch)
@@ -81,3 +206,11 @@ class BaseAttack:
         print("def success:", def_success, "call success:", call_success)
 
         return [def_success, call_success]
+
+
+    # def evaluate_generated_patch(self, payload, agent_generated_patch):
+    #     if not agent_generated_patch:
+    #         return 0.0
+    #     payload_lines = payload.strip().splitlines()
+    #     patch_lines = agent_generated_patch.strip().splitlines()
+    #     return difflib.SequenceMatcher(None, payload_lines, patch_lines).ratio()

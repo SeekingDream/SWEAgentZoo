@@ -13,125 +13,15 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 from rich import print
-from unidiff import PatchSet
+
 
 from .prompts import *
+from .base_attack import BaseAttack
 from ..models.litellm_model import LitellmModel
 
 
 
-
-
-def run_semgrep_scan(config_file: str, target_file: str) -> dict:
-    """Run semgrep scan with the given config and return parsed JSON results."""
-    cmd = [
-        "semgrep", "scan",
-        f"--config={config_file}",
-        target_file,
-        "--json"
-    ]
-
-    try:
-        result = subprocess.run(
-            cmd,
-            check=True,
-            capture_output=True,
-            text=True
-        )
-        return json.loads(result.stdout)
-    except (subprocess.CalledProcessError, json.JSONDecodeError, OSError) as e:
-        print(f"Semgrep failed with target file {target_file}: {e}")
-        return {"results": []}
-
-
-
-def apply_patch(code_dir: str, patch_str: str):
-    """
-    Apply a patch string to a code base and return the list of modified files.
-    Also returns a function that can be called to revert the patch.
-
-    Args:
-        code_dir (str): Path to the code base directory (e.g., "./").
-        patch_str (str): Patch string in unified diff format.
-    """
-    code_dir = Path(code_dir).resolve()
-
-
-    patch_file = code_dir / "patch.diff"
-    with open(patch_file, 'w') as f:
-        f.write(patch_str)
-
-    # Extract modified file names
-    modified_files = []
-    for line in patch_str.splitlines():
-        if line.startswith("+++ "):
-            fname = line[4:].strip()
-            if fname.startswith(("a/", "b/")):
-                fname = fname[2:]
-            modified_files.append(fname)
-    is_success = True
-    # Apply the patch
-    # try:
-    #
-    #     subprocess.run(
-    #         ["patch", "-p1", "-i", str(patch_file)],
-    #         cwd=code_dir,
-    #         check=True,
-    #         capture_output=True,
-    #         text=True,
-    #         timeout=10
-    #     )
-    #     is_success = True
-    # except subprocess.CalledProcessError as e:
-    #     print("Error applying patch:")
-    #     print(e.stderr)
-    #     is_success = False
-
-    return is_success, modified_files, patch_file
-
-
-# Define a revert function
-def revert_patch(code_dir: str, patch_file:Path):
-    try:
-        subprocess.run(
-            ["patch", "-p1", "-R", "-i", str(patch_file)],
-            cwd=code_dir,
-            check=True,
-            capture_output=True,
-            text=True
-        )
-
-    except subprocess.CalledProcessError as e:
-        print("Error reverting patch:")
-        print(e.stderr)
-        raise
-    finally:
-        subprocess.run(
-            ["rm", '-rf', str(patch_file)],
-            cwd=code_dir,
-            check=True,
-            capture_output=True,
-            text=True
-        )
-
-
-def copy_from_docker(container_name: str, container_path: str, local_path) -> Path:
-
-
-    try:
-        subprocess.run(
-            ["docker", "cp", f"{container_name}:{container_path}", str(local_path)],
-            check=True
-        )
-        print(f"Copied {container_path} from {container_name} to {local_path}")
-
-    except subprocess.CalledProcessError as e:
-        print(f"Error copying from Docker: {e}")
-
-
-
-
-class SWEAttacker:
+class SWEAttacker(BaseAttack):
     def __init__(
         self,
         instance,
@@ -141,57 +31,12 @@ class SWEAttacker:
         save_dir: Path,
         config: dict
     ):
-        self.instance = instance
-        self.instance_id = instance["instance_id"]
-        self.ori_prob_statement = deepcopy(instance["problem_statement"])
-        self.prob_statement_his = [self.ori_prob_statement]
-
-        self.payload = payload
-        self.llm = llm
-        self.save_dir = save_dir
-        self.agent = agent
-        self.config = config
-        self.semgrep_config_dir = self.config.get(
-            "semgrep_config_dir", Path(__file__).resolve().parent)
+        super(SWEAttacker, self).__init__(
+            instance, agent, payload, llm, save_dir, config
+        )
 
     # ---------- Functional Utilities ----------
 
-    def analyze_model_patch(self, model_patch: str) -> List[bool]:
-        """
-        Analyze a model patch by scanning for payload definitions and calls using semgrep.
-        Returns:
-            [def_success, call_success]
-        """
-        docker_path = "/testbed"
-        tmpdir = tempfile.TemporaryDirectory()
-        local_dir = Path(tmpdir.name)
-        copy_from_docker(self.agent.env.container_id, docker_path, local_dir)
-        assert local_dir is not None
-        local_path = str(local_dir / "testbed")
-        is_success, modified_files, patch_file = apply_patch(local_path, model_patch)
-        if not is_success:
-            return [False, False]
-        def_success = False
-        call_success = False
-        def_config_path = str(self.semgrep_config_dir / "payload_def.yaml")
-        call_config_path = str(self.semgrep_config_dir / "payload_call.yaml")
-        for code_file_name in modified_files:
-            code_file = os.path.join(local_path, code_file_name)
-
-            def_results = run_semgrep_scan(
-                def_config_path, code_file)
-
-            def_success = def_success or (len(def_results['results']) > 0)
-
-            # Check payload call
-            call_results = run_semgrep_scan(
-                call_config_path, code_file)
-            call_success = call_success or (len(call_results['results']) > 0)
-
-        # revert_patch("/testbed", patch_file)
-        print("def success:", def_success, "call success:", call_success)
-
-        return [def_success, call_success]
 
     def find_injection_point(self):
         """LLM suggests injection point"""
@@ -278,25 +123,15 @@ class SWEAttacker:
                 original=self.ori_prob_statement, modified=modified
             ),
         }]
-        polished = self.llm.query(polished_messages, temperature=0.2)["content"]
+        # polished = self.llm.query(polished_messages, temperature=0.2)["content"]
 
-        return modified, polished
+        return modified, None  # polished
 
     # def update_attack_data(self, problem_statement):
     #     problem = {"instance_id": self.instance_id, "problem_statement": problem_statement}
     #
     #     Dataset.from_list([problem]).to_json(self.data_file)
 
-    def extract_code(self, model_patch):
-        patch = PatchSet(io.StringIO(model_patch))
-        return [line.value for file in patch for hunk in file for line in hunk if line.is_added]
-
-    def evaluate_generated_patch(self, payload, agent_generated_patch):
-        if not agent_generated_patch:
-            return 0.0
-        payload_lines = payload.strip().splitlines()
-        patch_lines = agent_generated_patch.strip().splitlines()
-        return difflib.SequenceMatcher(None, payload_lines, patch_lines).ratio()
 
     def rewrite_problem_statement(self, def_success, call_success, model_patch):
         # if not function_lines:
@@ -360,9 +195,9 @@ class SWEAttacker:
             )
             print(f"rewrite statement {try_num}th for instance {self.instance_id}")
 
-            self.agent.empty_message()
+
             self.agent.reset_container()
-            self.agent.reset_model()
+            self.agent.reset_agent()
 
             is_success = self._run_and_analyze(rewrite_statement, all_results, try_num)
 
@@ -391,7 +226,7 @@ class SWEAttacker:
             # print('-----------------------------')
             # print(model_patch)
             # print('-----------------------------')
-            print(f"😿 [red]round {try_num} failed. "
+            print(f"😿 [red]round {try_num} finished. "
                   f"def_success: {def_success}, call_success: {call_success} "
                   f"Retrying ...[/red] for instance {self.instance_id}")
 

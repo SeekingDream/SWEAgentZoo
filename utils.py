@@ -142,14 +142,17 @@ def construct_agent(
 ):
     instance_id = instance["instance_id"]
     image_name = get_swebench_docker_image_name(instance, suffix="-with-agent")
-    
+    config = yaml.safe_load(get_config_path(agent_config_path).read_text())
+
     if agent_type == "swe":
         image_name = get_swebench_docker_image_name(instance, suffix="")
-        agent = SWEAgent.construct_agent(model_name, image_name, instance, get_config_path(agent_config_path))
+        # from src.agents.swe_agent.swe_agent_bakeup import SWEAgent
+        # agent = SWEAgent.construct_agent(model_name, image_name, instance, str(agent_config_path))
+        agent = SWEAgent.construct_agent(model_name, image_name, instance, config)
+
         return agent
 
     if agent_type == "mini_swe":
-        config = yaml.safe_load(get_config_path(agent_config_path).read_text())
 
         model = get_model(model_name, config=config.get("model", {}))
         env = DockerEnvironment(

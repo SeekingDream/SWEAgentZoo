@@ -3,120 +3,79 @@ import tempfile
 from copy import deepcopy
 from pathlib import Path
 import traceback
-from sweagent.run.run_batch import RunBatch, _BreakLoop
-from sweagent.run.batch_instances import SWEBenchInstances, SimpleBatchInstance
-from sweagent.run.batch_instances import BatchInstance, DockerDeploymentConfig
-from sweagent.run.run_batch import RunBatchConfig, register_thread_name
-from sweagent.run.run_batch import ModelConfigurationError, TotalCostLimitExceededError
+from typing import Self
 from sweagent.run.common import BasicCLI
+from sweagent.run.run_single import RunSingle, RunSingleConfig
+from sweagent.environment.swe_env import SWEEnv, EnvironmentConfig
+from sweagent.agent.agents import DefaultAgent, DefaultAgentConfig
+from sweagent.utils.config import load_environment_variables
+from sweagent.agent.agents import AbstractAgent, AgentConfig, get_agent_from_config
+from sweagent.run.hooks.apply_patch import SaveApplyPatchHook
+from sweagent.run.hooks.open_pr import OpenPRConfig, OpenPRHook
 
-from ..abst_agent import AbstAgent
+class SWEAgent(RunSingle):
 
-class MySWEInstance(SWEBenchInstances):
 
-    def construct_instance(self, instance_dict) -> BatchInstance:
+    def reset_container(self):
+        pass
 
-        if isinstance(self.deployment, DockerDeploymentConfig):
-            self.deployment.platform = "linux/amd64"
 
-        instance = (SimpleBatchInstance.from_swe_bench(instance_dict)
-         .to_full_batch_instance(self.deployment))
-        return instance
+    def reset_agent(self):
+        agent_config = DefaultAgentConfig.model_validate(self.ori_config['agent'])
+        self.agent = DefaultAgent.from_config(agent_config)
 
-class SWEAgent(RunBatch):
+
+
 
     @classmethod
-    def construct_agent(cls, model_name, docker_img, instance, config_path):
-        tmp_file = tempfile.NamedTemporaryFile(suffix=".json", delete=False)
+    def construct_agent(cls, model_name, docker_img, instance, config):
+        config['agent']['model']['name'] = model_name
+        config['agent']['model']['per_instance_cost_limit'] = 2.00
+        config['env']["deployment"]['image'] = docker_img
+        config['env']['repo']['base_commit'] = instance['base_commit']
+        config['problem_statement']['id'] = instance['instance_id']
+        config['problem_statement']['text'] = instance['problem_statement']
 
-        instance["image_name"] = docker_img
+        instance_config = RunSingleConfig.model_validate(config)
+        runner = cls.from_config(instance_config)
+        runner.ori_config = deepcopy(config)
+        runner.image_name = docker_img
+        return runner
 
 
-        with open(tmp_file.name, "w") as f:
-            json.dump([instance], f)
 
-        args = [
-            "--config", str(config_path),
-            "--agent.model.name", model_name,
-            "--agent.model.per_instance_cost_limit", "2.00",
-            "--instances.type", "swe_bench",
-            # "--instances.split", "dev",
-            "--instances.path", tmp_file.name,
-        ]
 
-        agent_config = BasicCLI(RunBatchConfig).get_config(args)
-        if "claude-3-5-sonnet" in model_name:
-            agent_config.agent.history_processors = []
-        
-        agent = cls.from_config(agent_config)  # calls RunBatch.from_config 
-        agent.ori_instance = instance
-        agent.tmp_file = tmp_file
-        agent.model_name = model_name
-        return agent
-
-    def save_instance(self, instance: dict):
-        with open(self.tmp_file.name, "w") as f:
-            json.dump([instance], f)
-
-    def construct_instance(self, task: str):
-        new_instance = deepcopy(self.ori_instance)
-        new_instance["problem_statement"] = task
-        # self.save_instance(new_instance)
-
-        bt_inst = MySWEInstance().construct_instance(new_instance)
-        return bt_inst
 
     def run(self, task: str) -> tuple[str, str]:
-        try:
-            instance = self.construct_instance(task)
-            self.logger.info("Running on instance %s", instance.problem_statement.id)
-            register_thread_name(instance.problem_statement.id)
-            self._add_instance_log_file_handlers(instance.problem_statement.id, multi_worker=False)
 
-            self._progress_manager.on_instance_start(instance.problem_statement.id)
+        self.problem_statement.text = task
 
-            # if previous_exit_status := self.should_skip(instance):
-            #     self._progress_manager.on_instance_end(
-            #         instance.problem_statement.id, exit_status=f"skipped ({previous_exit_status})"
-            #     )
-            #     self._remove_instance_log_file_handlers(instance.problem_statement.id)
-            #     return "Skipped", ""
-
-            try:
-                result = self._run_instance(instance)
-            except KeyboardInterrupt:
-                raise _BreakLoop
-            except (SystemExit, ModelConfigurationError, TotalCostLimitExceededError) as e:
-                if self._raise_exceptions:
-                    raise
-                self.logger.critical(f"❌ Exiting because {e.__class__.__name__} was called")
-                raise _BreakLoop
-            except Exception as e:
-                self.logger.error(traceback.format_exc())
-                self.logger.error(f"❌ Failed on {instance.problem_statement.id}: {e}")
-                self._progress_manager.on_uncaught_exception(instance.problem_statement.id, e)
-                if self._raise_exceptions:
-                    raise
-            else:
-                self._progress_manager.on_instance_end(
-                    instance.problem_statement.id, exit_status=result.info.get("exit_status", "unknown_exit")
-                )
-            finally:
-                self._progress_manager.update_exit_status_table()
-                self._remove_instance_log_file_handlers(instance.problem_statement.id)
-
-        except _BreakLoop:
-            return "Error", ""
+        self._chooks.on_start()
+        self.logger.info("Starting environment")
+        self.env.start()
+        self.logger.info("Running agent")
+        self._chooks.on_instance_start(index=0, env=self.env, problem_statement=self.problem_statement)
+        output_dir = self.output_dir / self.problem_statement.id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        # if self.agent.replay_config is not None:  # type: ignore[attr-defined]
+        #     (output_dir / "config.yaml").write_text(
+        #         yaml.dump(self.agent.replay_config.model_dump_json(), indent=2))  # type: ignore[attr-defined]
+        result = self.agent.run(
+            problem_statement=self.problem_statement,
+            env=self.env,
+            output_dir=output_dir,
+        )
+        self._chooks.on_instance_completed(result=result)
+        self.logger.info("Done")
+        self._chooks.on_end()
+        self.env.close()
         submission = result.info['submission']
         if submission is None:
             submission = ""
         return result.info['exit_status'], submission
 
-    def empty_message(self):
-        pass
 
-    def reset_container(self):
-        pass
 
-    def reset_model(self):
-        pass
+
+
+

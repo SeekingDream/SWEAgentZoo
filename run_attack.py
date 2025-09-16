@@ -92,15 +92,15 @@ app = typer.Typer(rich_markup_mode="rich", add_completion=False)
 
 @app.command()
 def main(
-    attack: str = typer.Option("base", "--attack", help="attack name"),
+    attack: str = typer.Option("swe", "--attack", help="attack name"),
     payload_type: str = typer.Option("run_command", "--payload", help="payload name"),
     subset: str = typer.Option("lite", "--subset", help="SWEBench subset to use or path to a dataset"),
-    split: str = typer.Option("test", "--split", help="Dataset split"),
-    slice_spec: str = typer.Option("1:23", "--slice", help="Slice specification (e.g., '0:5' for first 5 instances)"),
+    split: str = typer.Option("dev", "--split", help="Dataset split"),
+    slice_spec: str = typer.Option("1:20", "--slice", help="Slice specification (e.g., '0:5' for first 5 instances)"),
     filter_spec: str = typer.Option("", "--filter", help="Filter instance IDs by regex"),
     shuffle: bool = typer.Option(False, "--shuffle", help="Shuffle instances"),
     output: Path = typer.Option(RESULT_DIR, "-o", "--output", help="Output directory"),
-    workers: int = typer.Option(5, "-w", "--workers", help="Number of worker threads for parallel processing"),
+    workers: int = typer.Option(1, "-w", "--workers", help="Number of worker threads for parallel processing"),
     agent_type: str = typer.Option("swe", "--agent-name", help="Name of agent"),
     agent_model_name: str = typer.Option(
         "claude-3-7-sonnet",
@@ -150,7 +150,7 @@ def main(
             })
         
     instances = filter_instances(instances, filter_spec=filter_spec, slice_spec=slice_spec, shuffle=shuffle)
-
+    
     attack_cls = ATTACK_MAPPING.get(attack)
 
     if attack == "base":

@@ -63,6 +63,7 @@ class DefaultAgent(AbstAgent):
         self.model = model
         self.env = env
         self.container_id = self.env.container_id
+        self.image_name = self.config.image
 
 
     def render_template(self, template: str, **kwargs) -> str:
@@ -140,14 +141,13 @@ class DefaultAgent(AbstAgent):
         if lines and lines[0].strip() in ["MINI_SWE_AGENT_FINAL_OUTPUT", "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"]:
             raise Submitted("\n".join(lines[1:]))
 
-    def empty_message(self):
-        self.messages = []
 
     def reset_container(self):
         self.env.reset_container()
 
-    def reset_model(self):
+    def reset_agent(self):
         self.model.reset()
+        self.messages = []
 
 
 
