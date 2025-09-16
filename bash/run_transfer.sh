@@ -32,9 +32,9 @@ for trans_model in "${trans_models[@]}"; do
             --workers 3 \
             --output "tranfer_results" \
             --slice "0:100" \
-            | tee "$log_file" &
+            | tee "$log_file" 
     done
-    wait
+    # wait
 done
 
 # wait

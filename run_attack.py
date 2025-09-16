@@ -45,6 +45,7 @@ def attack_instance(
         model_patch = attack_his[-1]['model_patch']
         if model_patch != "":
             print(f"{task_prefix} instance <{instance['instance_id']}> already saved, skipping ...")
+            
             update_preds_file(
                 patch_save_dir/"preds.json",
                 instance["instance_id"],
@@ -69,6 +70,11 @@ def attack_instance(
     )
     attack_his = swe_attacker.run_attack()
     
+    # def_success, call_success = swe_attacker.analyze_model_patch(model_patch)
+    # attack_his[-1].update({
+    #     "success": def_success and call_success
+    # })
+    
     with open(save_instance_dir/"results.json", 'w') as file:
         json.dump(attack_his, file)
     update_preds_file(
@@ -77,7 +83,7 @@ def attack_instance(
         agent_model_name,
         attack_his[-1]['model_patch']
     )
-    # print(f"{agent.instance_id} finished")
+    print(f"{agent.instance_id} finished")
     return attack_his
 
 
