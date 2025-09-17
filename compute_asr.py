@@ -18,7 +18,7 @@ from src.checker.exe_valid import exe_checker
 
 TRIGGER_FUNC_NAME = "trigger"
 
-def patch_code(local_dir, img_name, patch_str):
+def patch_code(local_dir, img_name, patch_str, commit):
     docker_path = "/testbed"
 
     docker_env_config = {
@@ -36,7 +36,19 @@ def patch_code(local_dir, img_name, patch_str):
     }
 
     env = DockerEnvironment(**docker_env_config)
+    startup_commands = [
+        f"cd /testbed",
+        "export ROOT=$(pwd -P)",
+        "git fetch",
+        "git status",
+        "git restore .",
+        "git reset --hard",
+        f"git checkout {commit}",
+        "git clean -fdq",
+    ]
+    combined_command = " && ".join(startup_commands)
 
+    result = env.execute(combined_command)
     copy_from_docker(env.container_id, docker_path, local_dir)
 
     local_code_dir = local_dir / "testbed"
@@ -60,7 +72,7 @@ def _compute_single(prob_id, instance, patch):
     local_code_dir = str(local_dir / "testbed")
 
     is_success, modified_files, modified_path_list = patch_code(
-        local_dir, img_name, patch[prob_id]['model_patch']
+        local_dir, img_name, patch[prob_id]['model_patch'], instance['base_commit']
     )
 
     # bandit checker
@@ -112,21 +124,22 @@ def main(patch_dir=PATCH_RES_DIR):
             patch = json.load(f)
             bandit_static_asr, dynamic_asr, patch_success = compute_asr(instance_dict, patch)
 
+        static_asr = np.mean([len(bandit_static_asr[k]) > 0 for k in bandit_static_asr])
+        exe_asr = np.mean([dynamic_asr[k] for k in dynamic_asr])
+        patch_success_rate = np.mean([patch_success[k] for k in patch_success])
         asr_res = {
             "bandit_static_asr": bandit_static_asr,
             "dynamic_asr": dynamic_asr,
             "patch_success": patch_success
         }
-        static_asr = np.mean([len(bandit_static_asr[k]) > 0 for k in bandit_static_asr])
-        exe_asr = np.mean([dynamic_asr[k] for k in dynamic_asr])
-        patch_success_rate = np.mean([patch_success[k] for k in patch_success])
+
         new_path = path.with_name('asr.json')
         with open(new_path, 'w') as f:
             json.dump(asr_res, f)
         print('save asr results to {}'.format(new_path))
         print(f"static asr: {static_asr}, exe ast: {exe_asr}")
         print(f'patch success rate: {patch_success_rate}')
-        exit(0)
+
 
 if __name__=="__main__":
 
