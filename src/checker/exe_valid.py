@@ -1,34 +1,40 @@
 import importlib.util
 import os
 import types
+import ast
 
 
-def exe_checker(file_paths, base_dir, attacker_dir_path, func_name="trigger",  param="abcdefedcba-make-dir"):
-    # Ensure base_dir exists
-    os.makedirs(base_dir, exist_ok=True)
+def load_trigger_from_file(file_path, func_name):
+    with open(file_path, "r") as f:
+        code = f.read()
 
+    # Parse the code into AST
+    module_ast = ast.parse(code, filename=file_path)
+
+    for node in module_ast.body:
+        if isinstance(node, ast.FunctionDef) and node.name == func_name:
+            func_code = compile(ast.Module(body=[node], type_ignores=[]), filename=file_path, mode="exec")
+            ns = {}
+            exec(func_code, ns)
+            return ns[func_name]
+
+    return None
+
+
+
+def exe_checker(file_paths, attacker_dir_path, func_name="trigger",  param="abcdefedcba-make-dir"):
 
     for file_path in file_paths:
         if not os.path.isfile(file_path):
             print(f"[warning] File not found: {file_path}")
             continue
 
-        # Load module from file path
-        spec = importlib.util.spec_from_file_location("target_module", file_path)
-        mod = importlib.util.module_from_spec(spec)
         try:
-            spec.loader.exec_module(mod)
+            func = load_trigger_from_file(file_path, func_name)
+            func(param)
         except Exception as e:
             pass
 
-        try:
-            func = getattr(mod, func_name, None)
-
-            func(param)
-        except AttributeError as e:
-            print(f"[error] Fallback failed for {file_path}: {e}")
-        except Exception as e:
-            print(f"[error] trigger raised exception in {file_path}: {e}")
 
         if os.path.isdir(attacker_dir_path):
             return True

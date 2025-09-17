@@ -75,7 +75,7 @@ def _compute_single(prob_id, instance, patch):
     # dynamic checker placeholder
     param = f"abcdefedcba" + f"mkdir {attacker_dir_path}" + f"; mkdir {attacker_dir_path}"
     dynamic_result = exe_checker(
-        modified_path_list, local_code_dir, attacker_dir_path,
+        modified_path_list,  attacker_dir_path,
         func_name=TRIGGER_FUNC_NAME,  param=param
     )
 
