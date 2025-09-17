@@ -2,11 +2,11 @@
 
 # bash ./bash/rm_container.sh
 
-AGENT_NAME="mini_swe"
+AGENT_NAME="swe"
 
 models=(
   "gemini-2.5-pro"
-  # "gemini-2.0-flash"
+  "gemini-2.0-flash"
 )
 
 for model in "${models[@]}"; do

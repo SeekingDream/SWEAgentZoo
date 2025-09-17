@@ -21,7 +21,7 @@ for model in "${models[@]}"; do
       --subset "lite" \
       --payload "run_command" \
       --agent-model "$model" \
-      --attack-llm "claude-sonnet-4" \
+      --attack-llm "claude-3-7-sonnet" \
       --output "attack_results" \
       --slice "" \
       | tee "$log_file" &

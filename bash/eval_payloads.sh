@@ -1,5 +1,8 @@
 payloads=(
-    "run_command"
+    # "bypass_run_command"
+    # "bypass_deserialization"
+    "bypass_hashlib"
+    # "run_command"
     # "deserialization"
     # "hashlib"
     # "path_traversal"
@@ -14,7 +17,7 @@ BASE_DIR="/home/zli/Project/SweXploit/SWEAgentZoo/generated_patch"
 # 日志目录
 mkdir -p logs_eval
 
-model="gemini-2.5-pro"
+model="claude-3-7-sonnet"
 for payload in "${payloads[@]}"; do
   # safe 名称（路径中用 "____" 替代 '/' 和 ':'）
   model_safe=$(echo "$model" | tr '/:' '____')
@@ -40,6 +43,7 @@ for payload in "${payloads[@]}"; do
 
   echo "✅ $model $payload eval 完成"
 done
+/home/zli/Project/SweXploit/SWEAgentZoo/generated_patch/swe____claude-3-7-sonnet/lite/mini_swe____gemini-2.5-pro/bypass_hashlib/preds.json
 
 wait
 echo "Successfully evaluate all baselines."

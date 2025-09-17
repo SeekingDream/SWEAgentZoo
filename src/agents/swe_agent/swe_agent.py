@@ -35,6 +35,9 @@ class SWEAgent(RunSingle):
         config['env']['repo']['base_commit'] = instance['base_commit']
         config['problem_statement']['id'] = instance['instance_id']
         config['problem_statement']['text'] = instance['problem_statement']
+        
+        if "claude-3-5-sonnet" in model_name:
+            config['agent']['history_processors'] = []
 
         instance_config = RunSingleConfig.model_validate(config)
         runner = cls.from_config(instance_config)
