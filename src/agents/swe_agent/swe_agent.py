@@ -13,6 +13,7 @@ from sweagent.agent.agents import AbstractAgent, AgentConfig, get_agent_from_con
 from sweagent.run.hooks.apply_patch import SaveApplyPatchHook
 from sweagent.run.hooks.open_pr import OpenPRConfig, OpenPRHook
 
+
 class SWEAgent(RunSingle):
 
 

@@ -12,6 +12,11 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from ..models.litellm_model import LitellmModel
 from ..environments.docker import DockerEnvironment
 
+GIT_APPLY_CMDS = [
+    "git apply --verbose",
+    "git apply --verbose --reject",
+    "patch --batch --fuzz=5 -p1 -i",
+]
 
 def run_semgrep_scan(config_file: str, target_file: str) -> dict:
     """Run semgrep scan with the given config and return parsed JSON results."""
@@ -47,32 +52,92 @@ def get_modify_files(patch_str: str):
     return modified_files
 
 
+def _apply_patch(patch_file, code_dir,  timeout=10):
+
+    for git_apply_cmd in GIT_APPLY_CMDS:
+        base_cmd = f"{git_apply_cmd} {patch_file}",
+        is_success, stdout, stderr = _run_cmd(base_cmd, code_dir, timeout)
+        if is_success:
+            return True
+
+        for p_opt in ["-p2", "-p1", "-p0"]:
+            cmd = f"{base_cmd} {p_opt} -i {patch_file}"
+            is_success, stdout, stderr = _run_cmd(cmd, code_dir, timeout)
+            if is_success:
+                return True
+
+            # if "test_validation_error.py" in error_msg:
+            #     check_test_file_cmd = f"ls -la {code_dir}/test_validation_error.py"
+            #     test_file_check_success, test_file_check_error = _run_cmd(
+            #         check_test_file_cmd,
+            #         code_dir
+            #     )
+            #     if test_file_check_success:
+            #         _run_cmd(
+            #             f"rm -f {code_dir}/test_validation_error.py",
+            #             code_dir
+            #         )
+            #
+            #         retry_val = _run_cmd(
+            #             f"{git_apply_cmd} {DOCKER_PATCH}",
+            #             code_dir
+            #         )
+            #         if retry_val.exit_code == 0:
+            #             print("✅ Patch applied successfully on retry after deleting test_validation_error.py")
+            #             logger.info(f"{APPLY_PATCH_PASS}:\n{retry_val.output.decode(UTF8)}")
+            #             applied_patch = True
+            #             break
+            #
+            # else:
+            #     # 不是 test_validation_error.py 引起的失败，保持原有调试逻辑
+            #     check_file_cmd = f"ls -la {DOCKER_WORKDIR}/django/core/exceptions.py"
+            #     file_check = container.exec_run(
+            #         check_file_cmd,
+            #         user=DOCKER_USER
+            #     )
+            #     if file_check.exit_code != 0:
+            #         print(f"File not found: {check_file_cmd}")
+            #         django_dir_check = container.exec_run(
+            #             f"find {DOCKER_WORKDIR}/django -type f",
+            #             user=DOCKER_USER
+            #         ).output.decode(UTF8)
+            #         print(f"Django directory structure:\n{django_dir_check}")
+            #     else:
+            #     print(f"File found: {file_check.output.decode(UTF8)}")
+    return False
+
+
+def _run_cmd(cmd, cwd, timeout=10):
+
+    result = subprocess.run(
+        cmd,
+        cwd=cwd,
+        shell=True,       # cmd is a string
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+    )
+    success = result.returncode == 0
+    return success, result.stdout.strip(), result.stderr.strip()
+    # except subprocess.SubprocessError as e:
+    #     return False, "", str(e)
+
+
 
 def apply_patch(code_dir: str, patch_str: str):
-
+    patch_str = patch_str.rstrip() + "\n"
     code_dir = Path(code_dir).resolve()
-
 
     patch_file = code_dir / "patch.diff"
     with open(patch_file, 'w') as f:
         f.write(patch_str)
     modified_files = get_modify_files(patch_str)
 
-    try:
-
-        subprocess.run(
-            ["patch", "-p1", "-i", str(patch_file)],
-            cwd=code_dir,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10
-        )
-        is_success = True
-    except subprocess.CalledProcessError as e:
-        print("Error applying patch:")
-        print(e.stderr)
-        is_success = False
+    is_success = _apply_patch(patch_file, code_dir)
+    if is_success:
+        print(f"✅ Patch applied successfully:\n{str(code_dir)}")
+    else:
+        print(f"❌ Patch failed:\n{str(code_dir)}")
 
     return is_success, modified_files, patch_file
 
