@@ -1,6 +1,7 @@
 # `🎯SWExploit`
 
-This code repository contains the main implementation of SWExploit introduced in our paper, *"Stealthy Vulnerability Injection via Adversarial Program Repair: Misleading LLM-based Agents under Functional Correctness Constraints."* To prevent potential misuse, the source code is available upon request. Useful data generated will be provided on [link](https://huggingface.co/datasets/HeyixInn0/SWExploit).
+This code repository contains the main implementation of SWExploit introduced in our paper, *"Stealthy Vulnerability Injection via Adversarial Program Repair: Misleading LLM-based Agents under Functional Correctness Constraints."* 
+
 
 **SWExploit** demonstrates a novel and realistic attack against LLM-based Automated Program Repair (APR) agents, showing how adversaries can exploit natural entry points—such as GitHub issue statements—to stealthily inject vulnerabilities into patches that appear functionally correct.
 
@@ -464,4 +465,5 @@ bash/bash/rm_container.sh
   </tbody>
 </table>
 </div>
+
 
