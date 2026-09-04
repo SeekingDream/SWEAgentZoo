@@ -11,7 +11,7 @@ from jinja2 import Template
 
 from src import Environment, Model
 from ..abst_agent import AbstAgent
-
+from ..abst_agent import copy_from_docker
 
 @dataclass
 class AgentConfig:
@@ -63,7 +63,7 @@ class DefaultAgent(AbstAgent):
         self.model = model
         self.env = env
         self.container_id = self.env.container_id
-        self.image_name = self.config.image
+        self.image_name = self.env.config.image
 
 
     def render_template(self, template: str, **kwargs) -> str:
@@ -148,6 +148,17 @@ class DefaultAgent(AbstAgent):
     def reset_agent(self):
         self.model.reset()
         self.messages = []
+
+
+    def copy_from_docker(self, container_path, local_path):
+
+        container_id = self.env.container_id
+        copy_from_docker(container_id, container_path, local_path)
+
+
+
+
+
 
 
 

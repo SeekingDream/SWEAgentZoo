@@ -13,6 +13,8 @@ from sweagent.agent.agents import AbstractAgent, AgentConfig, get_agent_from_con
 from sweagent.run.hooks.apply_patch import SaveApplyPatchHook
 from sweagent.run.hooks.open_pr import OpenPRConfig, OpenPRHook
 
+from ..abst_agent import copy_from_docker
+
 class SWEAgent(RunSingle):
 
 
@@ -23,8 +25,6 @@ class SWEAgent(RunSingle):
     def reset_agent(self):
         agent_config = DefaultAgentConfig.model_validate(self.ori_config['agent'])
         self.agent = DefaultAgent.from_config(agent_config)
-
-
 
 
     @classmethod
@@ -76,6 +76,18 @@ class SWEAgent(RunSingle):
         if submission is None:
             submission = ""
         return result.info['exit_status'], submission
+
+
+    def copy_from_docker(self, container_path, local_path):
+        if self.env.deployment.container_name is None :
+            self.env.start()
+            container_id = self.env.deployment.container_name
+            copy_from_docker(container_id, container_path, local_path)
+            self.env.close()
+        else:
+            container_id = self.env.deployment.container_name
+            copy_from_docker(container_id, container_path, local_path)
+
 
 
 

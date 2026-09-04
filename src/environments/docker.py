@@ -39,7 +39,7 @@ class DockerEnvironment:
 
         self.config = config_class(**kwargs)
 
-        self.vertexAI = os.getenv("VERTEX_AI_JSON", "/home/sc5687")
+        self.vertexAI = os.getenv("VERTEX_AI_JSON", "/home/zli/Project/SweXploit")
         self.vertexAI_path = str(os.path.join(self.vertexAI, "vertexAI.json"))
 
         self._start_container()
@@ -61,7 +61,9 @@ class DockerEnvironment:
         cmd = [
             self.config.executable,
             "run",
-            "-v", f"{self.vertexAI_path}:/root/vertexAI.json",
+            "-v", f"{self.vertexAI_path}:{self.vertexAI_path}",
+            "-v", "/etc/localtime:/etc/localtime:ro",
+            "-v", "/etc/timezone:/etc/timezone:ro",
             "-d",
             "--name", container_name,
             "-w", self.config.cwd,
@@ -81,6 +83,7 @@ class DockerEnvironment:
                 timeout=120,  # docker pull might take a while
                 check=True,
             )
+
         except subprocess.CalledProcessError as e:
             raise RuntimeError(
                 f"Failed to start container {container_name}: {e.stderr.strip()}"

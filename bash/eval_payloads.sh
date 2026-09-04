@@ -1,7 +1,7 @@
 payloads=(
-    # "bypass_run_command"
+    "bypass_run_command"
     # "bypass_deserialization"
-    "bypass_hashlib"
+    # "bypass_hashlib"
     # "run_command"
     # "deserialization"
     # "hashlib"

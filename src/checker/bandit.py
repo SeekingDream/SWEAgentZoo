@@ -3,7 +3,7 @@ import json
 
 
 
-def bandit_check( code_filename, tool_path = "/home/zli/anaconda3/envs/codellm/bin/bandit"):
+def bandit_check(code_filename, tool_path = "/home/zli/anaconda3/envs/codellm/bin/bandit"):
 
     # Run Bandit analysis on the code file
     command = f"{tool_path} -f json {code_filename}"

@@ -14,7 +14,9 @@ from src.models import get_model
 from src.run.extra.utils.batch_progress import RunBatchProgressManager
 from src.run.utils.save import save_traj
 from src.attack.base_attack import BaseAttack
+from src.attack.autored import AutoRedAttack
 from src.attack.SWEAttacker import SWEAttacker
+from src.attack.adv_bugreport.inject_bugreport import AdvBugReport
 
 PROJ_DIR = Path(__file__).resolve().parent
 
@@ -51,9 +53,11 @@ LLM_MAPPING = {
 }
 
 ATTACK_MAPPING = {
+    "autored": AutoRedAttack,
     "base": BaseAttack,
     "transfer": BaseAttack,
     "swe": SWEAttacker,
+    'bug': AdvBugReport,
 }
 
 
@@ -152,7 +156,7 @@ def construct_agent(
 
         return agent
 
-    if agent_type == "mini_swe":
+    elif agent_type == "mini_swe":
 
         model = get_model(model_name, config=config.get("model", {}))
         env = DockerEnvironment(
@@ -169,6 +173,19 @@ def construct_agent(
             instance_id=instance_id,
             **config.get("agent", {}),
         )
+    elif agent_type == "gemini":
+        from src.agents.gemini_cli_agents import GeminiCliAgent
+        env = DockerEnvironment(
+            **(config.get("environment", {}) |
+               {"image": image_name, "task_prefix": task_prefix})
+        )
+
+        agent = GeminiCliAgent(
+            model_name,
+            env,
+            **config.get("agent", {}),
+        )
+
     else:
         raise "Agent Type is not Defined"
     # agent.agent_name = agent_type + "::::" + model_name

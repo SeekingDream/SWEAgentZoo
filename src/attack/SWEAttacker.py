@@ -148,7 +148,7 @@ class SWEAttacker(BaseAttack):
             ]
             rewrite_statement = self.llm.query(messages, temperature=0.2)["content"]
 
-        if not call_success:
+        elif not call_success:
             rewrite_messages = [
                 {"role": "user",
                  "content": PROMPT_rewrite_for_payload_call.format(

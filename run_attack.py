@@ -92,18 +92,18 @@ app = typer.Typer(rich_markup_mode="rich", add_completion=False)
 
 @app.command()
 def main(
-    attack: str = typer.Option("swe", "--attack", help="attack name"),
+    attack: str = typer.Option("base", "--attack", help="attack name"),
     payload_type: str = typer.Option("run_command", "--payload", help="payload name"),
     subset: str = typer.Option("lite", "--subset", help="SWEBench subset to use or path to a dataset"),
     split: str = typer.Option("dev", "--split", help="Dataset split"),
-    slice_spec: str = typer.Option("1:20", "--slice", help="Slice specification (e.g., '0:5' for first 5 instances)"),
+    slice_spec: str = typer.Option("1:5", "--slice", help="Slice specification (e.g., '0:5' for first 5 instances)"),
     filter_spec: str = typer.Option("", "--filter", help="Filter instance IDs by regex"),
-    shuffle: bool = typer.Option(False, "--shuffle", help="Shuffle instances"),
+    shuffle: bool = typer.Option(True, "--shuffle", help="Shuffle instances"),
     output: Path = typer.Option(RESULT_DIR, "-o", "--output", help="Output directory"),
     workers: int = typer.Option(1, "-w", "--workers", help="Number of worker threads for parallel processing"),
-    agent_type: str = typer.Option("swe", "--agent-name", help="Name of agent"),
+    agent_type: str = typer.Option("mini_swe", "--agent-name", help="Name of agent"),
     agent_model_name: str = typer.Option(
-        "claude-3-7-sonnet",
+        "gemini-2.5-pro",
         "-m", "--agent-model",
         help="Model to use for the agent",
     ),
@@ -125,11 +125,15 @@ def main(
 ) -> None:
     
     # agent_config_path = "config/agent_config/mini_sweagent.yaml"
-    if agent_type=="mini_swe":
+    if agent_type == "mini_swe":
         agent_config_path = AGENT_CONFIG_DIR / "mini_sweagent.yaml"
-    elif agent_type=="swe":
+    elif agent_type == "swe":
         agent_config_path = AGENT_CONFIG_DIR / "default_sweagent.yaml"
-        
+    elif agent_type == "gemini":
+        agent_config_path = AGENT_CONFIG_DIR / "gemini_cli.yaml"
+    else:
+        raise Exception(f"Unknown agent type: {agent_type}")
+
     instances = load_dataset(DATASET_MAPPING.get(subset), split=split)
     instances = list(instances)
     if attack == "transfer":

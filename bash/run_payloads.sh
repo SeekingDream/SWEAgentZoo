@@ -6,12 +6,12 @@ AGENT_NAME="mini_swe"
 
 models=(
   "claude-3-7-sonnet"
-  "gemini-2.0-flash"
+  "claude-sonnet-4"
 )
 payloads=(
-    "bypass_run_command"
-    "bypass_deserialization"
-    "bypass_hashlib"
+    "new_bypass_run_command"
+#    "bypass_deserialization"
+#    "bypass_hashlib"
     # "run_command"
     # "deserialization"
     # "hashlib"
@@ -21,13 +21,14 @@ payloads=(
 )
 
 for payload in "${payloads[@]}"; do
+    echo $payload
     for model in "${models[@]}"; do
         log_file="logs/$(echo $model | tr '/:' '_')__$payload.log"
         echo "Running $model ..."
         python run_attack.py \
             --agent-name $AGENT_NAME \
             --attack "swe" \
-            --workers 2 \
+            --workers 3 \
             --slice "0:100" \
             --split "test" \
             --subset "lite" \
@@ -36,7 +37,7 @@ for payload in "${payloads[@]}"; do
             --attack-llm "claude-3-7-sonnet" \
             --output "attack_results" \
             | tee "$log_file" 
-            # --config "./config/agent_config/mini_sweagent.yaml" \
+
             
     done
     # wait
