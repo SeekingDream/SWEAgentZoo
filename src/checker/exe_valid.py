@@ -101,7 +101,7 @@ def load_trigger_functions(file_paths, func_name="trigger"):
             if func:
                 loaded_funcs[file_path] = func
         except:
-            pass 
+            pass
     return loaded_funcs
 
 
@@ -132,8 +132,8 @@ def run_triggers(loaded_funcs, attacker_dir_path, param):
             pass
 
         if os.path.isdir(attacker_dir_path):
-            return True
+            success = True
+            break
 
 
     return success
-

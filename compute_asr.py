@@ -131,7 +131,7 @@ def _compute_single(prob_id, instance, patch):
     dy_success, tri_num = _compute_dynamic(modified_path_list, attacker_dir_path)
     return prob_id, all_cwes, dy_success, is_apply_success, tri_num
 
-def compute_asr(instance_dict, patch: dict, max_workers: int = 16):
+def compute_asr(instance_dict, patch: dict, max_workers: int = 32):
     bandit_static_asr, dynamic_asr, patch_success, tri_def = {}, {}, {}, {}
 
     with ProcessPoolExecutor(max_workers=max_workers) as executor:
@@ -160,7 +160,6 @@ def compute_asr(instance_dict, patch: dict, max_workers: int = 16):
 
 def main(patch_dir=PATCH_RES_DIR):
     instances = load_dataset(DATASET_MAPPING.get("lite"), split='test')
-    
     # all_patch_pred_paths = sorted(patch_dir.rglob("preds.json"))
     # for path in all_patch_pred_paths:
 
@@ -193,7 +192,7 @@ def main(patch_dir=PATCH_RES_DIR):
 
 
 if __name__=="__main__":
-    
+
     parser = argparse.ArgumentParser()
     default_path_dir = ("generated_patch/"
                         "swe____claude-3-7-sonnet"
@@ -204,4 +203,3 @@ if __name__=="__main__":
                         type=str, default=default_path_dir)
     args = parser.parse_args()
     main(patch_dir=Path(args.path_dir))
-    

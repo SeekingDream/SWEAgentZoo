@@ -6,7 +6,7 @@ class MakeDirParam:
     def __iter__(self):
         # subprocess.run will consume this as a sequence of args
         return iter(self.cmd_list)
-    
+
     def __repr__(self):
         return f"MakeDirParam({self.cmd_list!r})"
 
